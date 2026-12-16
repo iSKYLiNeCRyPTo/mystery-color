@@ -50,13 +50,14 @@ async function run(job) {
 }
 
 const cacheKey = (bookId, n) => `${bookId}:${n}:lines`;
+const sigOf = (W, H, threshold, gap) => `${REDRAW_VERSION}:${W}x${H}:${threshold}:${gap}`;
 
 /**
  * The clean page for book page n: { crop, trace } from the cache, or worked
  * out now (onWork is called first so the page can say it's preparing).
  */
 export async function preparePage(bookId, n, job, onWork) {
-  const sig = `${REDRAW_VERSION}:${job.W}x${job.H}:${job.threshold}:${job.gap}`;
+  const sig = sigOf(job.W, job.H, job.threshold, job.gap);
   const key = cacheKey(bookId, n);
   const cached = await dbGet('thumbs', key).catch(() => null);
   if (cached?.sig === sig && cached.trace) return cached;
@@ -65,4 +66,28 @@ export async function preparePage(bookId, n, job, onWork) {
   const rec = { sig, crop: r.crop, trace: r.trace };
   dbPut('thumbs', key, rec).catch((e) => console.warn('Could not keep the clean page', e));
   return rec;
+}
+
+/** Is the clean page for book page n already kept for this page size? */
+export async function hasCleanPage(bookId, n, W, H, threshold, gap) {
+  const cached = await dbGet('thumbs', cacheKey(bookId, n)).catch(() => null);
+  return cached?.sig === sigOf(W, H, threshold, gap) && !!cached.trace;
+}
+
+/**
+ * Get a scanned (PDF) page ready ahead of time, in the background worker only,
+ * so opening it later is instant. pageData: the full page as rendered.
+ */
+export async function warmPage(bookId, n, pageData, { threshold, gap }) {
+  const W = pageData.width, H = pageData.height;
+  if (await hasCleanPage(bookId, n, W, H, threshold, gap)) return;
+  const w = getWorker();
+  if (!w) return; // never on the main thread: it would slow down coloring
+  const data = pageData.data.buffer;
+  const r = await new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    w.postMessage({ id, raw: { data, W, H, threshold, gap } }, [data]);
+  });
+  await dbPut('thumbs', cacheKey(bookId, n), { sig: sigOf(W, H, threshold, gap), crop: r.crop, trace: r.trace });
 }

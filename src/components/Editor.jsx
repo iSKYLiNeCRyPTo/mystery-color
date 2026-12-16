@@ -3,7 +3,7 @@ import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
 import { loadPageCanvas, pageKey, hiResSampler, stepPage } from '../lib/pages.js';
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
-import { preparePage } from '../lib/trace.js';
+import { preparePage, warmPage } from '../lib/trace.js';
 import { detectKeyPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -290,6 +290,28 @@ export default function Editor({ bookId, page }) {
       keyRef.current = null;
     };
   }, [bookId, page, reload, saveNow, measure]);
+
+  // Once this page is up, get the next page's clean redraw ready in the
+  // background, so turning the page is instant.
+  useEffect(() => {
+    const b = book;
+    if (loading || !b || b.kind !== 'pdf' || !settings || settings.redraw === false) return;
+    const next = stepPage(b, page, 1);
+    if (!next) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const canvas = await loadPageCanvas(b, next, settings.quality);
+        if (cancelled) { canvas.width = canvas.height = 0; return; }
+        const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
+        canvas.width = canvas.height = 0;
+        if (!cancelled) await warmPage(b.id, next, data, { threshold: settings.threshold, gap: settings.gap ?? 1 });
+      } catch (e) {
+        console.warn('Could not get the next page ready', e);
+      }
+    }, 4000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [book, page, loading, settings?.redraw, settings?.quality, settings?.threshold, settings?.gap]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     colorRef2.current = color;
