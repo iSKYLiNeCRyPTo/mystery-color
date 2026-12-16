@@ -10,6 +10,9 @@ import { go } from '../lib/router.js';
 const BOOK_ASPECT = 588.96 / 835.92; // the scanned book's page shape (close to A4)
 const CORNER_NAMES = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
 
+/** The same four corners, starting k corners later (a quarter turn per step). */
+const turn = (q, k) => [0, 1, 2, 3].map((i) => q[(i + k) % 4]);
+
 function textOn(hex) {
   const [r, g, b] = hexToRgb(hex);
   return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#111' : '#fff';
@@ -24,6 +27,7 @@ export default function PhotoImport({ bookId }) {
   const [books, setBooks] = useState([]);
   const [target, setTarget] = useState(bookId || '');
   const [error, setError] = useState(null);
+  const [turns, setTurns] = useState(0);
   const [busy, setBusy] = useState(null);
   const camRef = useRef(null);
   const libRef = useRef(null);
@@ -57,18 +61,45 @@ export default function PhotoImport({ bookId }) {
     }
   };
 
-  const process = async () => {
+  // Which corner is the page's top-left: 0..3 quarter turns of the corners.
+  const sizeFor = (q, long) => {
+    const aspect = shape === 'book' ? BOOK_ASPECT : quadAspect(q);
+    return aspect <= 1 ? [Math.round(long * aspect), long] : [long, Math.round(long / aspect)];
+  };
+
+  /**
+   * Work out which way up the page is: keep the page upright (taller than
+   * wide), then try it both ways and keep the one with the color key along
+   * the bottom.
+   */
+  const findOrientation = (q) => {
+    const w = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) + Math.hypot(q[2][0] - q[3][0], q[2][1] - q[3][1]);
+    const h = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]) + Math.hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]);
+    const base = shape === 'book' && w > h ? 1 : 0;
+    let best = base, bestN = -1;
+    for (const k of [base, (base + 2) % 4]) {
+      const oq = turn(q, k);
+      const [sw, sh] = sizeFor(oq, 1000);
+      const small = warpQuad(src, oq, sw, sh);
+      flattenPaper(small);
+      const n = detectLegend(small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh), true).length;
+      small.width = small.height = 0;
+      if (n > bestN) { bestN = n; best = k; }
+    }
+    return best;
+  };
+
+  const process = async (forcedTurn = null) => {
     setStep('working');
     setBusy('Straightening and cleaning the page…');
     await new Promise((r) => setTimeout(r, 30)); // let the spinner paint
     try {
       const settings = await loadSettings();
-      const long = settings.quality;
-      let aspect = shape === 'book' ? BOOK_ASPECT : quadAspect(quad);
-      let outW, outH;
-      if (aspect <= 1) { outH = long; outW = Math.round(long * aspect); }
-      else { outW = long; outH = Math.round(long / aspect); }
-      const page = warpQuad(src, quad, outW, outH);
+      const k = forcedTurn ?? findOrientation(quad);
+      setTurns(k);
+      const oq = turn(quad, k);
+      const [outW, outH] = sizeFor(oq, settings.quality);
+      const page = warpQuad(src, oq, outW, outH);
       flattenPaper(page);
       const img = page.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, outW, outH);
       const cols = detectLegend(img, true);
@@ -136,7 +167,7 @@ export default function PhotoImport({ bookId }) {
               <option value="book">Page shape: coloring book</option>
               <option value="photo">Page shape: from corners</option>
             </select>
-            <button className="pill primary" onClick={process}>Next</button>
+            <button className="pill primary" onClick={() => process()}>Next</button>
           </div>
         </>
       )}
@@ -160,6 +191,7 @@ export default function PhotoImport({ bookId }) {
             </label>
             <div className="photo-bar">
               <button className="pill" onClick={() => setStep('corners')}>Adjust corners</button>
+              <button className="pill" onClick={() => { result?.canvas && (result.canvas.width = 0); process((turns + 1) % 4); }} title="Turn the page a quarter turn">↻ Rotate</button>
               <button className="pill primary" onClick={save} disabled={!!busy}>{busy || 'Save & start coloring'}</button>
             </div>
           </div>
