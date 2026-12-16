@@ -2,11 +2,23 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const BUILD = (process.env.CF_PAGES_COMMIT_SHA || 'dev').slice(0, 7);
+
+// version.json (never cached by the service worker) tells an open app which
+// version is live, so it can move to it even if its service worker is stuck.
+const versionFile = {
+  name: 'version-file',
+  generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD }) });
+  },
+};
+
 export default defineConfig({
   // Relative paths: works at a domain root or in a subfolder (e.g. GitHub Pages).
   base: './',
   plugins: [
     react(),
+    versionFile,
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: false,
@@ -35,7 +47,7 @@ export default defineConfig({
   ],
   define: {
     // Short id of the build, shown in Settings (Cloudflare Pages sets the commit).
-    __BUILD__: JSON.stringify((process.env.CF_PAGES_COMMIT_SHA || 'dev').slice(0, 7)),
+    __BUILD__: JSON.stringify(BUILD),
   },
   build: {
     target: 'es2020',
