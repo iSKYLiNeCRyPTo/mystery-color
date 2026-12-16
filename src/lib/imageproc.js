@@ -42,10 +42,9 @@ export function makeLineImage(src, k, out) {
     if (r + g + b >= 744) { d[i] = d[i + 1] = d[i + 2] = 255; continue; }
     // Leave clearly colored print (the color key, page numbers) as printed.
     if (Math.max(r, g, b) - Math.min(r, g, b) > 45) { d[i] = r; d[i + 1] = g; d[i + 2] = b; continue; }
-    // ignore faint paper noise (the first few levels of gray), then darken
-    d[i] = 255 - Math.max(0, 255 - r - 5) * k;
-    d[i + 1] = 255 - Math.max(0, 255 - g - 5) * k;
-    d[i + 2] = 255 - Math.max(0, 255 - b - 5) * k;
+    d[i] = 255 - (255 - r) * k;
+    d[i + 1] = 255 - (255 - g) * k;
+    d[i + 2] = 255 - (255 - b) * k;
     d[i + 3] = 255;
   }
   return out;

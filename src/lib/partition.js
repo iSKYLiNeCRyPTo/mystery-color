@@ -75,25 +75,3 @@ export function shapeMask(part, W, id) {
   }
   return { x: R.x0, y: R.y0, w, h, mask, area: R.area };
 }
-
-/** Small dark specks (scan dust) that aren't lines or printed numbers. */
-export function dustMask(gray, W, H, maxArea) {
-  const N = W * H;
-  const open = new Uint8Array(N);
-  for (let i = 0; i < N; i++) open[i] = gray[i] < 235 ? 0 : 1; // fill where 0 = dark
-  const comp = new Int32Array(N);
-  const dust = new Uint8Array(N);
-  let id = 1;
-  for (let i = 0; i < N; i++) {
-    if (open[i] || comp[i]) continue;
-    const r = floodFill(open, comp, W, H, i % W, (i / W) | 0, id);
-    if (r.count <= maxArea) {
-      for (let y = r.minY; y <= r.maxY; y++) for (let x = r.minX; x <= r.maxX; x++) {
-        const j = y * W + x;
-        if (comp[j] === id) dust[j] = 1;
-      }
-    }
-    id++;
-  }
-  return dust;
-}

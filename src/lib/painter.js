@@ -1,5 +1,5 @@
 import { floodFill } from './fill.js';
-import { buildPartition, shapeMask, dustMask } from './partition.js';
+import { buildPartition, shapeMask } from './partition.js';
 import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob } from './imageproc.js';
 import { finishedLook } from './smooth.js';
 import { neighbours } from './codes.js';
@@ -96,8 +96,6 @@ export class Painter {
     this.settings = { ...settings };
     this.pageData = pageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H);
     this.gray = toGray(this.pageData);
-    // Scan dust (tiny dark specks) is left out of the drawn lines.
-    this.dust = dustMask(this.gray, W, H, Math.max(4, Math.round(W * H * 0.000004)));
 
     for (const c of [this.colorCanvas, this.lineCanvas]) { c.width = W; c.height = H; }
     this.smoothCanvas.width = 1;
@@ -138,10 +136,6 @@ export class Painter {
     const out = new ImageData(this.W, this.H);
     const k = this.photo ? Math.max(1, this.settings.lineStrength / 2) : this.settings.lineStrength;
     makeLineImage(this.pageData, k, out);
-    if (this.dust) {
-      const d = out.data;
-      for (let i = 0; i < this.dust.length; i++) if (this.dust[i]) { const o = i * 4; d[o] = d[o + 1] = d[o + 2] = 255; }
-    }
     this.lctx.putImageData(out, 0, 0);
   }
 
