@@ -18,11 +18,25 @@ const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 export function findKeySwatches(img) {
   const { width: W, height: H, data } = img;
   const top = Math.floor(H * 0.84), bh = H - top, n = W * bh;
+  // Paper brightness per column (shade near the spine makes it uneven): a
+  // bright percentile of each column, smoothed sideways.
+  const col = new Float32Array(W), tmp = new Uint8Array(bh);
+  for (let x = 0; x < W; x++) {
+    for (let y = 0; y < bh; y++) { const p = ((top + y) * W + x) * 4; tmp[y] = Math.max(data[p], data[p + 1], data[p + 2]); }
+    tmp.sort(); col[x] = tmp[Math.floor(bh * 0.8)];
+  }
+  const paper = new Float32Array(W), rad = Math.max(4, Math.round(W * 0.02));
+  for (let x = 0; x < W; x++) {
+    let best = 0; // brightest nearby column: dark swatches can fill a column
+    for (let k = Math.max(0, x - rad); k <= Math.min(W - 1, x + rad); k++) if (col[k] > best) best = col[k];
+    paper[x] = best;
+  }
   const block = new Uint8Array(n); // floodFill fills where block === 0 → 0 = "ink"
   for (let y = 0; y < bh; y++) for (let x = 0; x < W; x++) {
     const p = ((top + y) * W + x) * 4;
     const mx = Math.max(data[p], data[p + 1], data[p + 2]), mn = Math.min(data[p], data[p + 1], data[p + 2]);
-    block[y * W + x] = mx < 200 || mx - mn > 45 ? 0 : 1;
+    const dark = Math.min(200, paper[x] - 40);
+    block[y * W + x] = mx < dark || mx - mn > 45 ? 0 : 1;
   }
   const comp = new Int32Array(n);
   const boxes = [];
@@ -101,12 +115,16 @@ export function readKeyLabels(img, boxes) {
   const m = rest.length, L = 26;
   const best = Array.from({ length: m }, () => new Float64Array(L).fill(-Infinity));
   const from = Array.from({ length: m }, () => new Int16Array(L).fill(-1));
-  for (let l = 0; l < L; l++) best[0][l] = S[0][l];
+  // Keys start at a and skip a letter only now and then: each skipped
+  // letter costs a little, so blurry labels fall back to a, b, c...
+  const SKIP = 0.3;
+  for (let l = 0; l < L; l++) best[0][l] = S[0][l] - SKIP * l;
   for (let i = 1; i < m; i++) {
-    let runMax = -Infinity, runArg = -1;
-    for (let l = 0; l < L; l++) {
-      if (l > 0 && best[i - 1][l - 1] > runMax) { runMax = best[i - 1][l - 1]; runArg = l - 1; }
-      if (runArg >= 0) { best[i][l] = runMax + S[i][l]; from[i][l] = runArg; }
+    for (let l = 1; l < L; l++) {
+      for (let k = 0; k < l; k++) {
+        const v = best[i - 1][k] - SKIP * (l - k - 1) + S[i][l];
+        if (v > best[i][l]) { best[i][l] = v; from[i][l] = k; }
+      }
     }
   }
   let l = 0;
@@ -116,10 +134,103 @@ export function readKeyLabels(img, boxes) {
   return codes;
 }
 
+function sampleColor(img, b) {
+  const { width: W, height: H, data } = img;
+  const ch = [[], [], []];
+  const mx = Math.floor(b.w / 6), my = Math.floor(b.h / 6);
+  for (let y = Math.max(0, b.y + my); y < Math.min(H, b.y + b.h - my); y++) {
+    for (let x = Math.max(0, b.x + mx); x < Math.min(W, b.x + b.w - mx); x++) {
+      const p = (y * W + x) * 4;
+      ch[0].push(data[p]); ch[1].push(data[p + 1]); ch[2].push(data[p + 2]);
+    }
+  }
+  return ch.map((a) => { a.sort((u, v) => u - v); return a[a.length >> 1] ?? 255; });
+}
+
+const at = (b0, k, step) => {
+  const cx = b0.cx + k * step[0], cy = b0.cy + k * step[1];
+  return { x: Math.round(cx - b0.w / 2), y: Math.round(cy - b0.h / 2), w: b0.w, h: b0.h, cx, cy, guessed: true };
+};
+
+/**
+ * Swatches on shaded paper (near the spine) or touching a line can be missed.
+ * They're evenly spaced, so: fill any skipped slot between found swatches,
+ * and if the first one found is labelled, say, 3, put back the 1 and 2 before it.
+ */
+export function completeKeyRow(img, boxes) {
+  if (boxes.length < 3) return boxes;
+  const { width: W, height: H } = img;
+  const steps = [];
+  for (let i = 1; i < boxes.length; i++) steps.push([boxes[i].cx - boxes[i - 1].cx, boxes[i].cy - boxes[i - 1].cy]);
+  const sx = steps.map((v) => v[0]).sort((a, b) => a - b);
+  const dx = sx[sx.length >> 1];
+  if (!(dx > 0)) return boxes;
+  const sy = steps.filter((v) => Math.abs(v[0] / dx - 1) < 0.25).map((v) => v[1]).sort((a, b) => a - b);
+  const step = [dx, sy.length ? sy[sy.length >> 1] : 0];
+  const out = [boxes[0]];
+  for (let i = 1; i < boxes.length; i++) {
+    const k = Math.round((boxes[i].cx - boxes[i - 1].cx) / dx);
+    if (k >= 2 && k <= 3 && Math.abs((boxes[i].cx - boxes[i - 1].cx) / dx - k) < 0.25) {
+      for (let j = 1; j < k; j++) out.push(at(boxes[i - 1], j, step));
+    }
+    out.push(boxes[i]);
+  }
+  // Missing ones at the start: read the digit on the first two found.
+  const s0 = labelScores(img, out[0], DIGITS), s1 = labelScores(img, out[1], DIGITS);
+  const arg = (s) => s.indexOf(Math.max(...s));
+  const d0 = arg(s0), d1 = arg(s1);
+  if (d0 > 0 && d0 <= 4 && d1 === d0 + 1 && s0[d0] > 0.5) {
+    const lead = [];
+    for (let j = d0; j >= 1; j--) {
+      const b = at(out[0], -j, step);
+      if (b.x < 0 || b.y < 0 || b.x + b.w > W || b.y + b.h > H) { lead.length = 0; break; }
+      lead.push(b);
+    }
+    out.unshift(...lead);
+    if (lead.length) out[0].guessed = true;
+  }
+  // Otherwise step left one slot at a time while the slot looks like a
+  // swatch: an even block of color with paper between it and its neighbour.
+  if (!out[0].guessed) {
+    for (let k = 0; k < 4; k++) {
+      const b = at(out[0], -1, step);
+      if (b.x < 0 || b.y < 0 || b.y + b.h > H || !looksLikeSwatch(img, b, out[0])) break;
+      out.unshift(b);
+    }
+  }
+  for (const b of out) if (b.guessed) b.color = sampleColor(img, b);
+  return out;
+}
+
+function looksLikeSwatch(img, b, right) {
+  const { width: W, data } = img;
+  const px = (x, y) => { const p = (y * W + x) * 4; return [data[p], data[p + 1], data[p + 2]]; };
+  const med = sampleColor(img, b);
+  const mx = Math.floor(b.w / 6), my = Math.floor(b.h / 6);
+  let tot = 0, near = 0;
+  for (let y = b.y + my; y < b.y + b.h - my; y++) for (let x = b.x + mx; x < b.x + b.w - mx; x++) {
+    const c = px(x, y); tot++;
+    if (Math.hypot(c[0] - med[0], c[1] - med[1], c[2] - med[2]) < 45) near++;
+  }
+  if (!tot || near / tot < 0.7) return false;
+  // the gap between this slot and the swatch to its right
+  const gx0 = b.x + b.w + 1, gx1 = right.x - 2;
+  if (gx1 < gx0) return false;
+  let gs = [0, 0, 0], gn = 0;
+  for (let y = b.y + (b.h >> 2); y < b.y + b.h - (b.h >> 2); y++) for (let x = gx0; x <= gx1; x++) {
+    const c = px(x, y); gs[0] += c[0]; gs[1] += c[1]; gs[2] += c[2]; gn++;
+  }
+  gs = gs.map((v) => v / gn);
+  const gapBright = Math.max(...gs);
+  if (gapBright < 170) return false;
+  return Math.hypot(gs[0] - med[0], gs[1] - med[1], gs[2] - med[2]) > 30;
+}
+
 /** The key as a palette [{ code, color }] (empty if none found). */
 export function detectKeyPalette(img) {
-  const boxes = findKeySwatches(img);
+  const boxes = completeKeyRow(img, findKeySwatches(img));
   if (!boxes.length) return [];
   const codes = readKeyLabels(img, boxes);
   return boxes.map((b, i) => ({ code: codes[i] ?? CODES[i], color: rgbToHex(...b.color) }));
 }
+

@@ -134,7 +134,9 @@ export class Painter {
 
   updateLines() {
     const out = new ImageData(this.W, this.H);
-    const k = this.photo ? Math.max(1, this.settings.lineStrength / 2) : this.settings.lineStrength;
+    // Photo pages were darkened at import (that keeps fills inside the
+    // lines), so on screen their lines are drawn softer: dark gray, not black.
+    const k = this.photo ? this.settings.lineStrength * 0.3 : this.settings.lineStrength;
     makeLineImage(this.pageData, k, out);
     this.lctx.putImageData(out, 0, 0);
   }
@@ -143,14 +145,28 @@ export class Painter {
     return this.settings.gap ?? 1;
   }
 
+  /**
+   * Before the numbers are read, small pockets are folded into their
+   * neighbours (they're mostly bits of line junctions and the holes inside
+   * printed numbers). Once the numbers are known, mergeFragments sorts those
+   * out properly, so small real shapes (like a strip crossing another band)
+   * can keep their own identity. This rebuilds the shapes at that finer level.
+   */
+  refinePartition() {
+    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.W * this.H * 0.000008));
+  }
+
+  coarseTiny() {
+    return this.photo ? Math.round(this.W * this.H * 0.000008) : Math.round(this.W * this.H * 0.00003);
+  }
+
   updateBarrier() {
     this.barrier = makeBarrier(this.gray, this.W, this.H, this.settings.threshold, this.gap());
     // Trace the page: every pixel belongs to exactly one shape.
     // Only pockets clearly too small to be a real shape are merged; photo
     // pages have thicker lines (darkened at import), so real small shapes
     // there have less open paper and need a smaller cutoff.
-    const tiny = this.photo ? Math.round(this.W * this.H * 0.000008) : Math.round(this.W * this.H * 0.00003);
-    this.part = buildPartition(this.barrier, this.W, this.H, tiny);
+    this.part = buildPartition(this.barrier, this.W, this.H, this.coarseTiny());
     this.computeColorable();
   }
 
@@ -238,6 +254,176 @@ export class Painter {
    * line gaps harder inside just that shape until each number ends up in
    * its own part. Returns how many shapes were split.
    */
+  /**
+   * The opposite fix: thin strips get cut into pieces where a printed number
+   * sits across them or where closing line gaps pinches a narrow spot. Those
+   * pieces have no number of their own, so they'd stay white and a filled
+   * strip looks dashed. Two pieces with no printed line between them along a
+   * wide front are the same printed shape, so number-less pieces are joined
+   * to the numbered shape they open into (only when that is unambiguous).
+   * Returns how many pieces were joined.
+   */
+  mergeFragments(an) {
+    // Photo pages: many real shapes have numbers the reader missed, so a
+    // number-less shape there is often a real one. Leave them alone.
+    if (this.photo) return 0;
+    const W = this.W, H = this.H, N = W * H, L = this.part.label, gray = this.gray;
+    const thr = this.settings.threshold ?? 240;
+    // Open paper, plus the ink of the printed numbers (a number isn't a wall).
+    const open = new Uint8Array(N);
+    for (let i = 0; i < N; i++) if (gray[i] >= thr) open[i] = 1;
+    for (const R of an.regions) {
+      if (!R) continue;
+      for (const g of R.glyphs) {
+        const x0 = Math.max(0, g.x - 1), y0 = Math.max(0, g.y - 1);
+        const x1 = Math.min(W - 1, g.x + g.w), y1 = Math.min(H - 1, g.y + g.h);
+        const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        const comp = new Int32Array(bw * bh), touches = [0], st = [];
+        let next = 1;
+        for (let yy = 0; yy < bh; yy++) for (let xx = 0; xx < bw; xx++) {
+          const k = yy * bw + xx;
+          if (comp[k] || gray[(y0 + yy) * W + x0 + xx] >= thr) continue;
+          const c = next++; touches.push(0); comp[k] = c; st.push(k);
+          while (st.length) {
+            const q = st.pop(), qx = q % bw, qy = (q / bw) | 0;
+            if (qx === 0 || qy === 0 || qx === bw - 1 || qy === bh - 1) touches[c] = 1; // runs out of the box: a line
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+              const nx = qx + dx, ny = qy + dy;
+              if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+              const nk = ny * bw + nx;
+              if (!comp[nk] && gray[(y0 + ny) * W + x0 + nx] < thr) { comp[nk] = c; st.push(nk); }
+            }
+          }
+        }
+        for (let k = 0; k < comp.length; k++) if (comp[k] && !touches[comp[k]]) open[(y0 + ((k / bw) | 0)) * W + x0 + (k % bw)] = 1;
+      }
+    }
+    // Half-width of open paper (city-block distance to the nearest line).
+    const dist = new Uint16Array(N);
+    for (let i = 0; i < N; i++) dist[i] = open[i] ? 65535 : 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x; if (!dist[i]) continue;
+      let d = dist[i];
+      if (x > 0 && dist[i - 1] + 1 < d) d = dist[i - 1] + 1;
+      if (y > 0 && dist[i - W] + 1 < d) d = dist[i - W] + 1;
+      dist[i] = d;
+    }
+    for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
+      const i = y * W + x; if (!dist[i]) continue;
+      let d = dist[i];
+      if (x < W - 1 && dist[i + 1] + 1 < d) d = dist[i + 1] + 1;
+      if (y < H - 1 && dist[i + W] + 1 < d) d = dist[i + W] + 1;
+      dist[i] = d;
+    }
+    const count = an.regions.length;
+    const half = new Uint16Array(count);
+    for (let i = 0; i < N; i++) { const r = L[i]; if (dist[i] > half[r] && dist[i] < 65535) half[r] = dist[i]; }
+    // Open contact between neighbouring shapes.
+    const contact = new Map();
+    const add = (a, b) => { const k = a < b ? a * 1048576 + b : b * 1048576 + a; contact.set(k, (contact.get(k) || 0) + 1); };
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const i = row + x; if (!open[i]) continue;
+        const a = L[i];
+        if (x < W - 1 && open[i + 1] && L[i + 1] !== a) add(a, L[i + 1]);
+        if (y < H - 1 && open[i + W] && L[i + W] !== a) add(a, L[i + W]);
+      }
+    }
+    const codeOf = new Array(count).fill(null);
+    for (let r = 1; r < count; r++) {
+      const R = an.regions[r]; if (!R || !R.glyphs.length) continue;
+      const c = {}; for (const g of R.glyphs) c[g.tpl] = (c[g.tpl] || 0) + 1;
+      codeOf[r] = Object.entries(c).sort((a, b) => b[1] - a[1])[0][0];
+    }
+    // Link shapes along wide line-free fronts (at least one side number-less).
+    const adj = new Map();
+    const link = (a, b) => { if (!adj.has(a)) adj.set(a, []); adj.get(a).push(b); };
+    for (const [k, n] of contact) {
+      const a = Math.floor(k / 1048576), b = k % 1048576;
+      if (!a || !b || !an.regions[a] || !an.regions[b]) continue;
+      if (codeOf[a] !== null && codeOf[b] !== null) continue;
+      const width = 2 * Math.min(half[a], half[b]);
+      if (n >= 3 && n >= width * 0.6) { link(a, b); link(b, a); }
+    }
+    // Pieces linked together with exactly one number among them all join it.
+    const target = new Int32Array(count);
+    const parent = new Int32Array(count); for (let r = 0; r < count; r++) parent[r] = r;
+    const find = (r) => { while (parent[r] !== r) { parent[r] = parent[parent[r]]; r = parent[r]; } return r; };
+    for (const [a, list] of adj) for (const b of list) parent[find(a)] = find(b);
+    const groups = new Map();
+    for (const r of adj.keys()) { const g = find(r); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); }
+    for (const members of groups.values()) {
+      const codes = new Set(members.map((r) => codeOf[r]).filter((c) => c !== null));
+      if (codes.size !== 1) continue;
+      const keep = members.filter((r) => codeOf[r] !== null).sort((x, y) => an.regions[y].area - an.regions[x].area)[0];
+      for (const r of members) if (codeOf[r] === null) target[r] = keep;
+    }
+    // Otherwise each number-less piece goes to the numbered shape it is fewest steps
+    // from, but only if every shape at that distance has the same number.
+    const hop = new Int32Array(count).fill(-1);
+    const owners = new Array(count).fill(null);
+    let frontier = [];
+    for (let r = 1; r < count; r++) if (codeOf[r] !== null && adj.has(r)) { hop[r] = 0; owners[r] = [r]; frontier.push(r); }
+    while (frontier.length) {
+      const nextF = [];
+      for (const a of frontier) {
+        for (const b of adj.get(a) || []) {
+          if (codeOf[b] !== null) continue;
+          if (hop[b] === -1) { hop[b] = hop[a] + 1; owners[b] = []; nextF.push(b); }
+          if (hop[b] === hop[a] + 1) for (const o of owners[a]) if (!owners[b].includes(o)) owners[b].push(o);
+        }
+      }
+      frontier = nextF;
+    }
+    let joined = 0;
+    for (let r = 1; r < count; r++) if (target[r]) joined++;
+    for (let r = 1; r < count; r++) {
+      if (target[r] || codeOf[r] !== null || !owners[r] || !owners[r].length) continue;
+      const codes = new Set(owners[r].map((o) => codeOf[o]));
+      if (codes.size !== 1) continue;
+      let best = owners[r][0];
+      for (const o of owners[r]) if (an.regions[o].area > an.regions[best].area) best = o;
+      target[r] = best; joined++;
+    }
+    // Leftover small pockets with no number (line junctions, holes inside
+    // printed numbers) go to the neighbour they share the most border with.
+    const tiny = this.coarseTiny();
+    const border = new Map();
+    const addB = (a, b) => { if (!border.has(a)) border.set(a, new Map()); const m = border.get(a); m.set(b, (m.get(b) || 0) + 1); };
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const i = row + x, a = L[i];
+        if (x < W - 1 && L[i + 1] !== a) { addB(a, L[i + 1]); addB(L[i + 1], a); }
+        if (y < H - 1 && L[i + W] !== a) { addB(a, L[i + W]); addB(L[i + W], a); }
+      }
+    }
+    const small = (r) => codeOf[r] === null && !target[r] && (this.part.regions[r]?.openArea ?? Infinity) <= tiny;
+    for (let r = 1; r < count; r++) {
+      if (!an.regions[r] || !small(r)) continue;
+      let best = 0, bestN = -1, bestNum = false;
+      for (const [b, n] of border.get(r) || []) {
+        if (!b || !an.regions[b] || small(b)) continue;
+        const num = codeOf[b] !== null || !!target[b];
+        if ((num && !bestNum) || (num === bestNum && n > bestN)) { best = b; bestN = n; bestNum = num; }
+      }
+      if (best) { target[r] = target[best] || best; joined++; }
+    }
+    if (!joined) return 0;
+    for (let i = 0; i < N; i++) { const t = target[L[i]]; if (t) L[i] = t; }
+    for (let r = 1; r < count; r++) {
+      const t = target[r]; if (!t) continue;
+      for (const list of [this.part.regions, an.regions]) {
+        const A = list[t], B = list[r];
+        A.area += B.area; A.x0 = Math.min(A.x0, B.x0); A.y0 = Math.min(A.y0, B.y0);
+        A.x1 = Math.max(A.x1, B.x1); A.y1 = Math.max(A.y1, B.y1);
+        list[r] = null;
+      }
+    }
+    return joined;
+  }
+
   splitMergedShapes(an) {
     const W = this.W, L = this.part.label, bar = this.barrier;
     let splits = 0;

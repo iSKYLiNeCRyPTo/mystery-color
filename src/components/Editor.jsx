@@ -234,8 +234,10 @@ export default function Editor({ bookId, page }) {
         let pal = prog?.palette;
         let source = 'saved';
         if (!pal?.length) {
-          const cols = detectLegend(p.pageData, b.kind === 'photos');
-          if (cols.length) { pal = paletteFromColors(cols); source = 'detected'; }
+          const key = b.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
+          const cols = key.length >= 3 ? [] : detectLegend(p.pageData, b.kind === 'photos');
+          if (key.length >= 3) { pal = key; source = 'detected'; }
+          else if (cols.length) { pal = paletteFromColors(cols); source = 'detected'; }
           else { pal = paletteFromColors(FALLBACK_PALETTE); source = 'default'; }
         }
         paletteRef.current = pal;
@@ -292,13 +294,17 @@ export default function Editor({ bookId, page }) {
       const pageNo = Number(keyRef.current?.split(':')[1]);
       sampler = await hiResSampler(b, pageNo, p.W, p.H).catch(() => null);
       if (token !== analysisToken.current) return;
-      const an = await analyzePage({
+      let an;
+      try {
+        an = await analyzePage({
         gray: p.gray, W: p.W, H: p.H, partition: p.part,
         codes: paletteRef.current.map((s) => s.code), hiRes: sampler,
-      });
+        });
+      } catch (e) { p.updateBarrier(); throw e; }
       if (token !== analysisToken.current || painterRef.current !== p) return;
       const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
-      if (window.__mc) window.__mc.lastSplits = split;
+      const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
+      if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; }
       p.useAnalysis(an);
       measure(false);
       if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known
