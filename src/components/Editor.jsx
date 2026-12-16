@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
-import { loadPageCanvas, pageKey, hiResSampler } from '../lib/pages.js';
+import { loadPageCanvas, pageKey, hiResSampler, stepPage } from '../lib/pages.js';
 import { analyzePage, codeStatus } from '../lib/codes.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -461,9 +461,9 @@ export default function Editor({ bookId, page }) {
       <header className="topbar editor-top">
         <button className="icon-btn" onClick={() => { saveNow(); go(`/book/${bookId}`); }} title="Back to pages"><Icon.back /></button>
         <div className="page-nav">
-          <button className="icon-btn sm" disabled={page <= 1} onClick={() => goPage(page - 1)} title="Previous page"><Icon.back /></button>
+          <button className="icon-btn sm" disabled={!book || !stepPage(book, page, -1)} onClick={() => goPage(stepPage(book, page, -1))} title="Previous page"><Icon.back /></button>
           <span className="page-title">Page {page}<span className="of">{book ? ` / ${book.pageCount}` : ''}</span></span>
-          <button className="icon-btn sm" disabled={!book || page >= book.pageCount} onClick={() => goPage(page + 1)} title="Next page"><Icon.next /></button>
+          <button className="icon-btn sm" disabled={!book || !stepPage(book, page, 1)} onClick={() => goPage(stepPage(book, page, 1))} title="Next page"><Icon.next /></button>
         </div>
         <div className="progress-chip" title="How much of the page is colored">
           <div className="progress-bar"><div style={{ width: `${Math.min(100, pct * 100)}%` }} /></div>

@@ -193,3 +193,21 @@ export function difficultyOf(book) {
     ranges: { easy: `${sorted[0]}–${t1}`, medium: `${t1 + 1}–${t2}`, hard: `${t2 + 1}+` },
   };
 }
+
+/**
+ * Pages worth showing: coloring pages only, once the book has been scanned
+ * (cover, title/intro and answer pages are hidden). Photo pages are always
+ * shown. Before the scan finishes, every page is shown.
+ */
+export function isColoringPage(book, n) {
+  if (book.kind !== 'pdf') return true;
+  const info = book.scanV === SCAN_VERSION ? book.pageInfo?.[n] : null;
+  if (!info) return true;
+  return !!info.coloring;
+}
+
+/** Next / previous coloring page from n (dir = +1 or -1), or null. */
+export function stepPage(book, n, dir) {
+  for (let k = n + dir; k >= 1 && k <= book.pageCount; k += dir) if (isColoringPage(book, k)) return k;
+  return null;
+}

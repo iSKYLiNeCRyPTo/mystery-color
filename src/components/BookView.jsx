@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { dbGet, dbKeys, dbPut, deleteBook } from '../lib/db.js';
 import { closePdf } from '../lib/pdf.js';
-import { pageKey, scanBook, needsScan, difficultyOf } from '../lib/pages.js';
+import { pageKey, scanBook, needsScan, difficultyOf, isColoringPage } from '../lib/pages.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -13,6 +13,7 @@ export default function BookView({ bookId }) {
   const [doneKeys, setDoneKeys] = useState(new Set());
   const [filter, setFilter] = useState('all');
   const [scan, setScan] = useState(null);
+  const [showOther, setShowOther] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -80,7 +81,11 @@ export default function BookView({ bookId }) {
   const diff = difficultyOf(book);
   const info = book.pageInfo || {};
   const all = Array.from({ length: book.pageCount }, (_, i) => i + 1);
-  const pages = filter === 'all' ? all : all.filter((n) => info[n]?.coloring && diff.level(info[n].colors) === filter);
+  const coloring = all.filter((n) => isColoringPage(book, n));
+  const other = all.filter((n) => !isColoringPage(book, n));
+  const pages = filter === 'all'
+    ? (showOther ? all : coloring)
+    : all.filter((n) => info[n]?.coloring && diff.level(info[n].colors) === filter);
 
   return (
     <div className="screen book-view">
@@ -116,6 +121,13 @@ export default function BookView({ bookId }) {
           );
         })}
       </div>
+      {filter === 'all' && other.length > 0 && (
+        <div className="other-pages">
+          <button className="pill" onClick={() => setShowOther((v) => !v)}>
+            {showOther ? 'Hide other pages' : `Show other pages (${other.length}): cover, intro, answer key`}
+          </button>
+        </div>
+      )}
       <div className="book-danger">
         <button className="pill danger" onClick={remove}><Icon.trash /> Delete this book</button>
       </div>
