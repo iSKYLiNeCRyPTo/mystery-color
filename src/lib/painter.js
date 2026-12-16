@@ -668,14 +668,22 @@ export class Painter {
   doFill(x, y) {
     this.clearHint();
     const opts = this.fillOpts();
+    [x, y] = this.pickTapPoint(x, y);
     const reg = regionAt(this.barrier, this.W, this.H, x, y, opts);
     if (!reg) return false;
     const [r, g, b] = hexToRgb(this.color);
 
-    const tx = Math.max(0, Math.min(reg.w - 1, Math.round(x) - reg.x));
-    const ty = Math.max(0, Math.min(reg.h - 1, Math.round(y) - reg.y));
-    const probe = this.cctx.getImageData(reg.x + tx, reg.y + ty, 1, 1).data;
-    const erase = reg.mask[ty * reg.w + tx] && probe[3] === 255 && probe[0] === r && probe[1] === g && probe[2] === b;
+    // Already this color? Judge by the whole shape, not the exact pixel
+    // tapped (a finger often lands on a printed number or a line).
+    const cur = this.cctx.getImageData(reg.x, reg.y, reg.w, reg.h).data;
+    let total = 0, same = 0;
+    for (let i = 0; i < reg.mask.length; i++) {
+      if (!reg.mask[i]) continue;
+      total++;
+      const o = i * 4;
+      if (cur[o + 3] === 255 && cur[o] === r && cur[o + 1] === g && cur[o + 2] === b) same++;
+    }
+    const erase = total > 0 && same / total >= 0.8;
 
     const masks = [reg];
     if (!erase) {
@@ -710,6 +718,31 @@ export class Painter {
     if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
     if (masks.length > 1) this.cb.onSpread?.(masks.length - 1);
     return true;
+  }
+
+  /**
+   * A tap that lands on a line or printed number is ambiguous. If a shape
+   * right next to it already has the current color, that's the one meant
+   * (tapping again clears it); otherwise use the tap as is.
+   */
+  pickTapPoint(x, y) {
+    const W = this.W, H = this.H;
+    const xi = Math.round(x), yi = Math.round(y);
+    if (xi < 0 || yi < 0 || xi >= W || yi >= H || !this.barrier[yi * W + xi]) return [x, y];
+    const [r, g, b] = hexToRgb(this.color);
+    const R = 10;
+    const d = this.cctx.getImageData(Math.max(0, xi - R), Math.max(0, yi - R), Math.min(W, xi + R + 1) - Math.max(0, xi - R), Math.min(H, yi + R + 1) - Math.max(0, yi - R));
+    let best = null, bestD = Infinity;
+    for (let yy = 0; yy < d.height; yy++) for (let xx = 0; xx < d.width; xx++) {
+      const gx = Math.max(0, xi - R) + xx, gy = Math.max(0, yi - R) + yy;
+      if (this.barrier[gy * W + gx]) continue;
+      const o = (yy * d.width + xx) * 4;
+      if (d.data[o + 3] === 255 && d.data[o] === r && d.data[o + 1] === g && d.data[o + 2] === b) {
+        const dist = (gx - xi) ** 2 + (gy - yi) ** 2;
+        if (dist < bestD) { bestD = dist; best = [gx, gy]; }
+      }
+    }
+    return best || [x, y];
   }
 
   /** Index of the current color in the palette, or -1. */
