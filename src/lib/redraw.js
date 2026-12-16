@@ -664,3 +664,106 @@ export function prepare({ gray, print, W, H, threshold = 240, gap = 1, legendTop
   });
   return { v: REDRAW_VERSION, crop, trace };
 }
+
+// ------------------------------------------------------------------ lines
+
+/**
+ * The traced lines as a mask, for reading the numbers printed against them.
+ * A number whose ink touches a line is traced as a small knot of short bits
+ * hanging off it; those knots are left out of the mask (and listed), so the
+ * number stays readable and can be put back as a number.
+ *   trace    { coords, starts, width } as made by traceLines
+ *   f        page size factor (long edge / 2800)
+ * Returns { mask (2 = line, 1 = its soft edge), knots: [{ polys, x0, y0, x1, y1 }] }.
+ */
+export function lineMask(trace, W, H, f = 1) {
+  const { coords: c, starts, width } = trace;
+  const P = starts.length - 1;
+  const cell = 16, gw = Math.ceil(W / cell) + 1, grid = new Map();
+  for (let p = 0; p < P; p++) for (let j = starts[p]; j < starts[p + 1] - 1; j++) {
+    const x0 = Math.floor(Math.min(c[2 * j], c[2 * j + 2]) / cell), x1 = Math.floor(Math.max(c[2 * j], c[2 * j + 2]) / cell);
+    const y0 = Math.floor(Math.min(c[2 * j + 1], c[2 * j + 3]) / cell), y1 = Math.floor(Math.max(c[2 * j + 1], c[2 * j + 3]) / cell);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const k = y * gw + x;
+      let a = grid.get(k);
+      if (!a) grid.set(k, (a = []));
+      a.push(p, j);
+    }
+  }
+  const tol = Math.max(1.5, width / 2 + 0.5);
+  // the other lines an end point of line p meets
+  const meets = (p, x, y) => {
+    const out = new Set();
+    const cx = Math.floor(x / cell), cy = Math.floor(y / cell);
+    for (let gy = cy - 1; gy <= cy + 1; gy++) for (let gx = cx - 1; gx <= cx + 1; gx++) {
+      const a = grid.get(gy * gw + gx);
+      if (!a) continue;
+      for (let k = 0; k < a.length; k += 2) {
+        if (a[k] === p || out.has(a[k])) continue;
+        const j = a[k + 1];
+        const ax = c[2 * j], ay = c[2 * j + 1], dx = c[2 * j + 2] - ax, dy = c[2 * j + 3] - ay;
+        const L = dx * dx + dy * dy || 1;
+        const u = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L));
+        if (Math.hypot(ax + u * dx - x, ay + u * dy - y) <= tol) out.add(a[k]);
+      }
+    }
+    return out;
+  };
+  // Short lines, grouped where they meet: a knot that fits in a number's box
+  // and holds about a number's worth of line is a number traced as lines.
+  const len = new Float32Array(P), shortL = 30 * f;
+  const parent = Int32Array.from({ length: P }, (_, i) => i);
+  const find = (a) => { while (parent[a] !== a) a = parent[a] = parent[parent[a]]; return a; };
+  for (let p = 0; p < P; p++) for (let j = starts[p]; j < starts[p + 1] - 1; j++) len[p] += Math.hypot(c[2 * j + 2] - c[2 * j], c[2 * j + 3] - c[2 * j + 1]);
+  for (let p = 0; p < P; p++) {
+    if (len[p] >= shortL) continue;
+    const s = starts[p], e = starts[p + 1] - 1;
+    for (const q of [...meets(p, c[2 * s], c[2 * s + 1]), ...meets(p, c[2 * e], c[2 * e + 1])]) {
+      if (len[q] < shortL) parent[find(p)] = find(q);
+    }
+  }
+  const groups = new Map();
+  for (let p = 0; p < P; p++) {
+    if (len[p] >= shortL) continue;
+    const r = find(p);
+    let g = groups.get(r);
+    if (!g) groups.set(r, (g = { polys: [], x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, len: 0 }));
+    g.polys.push(p);
+    g.len += len[p];
+    for (let j = starts[p]; j < starts[p + 1]; j++) {
+      const x = c[2 * j], y = c[2 * j + 1];
+      if (x < g.x0) g.x0 = x; if (x > g.x1) g.x1 = x;
+      if (y < g.y0) g.y0 = y; if (y > g.y1) g.y1 = y;
+    }
+  }
+  const knots = [];
+  const inKnot = new Uint8Array(P);
+  for (const g of groups.values()) {
+    const w = g.x1 - g.x0, h = g.y1 - g.y0;
+    if (w > 24 * f || h > 24 * f || h < 5 * f || g.len < 8 * f) continue;
+    knots.push(g);
+    for (const p of g.polys) inKnot[p] = 1;
+  }
+  const mask = new Uint8Array(W * H);
+  // 2: the line itself; 1: its soft edge, where a number's ink can touch it
+  const r = width / 2 + 1.5, rr = r * r, core = (width / 2 + 0.5) ** 2;
+  for (let p = 0; p < P; p++) {
+    if (inKnot[p]) continue;
+    const s = starts[p], e = starts[p + 1] - 1;
+    for (let j = s; j < e; j++) {
+      const ax = c[2 * j], ay = c[2 * j + 1], bx = c[2 * j + 2], by = c[2 * j + 3];
+      const x0 = Math.max(0, Math.floor(Math.min(ax, bx) - r)), x1 = Math.min(W - 1, Math.ceil(Math.max(ax, bx) + r));
+      const y0 = Math.max(0, Math.floor(Math.min(ay, by) - r)), y1 = Math.min(H - 1, Math.ceil(Math.max(ay, by) + r));
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1;
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const px = x + 0.5, py = y + 0.5;
+        const u = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L));
+        const qx = ax + u * dx - px, qy = ay + u * dy - py;
+        const d2 = qx * qx + qy * qy;
+        if (d2 <= core) mask[y * W + x] = 2;
+        else if (d2 <= rr && !mask[y * W + x]) mask[y * W + x] = 1;
+      }
+    }
+  }
+  return { mask, knots };
+}

@@ -351,10 +351,14 @@ export default function Editor({ bookId, page }) {
       const hiRes = sampler && crop ? (x, y, w, h) => sampler(x + crop.x, y + crop.y, w, h) : sampler;
       let an;
       try {
+        // Numbers printed against a line are read with the lines taken away.
+        let lines = null;
+        try { lines = p.numberLines(); } catch (e) { console.error('Line mask failed', e); }
         an = await analyzePage({
         gray: p.printGray, W: p.W, H: p.H, partition: p.part,
         codes: paletteRef.current.map((s) => s.code), hiRes,
         scale: Math.max(p.fullW || p.W, p.fullH || p.H), keyCut: crop ? 1 : 0.94,
+        lines: lines?.mask, knots: lines?.knots,
         });
       } catch (e) { p.updateBarrier(); throw e; }
       if (token !== analysisToken.current || painterRef.current !== p) return;
@@ -363,6 +367,8 @@ export default function Editor({ bookId, page }) {
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
       if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
       p.useAnalysis(an);
+      const touched = p.useTouchMarks(an); // numbers the redraw had drawn as line
+      if (window.__mc) window.__mc.lastTouched = touched;
       if (p.trace) p.retype(confidentGlyphs(an, paletteRef.current)); // clearly read numbers, in a clean font
       measure(false);
       if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known

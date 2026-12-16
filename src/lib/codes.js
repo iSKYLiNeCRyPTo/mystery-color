@@ -178,8 +178,13 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
  *   scale        long edge of the full page (when gray is a crop of it)
  *   keyCut       marks starting below this share of H are ignored (the
  *                color key); 1 when the page is already cropped above it
+ *   lines        optional mask (nonzero = a printed line, from the redraw). Numbers
+ *                printed against a line join the line network and are missed
+ *                on the first look; with the lines taken away they are found
+ *                there. knots: the bits of the redraw that are such numbers
+ *                traced as lines (see lineMask), to be shown as print again.
  */
-export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgress, scale, keyCut = 0.94 }) {
+export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgress, scale, keyCut = 0.94, lines = null, knots = null }) {
   const N = W * H;
   const f = (scale || Math.max(W, H)) / BASE;
 
@@ -210,17 +215,63 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
   await tick();
 
   // Which shape each mark sits in: the shape that owns most of its pixels.
-  for (const g of glyphs) {
+  const placeMark = (g, lab) => {
     const counts = new Map();
     for (let y = g.y; y < g.y + g.h; y++) for (let x = g.x; x < g.x + g.w; x++) {
       const i = y * W + x;
-      if (comp[i] !== g.id) continue;
+      if (lab[i] !== g.id) continue;
       const id = region[i];
       if (id) counts.set(id, (counts.get(id) || 0) + 1);
     }
     let best = 0, bc = 0;
     for (const [id, c] of counts) if (c > bc) { bc = c; best = id; }
     g.region = best;
+  };
+  for (const g of glyphs) placeMark(g, comp);
+
+  // 2b. Numbers printed against a line: look again with the lines taken
+  // away. What turns up there is kept only if it reads clearly (below).
+  if (lines) {
+    const isMark = new Uint8Array(next + 1);
+    for (const g of glyphs) isMark[g.id] = 1;
+    const dark2 = new Uint8Array(N);
+    for (let i = 0; i < N; i++) dark2[i] = gray[i] < 240 && !lines[i] && !isMark[comp[i]] ? 1 : 0;
+    dilate(dark2, W, H, 1);
+    for (let i = 0; i < N; i++) if (lines[i] || isMark[comp[i]]) dark2[i] = 0;
+    const open2 = new Uint8Array(N);
+    for (let i = 0; i < N; i++) open2[i] = dark2[i] ? 0 : 1;
+    const comp2 = new Int32Array(N);
+    for (let i = 0; i < N; i++) {
+      if (!dark2[i] || comp2[i]) continue;
+      const id = next++;
+      const r = floodFill(open2, comp2, W, H, i % W, (i / W) | 0, id);
+      const w = r.maxX - r.minX + 1, h = r.maxY - r.minY + 1;
+      if (h < minH || h > maxH || w < minW || w > maxW || r.minY >= maxY) continue;
+      const g = { id, x: r.minX, y: r.minY, w, h, region: 0, touch: true };
+      placeMark(g, comp2);
+      if (!g.region) continue;
+      // Give the mark back the ink at its edge that was taken with the line
+      // (all but the line itself), so it reads whole.
+      for (let y = g.y; y < g.y + h; y++) for (let x = g.x; x < g.x + w; x++) if (comp2[y * W + x] === id) comp[y * W + x] = id;
+      for (let pass = 0; pass < 2; pass++) {
+        const add = [];
+        const x0 = Math.max(1, g.x - 1), x1 = Math.min(W - 2, g.x + g.w), y0 = Math.max(1, g.y - 1), y1 = Math.min(H - 2, g.y + g.h);
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          const i = y * W + x;
+          if (comp[i] === id || lines[i] !== 1 || gray[i] >= 240) continue;
+          if (comp[i - 1] === id || comp[i + 1] === id || comp[i - W] === id || comp[i + W] === id) add.push(i);
+        }
+        for (const i of add) {
+          comp[i] = id;
+          const x = i % W, y = (i / W) | 0;
+          if (x < g.x) { g.w += g.x - x; g.x = x; } else if (x >= g.x + g.w) g.w = x - g.x + 1;
+          if (y < g.y) { g.h += g.y - y; g.y = y; } else if (y >= g.y + g.h) g.h = y - g.y + 1;
+        }
+      }
+      g.px = [];
+      for (let y = g.y; y < g.y + g.h; y++) for (let x = g.x; x < g.x + g.w; x++) if (comp[y * W + x] === id) g.px.push(y * W + x);
+      glyphs.push(g);
+    }
   }
 
   // 3. Describe each mark (sharper crop if we can get one).
@@ -268,7 +319,33 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
     if (++done % 40 === 0) { onProgress?.(done / glyphs.length); await tick(); }
   }
 
-  const kept = glyphs.filter((g) => g.vec && g.region);
+  // A mark found against a line must read clearly as one of the codes, at
+  // least as well as most numbers on the page, and be a number's size (a
+  // left-over bit of line reads as nothing in particular).
+  const plain = glyphs.filter((g) => g.vec && !g.touch);
+  const scores = plain.map((g) => g.tplScore).sort((a, b) => a - b);
+  const heights = plain.map((g) => g.h).sort((a, b) => a - b);
+  const bar = Math.max(0.6, scores[Math.floor(scores.length * 0.35)] ?? 1);
+  // A bit of line reads most like a 1, so a 1 has to read better still.
+  const bar1 = Math.max(bar, scores[Math.floor(scores.length * 0.75)] ?? 1);
+  const medH = heights[heights.length >> 1] ?? 0;
+  const clear = (g) => {
+    const one = codes[g.tpl] === '1';
+    if (g.tplScore < (one ? bar1 : bar) || g.tplMargin < (one ? 0.15 : 0.06)) return false;
+    if (g.h < medH * 0.8 || g.h > medH * 1.25) return false;
+    const a = g.w / g.h;
+    return a <= 0.95 && (codes[g.tpl] === '1' || a >= 0.45);
+  };
+  const kept = glyphs.filter((g) => g.vec && g.region && (!g.touch || (plain.length >= 20 && clear(g))));
+  // The redraw's knots under each number found against a line
+  for (const g of kept) {
+    if (!g.touch) continue;
+    g.knotPolys = [];
+    for (const k of knots || []) {
+      if (k.x1 < g.x - 2 || k.x0 > g.x + g.w + 1 || k.y1 < g.y - 2 || k.y0 > g.y + g.h + 1) continue;
+      g.knotPolys.push(...k.polys);
+    }
+  }
   for (const g of kept) regions[g.region]?.glyphs.push(g);
   return { W, H, region, regions, glyphs: kept, codes: [...codes] };
 }

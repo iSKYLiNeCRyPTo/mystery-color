@@ -3,6 +3,7 @@ import { buildPartition, shapeMask } from './partition.js';
 import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob, dilate, cleanScan } from './imageproc.js';
 import { finishedLook } from './smooth.js';
 import { neighbours } from './codes.js';
+import { lineMask } from './redraw.js';
 import { keyTop } from './key.js';
 
 const UNDO_BYTES = 220 * 1024 * 1024;
@@ -146,6 +147,7 @@ export class Painter {
     this.cleanGray = cut(fullGray);
     this.printGray = fullPrint === fullGray ? this.cleanGray : cut(fullPrint);
     this.keepMap = null;
+    this.hiddenPolys = null;
     this.retyped = null;
     this.retypeMask = null;
     this.focusHide = null;
@@ -208,9 +210,10 @@ export class Painter {
     ctx.lineJoin = 'round';
     ctx.strokeStyle = style;
     ctx.beginPath();
+    const hidden = this.hiddenPolys;
     for (let k = 0; k < starts.length - 1; k++) {
       const a = starts[k], b = starts[k + 1];
-      if (b - a < 2) continue;
+      if (b - a < 2 || (hidden && hidden.has(k))) continue;
       ctx.moveTo(p[a * 2], p[a * 2 + 1]);
       for (let j = a + 1; j < b; j++) ctx.lineTo(p[j * 2], p[j * 2 + 1]);
     }
@@ -436,6 +439,37 @@ export class Painter {
    * Once the printed numbers are known: shapes without a number are meant to
    * stay white, so they don't count toward progress (a page can reach 100%).
    */
+  /**
+   * The redrawn lines as a mask for reading numbers printed against them
+   * (see lineMask), or null on a page that isn't redrawn.
+   */
+  numberLines() {
+    if (!this.trace) return null;
+    return lineMask(this.trace, this.W, this.H, this.pageEdge() / 2800);
+  }
+
+  /**
+   * Numbers found against a line (see analyzePage): the redraw had turned
+   * them into little knots of line. Show them as printed marks again (so
+   * they're retyped or shown cleaned like any other number) and drop the
+   * knots from the drawing. Returns how many were put back.
+   */
+  useTouchMarks(an) {
+    if (!this.trace) return 0;
+    const keep = this.keepKinds();
+    const hidden = new Set(this.hiddenPolys || []);
+    let n = 0;
+    for (const g of an.glyphs) {
+      if (!g.touch || !g.px) continue;
+      for (const i of g.px) if (!keep[i]) keep[i] = 1;
+      for (const k of g.knotPolys || []) hidden.add(k);
+      n++;
+    }
+    this.hiddenPolys = hidden.size ? hidden : null;
+    if (n) this.updateLines();
+    return n;
+  }
+
   useAnalysis(an) {
     this.analysis = an;
     if (!this.baseSkip) return;
@@ -701,8 +735,7 @@ export class Painter {
    * Returns a canvas to use as the paint layer.
    */
   bridgeOutlines() {
-    const S = this.stripLinks;
-    if (!S) return this.colorCanvas;
+    const S = this.stripLinks || { links: new Map(), codeOf: [] };
     const W = this.W, L = this.part.label;
     const data = this.cctx.getImageData(0, 0, W, this.H).data;
     const colorOf = new Map(); // region -> packed rgb, or -1 = uncolored
@@ -766,6 +799,29 @@ export class Painter {
         }
       }
     }
+    // Number-less shapes in the background: some pages leave a sliver
+    // between the background's swirls without a number, and the book colors
+    // it with the background. A number-less shape whose numbered neighbours
+    // are all the background, all colored alike, takes that color. Shapes
+    // inside the picture (eye whites, patterns on clothes) border other
+    // codes, so they stay white as printed.
+    const an = this.analysis;
+    const bg = an ? this.backgroundCode(an) : null;
+    if (bg !== null) {
+      const codeAt = (r) => { const R = an.regions[r]; if (!R || !R.glyphs.length) return null; const c = {}; for (const g of R.glyphs) c[g.tpl] = (c[g.tpl] || 0) + 1; return +Object.entries(c).sort((a, b) => b[1] - a[1])[0][0]; };
+      const reach = Math.round((this.trace ? this.trace.width : 2) + this.gap() + 4);
+      for (let r = 1; r < an.regions.length; r++) {
+        const R = an.regions[r];
+        if (!R || R.glyphs.length || give.has(r) || this.isMargin(r) || regionColor(r) !== -1) continue;
+        const nb = [...neighbours(an, this.barrier, r, reach)].filter((n) => !this.isMargin(n));
+        const known = nb.filter((n) => codeAt(n) !== null);
+        if (known.length < 2 || known.length * 2 < nb.length || known.some((n) => codeAt(n) !== bg)) continue;
+        const col = regionColor(known[0]);
+        if (col === -1 || known.some((n) => regionColor(n) !== col)) continue;
+        give.set(r, col);
+      }
+    }
+    this.bridged = give; // these get color, so they aren't white shapes any more
     if (!give.size) return this.colorCanvas;
     const c = makeCanvas(W, this.H);
     const ctx = c.getContext('2d', { willReadFrequently: true });
@@ -899,12 +955,48 @@ export class Painter {
     return splits;
   }
 
+  /** Is region r the blank margin around the picture (touches the page edge, no number)? */
+  isMargin(r) {
+    const R = this.analysis?.regions[r];
+    if (!R || R.glyphs.length) return false;
+    return R.x0 <= 1 || R.y0 <= 1 || R.x1 >= this.W - 2 || R.y1 >= this.H - 2;
+  }
+
+  /**
+   * The background's code: the code most shapes along the picture's edge
+   * carry (the shapes next to the margin, or touching the page edge when
+   * there's no margin). null unless one code clearly leads.
+   */
+  backgroundCode(an) {
+    if (this.bgCodeFor === an) return this.bgCode;
+    const counts = new Map();
+    let total = 0;
+    const count = (r) => {
+      const R = an.regions[r];
+      if (!R || !R.glyphs.length) return;
+      for (const g of R.glyphs) if (g.tpl != null) { counts.set(g.tpl, (counts.get(g.tpl) || 0) + 1); total++; }
+    };
+    const edge = [];
+    for (let r = 1; r < an.regions.length; r++) {
+      const R = an.regions[r];
+      if (!R) continue;
+      if (this.isMargin(r)) edge.push(...neighbours(an, this.barrier, r, Math.round(this.gap() + 6)));
+      else if (R.glyphs.length && (R.x0 <= 1 || R.y0 <= 1 || R.x1 >= this.W - 2 || R.y1 >= this.H - 2)) edge.push(r);
+    }
+    for (const r of new Set(edge)) count(r);
+    let best = null, bn = 0;
+    for (const [c, n] of counts) if (n > bn) { best = c; bn = n; }
+    this.bgCodeFor = an;
+    this.bgCode = total >= 8 && bn >= total * 0.6 ? best : null;
+    return this.bgCode;
+  }
+
   /** Per-pixel 1 for shapes meant to stay white (no printed number). */
   whiteMask() {
     const an = this.analysis;
     if (!an) return null;
     const blank = new Uint8Array(an.regions.length);
-    for (let r = 1; r < an.regions.length; r++) if (an.regions[r] && !an.regions[r].glyphs.length) blank[r] = 1;
+    for (let r = 1; r < an.regions.length; r++) if (an.regions[r] && !an.regions[r].glyphs.length && !this.bridged?.has(r)) blank[r] = 1;
     const m = new Uint8Array(this.W * this.H);
     for (let i = 0; i < m.length; i++) if (blank[an.region[i]]) m[i] = 1;
     return m;
