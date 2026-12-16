@@ -91,12 +91,15 @@ export function makeBarrier(gray, w, h, threshold, gap) {
  * the row whose solid, evenly sized blocks cover the most width (rows that
  * cut through the white numbers inside the swatches score lower).
  */
-export function detectLegend(img, tolerant = false) {
-  const { width: W, height: H, data } = img;
+export function detectLegend(img, tolerant = false, frame = null) {
+  // frame: { top, height } when img is only a strip of a taller page
+  const { width: W, data } = img;
+  const top = frame ? frame.top : 0;
+  const H = frame ? frame.height : img.height;
   const thr = tolerant ? 236 : 244;
   const stdMax = tolerant ? 22 : 10;
   const minW = 0.012 * W, maxW = 0.08 * W;
-  const y0 = Math.floor(H * 0.88), y1 = Math.floor(H * 0.995) - 3;
+  const y0 = Math.max(0, Math.floor(H * 0.88) - top), y1 = Math.min(img.height - 3, Math.floor(H * 0.995) - 3 - top);
   const nw = new Uint8Array(W);
   let best = { score: 0, runs: null };
 
@@ -479,4 +482,19 @@ export async function makeThumb(canvas, width = 320) {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(canvas, 0, 0, c.width, c.height);
   return canvasToBlob(c, 'image/jpeg', 0.8);
+}
+
+/** Share of strongly colored pixels in the middle of a page (answer pages are full color). */
+export function colorfulShare(img) {
+  const { width: W, height: H, data } = img;
+  let n = 0, c = 0;
+  for (let y = Math.floor(H * 0.1); y < H * 0.85; y += 2) {
+    for (let x = Math.floor(W * 0.1); x < W * 0.9; x += 2) {
+      const p = (y * W + x) * 4;
+      const mx = Math.max(data[p], data[p + 1], data[p + 2]), mn = Math.min(data[p], data[p + 1], data[p + 2]);
+      if (mx - mn > 60) c++;
+      n++;
+    }
+  }
+  return n ? c / n : 0;
 }

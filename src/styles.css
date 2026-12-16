@@ -231,3 +231,14 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .review-side h3 { margin: 0 0 10px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
 @media (max-width: 760px) { .review { grid-template-columns: 1fr; } }
+
+/* ---------- tabs & difficulty ---------- */
+.tabs { display: flex; gap: 6px; background: var(--panel); border-radius: 14px; padding: 4px; margin: 4px 0 16px; }
+.tabs button { flex: 1; border: 0; background: transparent; border-radius: 11px; padding: 9px 6px; font-weight: 600; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.tabs button small { font-weight: 500; font-size: 11px; opacity: .8; }
+.tabs button.on { background: var(--accent); color: #fff; }
+.tabs.small button { padding: 6px; font-size: 14px; }
+.level-note { margin: -4px 0 14px; }
+.colors-chip { position: absolute; right: 6px; bottom: 6px; background: rgba(0, 0, 0, .65); color: #fff; border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 600; }
+.done-chip { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%; background: #34c759; color: #fff; font-weight: 800; display: grid; place-items: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+.tile-book { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

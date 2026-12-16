@@ -124,7 +124,7 @@ export default function Editor({ bookId, page }) {
     if (!p || !key || !dirtyRef.current || !p.W) return;
     dirtyRef.current = false;
     setSaveState('saving');
-    const record = { w: p.W, h: p.H, palette: paletteRef.current, progress: pctRef.current, updatedAt: Date.now() };
+    const record = { w: p.W, h: p.H, palette: paletteRef.current, progress: pctRef.current, finished: p.locked, updatedAt: Date.now() };
     // toBlob snapshots the canvas immediately, so switching pages right after is safe.
     const paintP = p.paintBlob();
     const thumbP = p.thumbBlob();
@@ -230,6 +230,7 @@ export default function Editor({ bookId, page }) {
         dirtyRef.current = false;
         setSaveState('saved');
         measure(false);
+        if (prog?.finished) { p.setSmooth(true); setSmooth(true); } // stays in finished look until switched back
 
         let pal = prog?.palette;
         let source = 'saved';
@@ -351,11 +352,11 @@ export default function Editor({ bookId, page }) {
     const p = painterRef.current;
     if (!p?.W) return;
     setCelebrate(false);
-    if (!on) { p.setSmooth(false); setSmooth(false); return; }
+    if (!on) { p.setSmooth(false); setSmooth(false); markDirty(); return; }
     setSmoothing(true);
     // Let the "Finishing…" overlay paint before the heavy work.
     setTimeout(() => {
-      try { p.setSmooth(true); setSmooth(true); }
+      try { p.setSmooth(true); setSmooth(true); markDirty(); }
       catch (e) { console.error(e); showToast('Could not make the finished look.'); }
       finally { setSmoothing(false); }
     }, 30);

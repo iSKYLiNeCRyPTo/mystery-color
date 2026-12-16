@@ -920,14 +920,8 @@ export class Painter {
   }
 
   thumbBlob() {
-    const c = makeCanvas(320, Math.round((this.H * 320) / this.W));
-    const ctx = c.getContext('2d');
-    ctx.imageSmoothingQuality = 'high';
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.drawImage(this.colorCanvas, 0, 0, c.width, c.height);
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.drawImage(this.lineCanvas, 0, 0, c.width, c.height);
+    const c = this.composite(320);
     return canvasToBlob(c, 'image/jpeg', 0.8).finally(() => { c.width = 0; c.height = 0; });
   }
+
 }

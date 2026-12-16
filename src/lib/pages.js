@@ -1,6 +1,6 @@
 import { dbGet, dbPut, dbAll, dbKeys, newId, requestPersistence } from './db.js';
-import { openPdf, renderPdfPage, makeHiResSampler } from './pdf.js';
-import { blobToCanvas, makeThumb } from './imageproc.js';
+import { openPdf, renderPdfPage, makeHiResSampler, scanPdfPage } from './pdf.js';
+import { blobToCanvas, makeThumb, detectLegend, colorfulShare } from './imageproc.js';
 
 export const pageKey = (bookId, n) => `${bookId}:${n}`;
 
@@ -102,4 +102,94 @@ export async function hiResSampler(book, n, workW, workH) {
   const blob = await dbGet('files', book.id);
   const doc = await openPdf(book.id, blob);
   return makeHiResSampler(doc, n, workW, workH);
+}
+
+// ---- difficulty: pages sorted by how many colors their key has ----
+
+const SCAN_VERSION = 2;
+const scans = new Map(); // bookId -> promise
+
+/** Pages of a book that still need scanning. */
+function unscanned(book) {
+  const info = book.scanV === SCAN_VERSION ? book.pageInfo || {} : {};
+  const out = [];
+  for (let n = 1; n <= book.pageCount; n++) if (!info[n]) out.push(n);
+  return out;
+}
+
+export function needsScan(book) {
+  return unscanned(book).length > 0;
+}
+
+/**
+ * Scan a book's pages in the background (once; results are saved with the
+ * book). onProgress(done, total) is called as pages finish.
+ */
+export function scanBook(bookId, onProgress) {
+  if (scans.has(bookId)) {
+    const p = scans.get(bookId);
+    if (onProgress) p.listeners.add(onProgress);
+    return p;
+  }
+  const listeners = new Set(onProgress ? [onProgress] : []);
+  const p = (async () => {
+    let book = await dbGet('books', bookId);
+    if (!book) return null;
+    const todo = unscanned(book);
+    const info = book.scanV === SCAN_VERSION ? { ...(book.pageInfo || {}) } : {};
+    const total = book.pageCount;
+    let done = total - todo.length;
+    const doc = book.kind === 'pdf' ? await openPdf(book.id, await dbGet('files', book.id)) : null;
+    let unsaved = 0;
+    for (const n of todo) {
+      try {
+        if (doc) {
+          const r = await scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb });
+          info[n] = { colors: r.colors, coloring: r.coloring };
+          if (!(await dbGet('thumbs', pageKey(bookId, n)))) await dbPut('thumbs', pageKey(bookId, n), r.thumb);
+        } else {
+          const blob = await dbGet('files', `${bookId}:img:${n}`);
+          const c = await blobToCanvas(blob);
+          const img = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+          const colors = detectLegend(img, true).length;
+          info[n] = { colors, coloring: colors >= 3 };
+          c.width = c.height = 0;
+        }
+      } catch (e) {
+        console.warn('scan failed for page', n, e);
+        info[n] = { colors: 0, coloring: false, failed: true };
+      }
+      done++;
+      unsaved++;
+      for (const l of listeners) l(done, total);
+      if (unsaved >= 5 || done === total) {
+        book = (await dbGet('books', bookId)) || book; // merge with any rename
+        await dbPut('books', bookId, { ...book, pageInfo: { ...info }, scanV: SCAN_VERSION });
+        unsaved = 0;
+      }
+    }
+    return info;
+  })();
+  p.listeners = listeners;
+  scans.set(bookId, p);
+  p.finally(() => scans.delete(bookId));
+  return p;
+}
+
+/** Split a book's coloring pages into thirds by number of colors. */
+export function difficultyOf(book) {
+  const info = book.pageInfo || {};
+  const pages = Object.entries(info)
+    .filter(([, v]) => v.coloring)
+    .map(([n, v]) => ({ page: Number(n), colors: v.colors }));
+  if (!pages.length) return { pages, level: () => null, ranges: null };
+  const sorted = pages.map((p) => p.colors).sort((a, b) => a - b);
+  const t1 = sorted[Math.floor((sorted.length - 1) / 3)];
+  const t2 = sorted[Math.floor(((sorted.length - 1) * 2) / 3)];
+  const level = (colors) => (colors <= t1 ? 'easy' : colors <= t2 ? 'medium' : 'hard');
+  return {
+    pages,
+    level,
+    ranges: { easy: `${sorted[0]}–${t1}`, medium: `${t1 + 1}–${t2}`, hard: `${t2 + 1}+` },
+  };
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { dbGet, dbKeys, dbPut, deleteBook } from '../lib/db.js';
 import { closePdf } from '../lib/pdf.js';
-import { pageKey } from '../lib/pages.js';
+import { pageKey, scanBook, needsScan, difficultyOf } from '../lib/pages.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -10,6 +10,9 @@ export default function BookView({ bookId }) {
   const [book, setBook] = useState(null);
   const [thumbs, setThumbs] = useState({});
   const [missing, setMissing] = useState(false);
+  const [doneKeys, setDoneKeys] = useState(new Set());
+  const [filter, setFilter] = useState('all');
+  const [scan, setScan] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -21,11 +24,23 @@ export default function BookView({ bookId }) {
       // Saved paint thumbnails for this book.
       const keys = (await dbKeys('progress')).map(String).filter((k) => k.startsWith(bookId + ':'));
       const map = {};
+      const done = new Set();
       for (const k of keys) {
         const rec = await dbGet('progress', k);
         if (rec?.thumb) map[k] = rec.thumb;
+        if ((rec?.progress || 0) >= 0.97) done.add(k);
       }
-      if (alive) setThumbs(map);
+      if (!alive) return;
+      setThumbs(map);
+      setDoneKeys(done);
+      // Count each page's colors in the background (once per book).
+      if (needsScan(b)) {
+        setScan({ done: 0, total: b.pageCount });
+        await scanBook(bookId, (d, t) => alive && setScan({ done: d, total: t }));
+        if (!alive) return;
+        setScan(null);
+        setBook(await dbGet('books', bookId));
+      }
     })();
     return () => { alive = false; };
   }, [bookId]);
@@ -62,7 +77,10 @@ export default function BookView({ bookId }) {
   }
   if (!book) return <div className="screen center"><span className="spinner" /></div>;
 
-  const pages = Array.from({ length: book.pageCount }, (_, i) => i + 1);
+  const diff = difficultyOf(book);
+  const info = book.pageInfo || {};
+  const all = Array.from({ length: book.pageCount }, (_, i) => i + 1);
+  const pages = filter === 'all' ? all : all.filter((n) => info[n]?.coloring && diff.level(info[n].colors) === filter);
 
   return (
     <div className="screen book-view">
@@ -73,7 +91,18 @@ export default function BookView({ bookId }) {
           <button className="pill" onClick={() => go(`/photo/${book.id}`)}><Icon.camera /> Add photo page</button>
         )}
       </header>
-      {pages.length === 0 && <p className="empty">No pages yet. Add one from a photo.</p>}
+      {book.pageCount > 0 && (
+        <div className="tabs small" role="tablist">
+          {['all', 'easy', 'medium', 'hard'].map((f) => (
+            <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
+              {{ all: 'All pages', easy: 'Easy', medium: 'Medium', hard: 'Hard' }[f]}
+              {diff.ranges && f !== 'all' && <small>{diff.ranges[f]} colors</small>}
+            </button>
+          ))}
+        </div>
+      )}
+      {scan && filter !== 'all' && <div className="notice"><span className="spinner" /> Counting colors on each page… {scan.done} of {scan.total}</div>}
+      {book.pageCount === 0 && <p className="empty">No pages yet. Add one from a photo.</p>}
       <div className="page-grid">
         {pages.map((n) => {
           const k = pageKey(book.id, n);
@@ -81,6 +110,8 @@ export default function BookView({ bookId }) {
             <button key={n} className={`page-tile ${thumbs[k] ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${n}`)}>
               <Thumb book={book} page={n} progressThumb={thumbs[k]} />
               <span className="page-num">{n}</span>
+              {info[n]?.coloring && <span className="colors-chip">{info[n].colors} colors</span>}
+              {doneKeys.has(k) && <span className="done-chip">✓</span>}
             </button>
           );
         })}

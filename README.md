@@ -11,7 +11,8 @@ A web app (PWA) for coloring mystery color-by-number pages, in the spirit of Pro
   - **Counts on the swatches:** how many shapes are left for each color. A ✓ appears when a color is finished, and the app moves to the next color.
   - **Hint:** highlights the shapes still waiting for the selected number and zooms to the closest one. Tap again for the next.
   - **Fill touching shapes:** tapping a shape also fills the connected shapes with the same number (can be turned off in Settings).
-- **Progress and smooth finish.** A progress bar shows how much of the page is colored. **Finished look** hides the divider lines and printed numbers inside the areas you've colored, so it looks like a finished picture. Areas you haven't colored stay as printed. Export saves whichever view you're looking at.
+- **Easy / Medium / Hard.** The home screen sorts every coloring page by how many colors its key has (title and answer pages are skipped). The same filter is inside each book, and finished pages get a ✓. The first sort of a new book runs in the background and is saved.
+- **Progress and smooth finish.** A progress bar shows how much of the page is colored. **Finished look** hides the divider lines and printed numbers inside the areas you've colored, so it looks like a finished picture. Areas you haven't colored stay as printed. Export saves whichever view you're looking at, and a page stays in finished look until you switch back.
 - **Leak protection.** Faint scanned lines are detected and small gaps in them are closed, so fills stay in their shape. Both can be tuned in Settings.
 - **Saving:** every page saves automatically, PNG export (on iPad this opens the share sheet), and offline use after the first visit.
 

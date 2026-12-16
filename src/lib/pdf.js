@@ -123,3 +123,56 @@ export async function makeHiResSampler(doc, n, workW, workH, longEdge = 7000) {
   sampler.release = () => { canvas.width = canvas.height = 0; stripData = null; page.cleanup(); };
   return sampler;
 }
+
+/**
+ * Quick facts about a page for sorting by difficulty: how many colors its
+ * key has (read from a full-size render of just the bottom strip), whether
+ * it's a coloring page at all (answer pages are full color), and a thumbnail.
+ */
+export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb }) {
+  const page = await doc.getPage(n);
+  try {
+    const vp1 = page.getViewport({ scale: 1 });
+    // small render: thumbnail + colorfulness
+    const ts = 420 / Math.max(vp1.width, vp1.height);
+    const tvp = page.getViewport({ scale: ts });
+    const t = document.createElement('canvas');
+    t.width = Math.round(tvp.width); t.height = Math.round(tvp.height);
+    const tctx = t.getContext('2d', { willReadFrequently: true });
+    tctx.fillStyle = '#fff'; tctx.fillRect(0, 0, t.width, t.height);
+    await page.render({ canvasContext: tctx, viewport: tvp }).promise;
+    const colorful = colorfulShare(tctx.getImageData(0, 0, t.width, t.height));
+    const thumb = await makeThumb(t, 300);
+    t.width = t.height = 0;
+
+    let colors = 0, lineShare = 0;
+    if (colorful < 0.05) {
+      const s = 2800 / Math.max(vp1.width, vp1.height);
+      const vp = page.getViewport({ scale: s });
+      const fullH = Math.round(vp.height), top = Math.floor(fullH * 0.85);
+      const c = document.createElement('canvas');
+      c.width = Math.round(vp.width); c.height = fullH - top;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, 0, -top] }).promise;
+      const strip = ctx.getImageData(0, 0, c.width, c.height);
+      colors = detectLegend(strip, false, { top, height: fullH }).length;
+      // A coloring page has dense line art right above its key (a title or
+      // text page doesn't).
+      let lines = 0, total = 0;
+      const yEnd = Math.floor(fullH * 0.92) - top;
+      for (let y = 0; y < yEnd; y += 2) {
+        for (let x = Math.floor(c.width * 0.1); x < c.width * 0.9; x += 2) {
+          const p = (y * c.width + x) * 4;
+          if ((strip.data[p] + strip.data[p + 1] + strip.data[p + 2]) / 3 < 240) lines++;
+          total++;
+        }
+      }
+      lineShare = total ? lines / total : 0;
+      c.width = c.height = 0;
+    }
+    return { colors, coloring: colorful < 0.05 && colors >= 3 && lineShare > 0.06, thumb };
+  } finally {
+    page.cleanup();
+  }
+}
