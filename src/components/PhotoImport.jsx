@@ -1,0 +1,280 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper, strengthenPhotoLines, detectLegend, paletteFromColors, hexToRgb,
+} from '../lib/imageproc.js';
+import { listBooks, createPhotoBook, addPhotoPage } from '../lib/pages.js';
+import { loadSettings } from '../lib/db.js';
+import { Icon } from './Icons.jsx';
+import { go } from '../lib/router.js';
+
+const BOOK_ASPECT = 588.96 / 835.92; // the scanned book's page shape (close to A4)
+const CORNER_NAMES = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+
+function textOn(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#111' : '#fff';
+}
+
+export default function PhotoImport({ bookId }) {
+  const [step, setStep] = useState('pick'); // pick | corners | working | review
+  const [src, setSrc] = useState(null);
+  const [quad, setQuad] = useState(null);
+  const [shape, setShape] = useState('book');
+  const [result, setResult] = useState(null); // { canvas, url, palette }
+  const [books, setBooks] = useState([]);
+  const [target, setTarget] = useState(bookId || '');
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const camRef = useRef(null);
+  const libRef = useRef(null);
+
+  useEffect(() => {
+    listBooks().then((all) => {
+      const photoBooks = all.filter((b) => b.kind === 'photos');
+      setBooks(photoBooks);
+      if (!bookId && photoBooks.length) setTarget(photoBooks[0].id);
+    });
+  }, [bookId]);
+
+  useEffect(() => () => { if (result?.url) URL.revokeObjectURL(result.url); }, [result]);
+
+  const onFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setBusy('Opening photo…');
+    try {
+      const c = await fileToCanvas(file, 3600);
+      setSrc(c);
+      setQuad(guessQuad(c));
+      setStep('corners');
+    } catch (err) {
+      console.error(err);
+      setError('Could not open that image. Try a JPEG or PNG photo.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const process = async () => {
+    setStep('working');
+    setBusy('Straightening and cleaning the page…');
+    await new Promise((r) => setTimeout(r, 30)); // let the spinner paint
+    try {
+      const settings = await loadSettings();
+      const long = settings.quality;
+      let aspect = shape === 'book' ? BOOK_ASPECT : quadAspect(quad);
+      let outW, outH;
+      if (aspect <= 1) { outH = long; outW = Math.round(long * aspect); }
+      else { outW = long; outH = Math.round(long / aspect); }
+      const page = warpQuad(src, quad, outW, outH);
+      flattenPaper(page);
+      const img = page.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, outW, outH);
+      const cols = detectLegend(img, true);
+      strengthenPhotoLines(page);
+      const blob = await new Promise((res) => page.toBlob(res, 'image/jpeg', 0.85));
+      setResult({ canvas: page, url: URL.createObjectURL(blob), palette: paletteFromColors(cols) });
+      setStep('review');
+    } catch (err) {
+      console.error(err);
+      setError('Processing failed: ' + (err.message || err));
+      setStep('corners');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const save = async () => {
+    setBusy('Saving page…');
+    try {
+      let id = target;
+      if (!id || id === '__new') {
+        const name = prompt('Name for this collection of photo pages', 'Photo pages') || 'Photo pages';
+        id = (await createPhotoBook(name.trim() || 'Photo pages')).id;
+      }
+      const n = await addPhotoPage(id, result.canvas, result.palette);
+      result.canvas.width = result.canvas.height = 0;
+      go(`/book/${id}/page/${n}`);
+    } catch (err) {
+      console.error(err);
+      setError('Could not save: ' + (err.message || err));
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="screen photo-import">
+      <header className="topbar">
+        <button className="icon-btn" onClick={() => (bookId ? go(`/book/${bookId}`) : go('/'))}><Icon.back /></button>
+        <h1>Page from a photo</h1>
+      </header>
+
+      {error && <div className="notice error">{error}</div>}
+
+      {step === 'pick' && (
+        <div className="pick">
+          <p className="muted">Lay the page flat in good light and get the whole page in the shot, including the color key at the bottom.</p>
+          <div className="lib-actions">
+            <button className="big-btn" onClick={() => camRef.current?.click()}><Icon.camera /><span><b>Take a photo</b><small>Uses the camera</small></span></button>
+            <button className="big-btn" onClick={() => libRef.current?.click()}><Icon.image /><span><b>Choose a photo</b><small>From your photos or files</small></span></button>
+          </div>
+          <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={onFile} />
+          <input ref={libRef} type="file" accept="image/*" hidden onChange={onFile} />
+          {busy && <div className="notice"><span className="spinner" /> {busy}</div>}
+        </div>
+      )}
+
+      {step === 'corners' && src && quad && (
+        <>
+          <p className="muted center-text">Drag the four dots onto the page corners.</p>
+          <CornerEditor src={src} quad={quad} onChange={setQuad} />
+          <div className="photo-bar">
+            <button className="pill" onClick={() => { setStep('pick'); setSrc(null); }}>Retake</button>
+            <button className="pill" onClick={() => setQuad(guessQuad(src))}>Auto-detect</button>
+            <select value={shape} onChange={(e) => setShape(e.target.value)}>
+              <option value="book">Page shape: coloring book</option>
+              <option value="photo">Page shape: from corners</option>
+            </select>
+            <button className="pill primary" onClick={process}>Next</button>
+          </div>
+        </>
+      )}
+
+      {step === 'working' && <div className="notice"><span className="spinner" /> {busy}</div>}
+
+      {step === 'review' && result && (
+        <div className="review">
+          <img className="review-img" src={result.url} alt="Straightened page" />
+          <div className="review-side">
+            <h3>Color key</h3>
+            {result.palette.length
+              ? <div className="swatches wrap">{result.palette.map((s) => <span key={s.code} className="swatch static" style={{ background: s.color, color: textOn(s.color) }}>{s.code}</span>)}</div>
+              : <p className="muted">No color key found. You can still color it and add your own colors in the editor.</p>}
+            <p className="muted small">Codes are numbered 1–9, 0, then A, B, C… like the books. You can fix any color or code in the editor under Edit.</p>
+            <label className="field">Save to
+              <select value={target} onChange={(e) => setTarget(e.target.value)}>
+                {books.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                <option value="__new">New photo collection…</option>
+              </select>
+            </label>
+            <div className="photo-bar">
+              <button className="pill" onClick={() => setStep('corners')}>Adjust corners</button>
+              <button className="pill primary" onClick={save} disabled={!!busy}>{busy || 'Save & start coloring'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CornerEditor({ src, quad, onChange }) {
+  const wrapRef = useRef(null);
+  const canvasRef = useRef(null);
+  const loupeRef = useRef(null);
+  const [box, setBox] = useState({ w: 0, h: 0, s: 1 });
+  const [drag, setDrag] = useState(null); // { i, x, y }
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = wrapRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const s = Math.min(r.width / src.width, r.height / src.height);
+      const w = Math.round(src.width * s), h = Math.round(src.height * s);
+      setBox({ w, h, s });
+      const c = canvasRef.current;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+      c.style.width = w + 'px';
+      c.style.height = h + 'px';
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(src, 0, 0, c.width, c.height);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [src]);
+
+  useEffect(() => {
+    if (!drag) return;
+    const c = loupeRef.current;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    const [x, y] = quad[drag.i];
+    const R = c.width / 2 / (box.s * 3); // 3x the on-screen zoom
+    ctx.fillStyle = '#333';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(src, x - R, y - R, R * 2, R * 2, 0, 0, c.width, c.height);
+    ctx.strokeStyle = '#ff2d55';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(c.width / 2, 0); ctx.lineTo(c.width / 2, c.height);
+    ctx.moveTo(0, c.height / 2); ctx.lineTo(c.width, c.height / 2);
+    ctx.stroke();
+  }, [drag, quad, src, box.s]);
+
+  const toSrc = (e) => {
+    const r = canvasRef.current.getBoundingClientRect();
+    return [
+      Math.min(src.width, Math.max(0, (e.clientX - r.left) / box.s)),
+      Math.min(src.height, Math.max(0, (e.clientY - r.top) / box.s)),
+    ];
+  };
+
+  const onDown = (i) => (e) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const r = canvasRef.current.getBoundingClientRect();
+    const [qx, qy] = quad[i];
+    // Keep the offset between finger and corner so the dot doesn't jump.
+    setDrag({ i, dx: e.clientX - (r.left + qx * box.s), dy: e.clientY - (r.top + qy * box.s) });
+  };
+  const onMove = (e) => {
+    if (!drag) return;
+    const [x, y] = toSrc({ clientX: e.clientX - drag.dx, clientY: e.clientY - drag.dy });
+    onChange(quad.map((q, j) => (j === drag.i ? [x, y] : q)));
+  };
+  const onUp = () => setDrag(null);
+
+  const pts = quad.map(([x, y]) => `${x * box.s},${y * box.s}`).join(' ');
+  const loupePos = drag ? quad[drag.i] : null;
+
+  return (
+    <div className="corner-wrap" ref={wrapRef}>
+      <div className="corner-box" style={{ width: box.w, height: box.h }}>
+        <canvas ref={canvasRef} />
+        <svg className="corner-svg" width={box.w} height={box.h}>
+          <polygon points={pts} />
+        </svg>
+        {quad.map(([x, y], i) => (
+          <div
+            key={i}
+            className={`corner-handle ${drag?.i === i ? 'active' : ''}`}
+            style={{ left: x * box.s, top: y * box.s }}
+            onPointerDown={onDown(i)}
+            onPointerMove={onMove}
+            onPointerUp={onUp}
+            onPointerCancel={onUp}
+            aria-label={`Move ${CORNER_NAMES[i]} corner`}
+          />
+        ))}
+        {loupePos && (
+          <canvas
+            ref={loupeRef}
+            className="loupe"
+            width={140}
+            height={140}
+            style={{
+              left: Math.min(box.w - 150, Math.max(0, loupePos[0] * box.s - 70)),
+              top: loupePos[1] * box.s > 180 ? loupePos[1] * box.s - 170 : loupePos[1] * box.s + 30,
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

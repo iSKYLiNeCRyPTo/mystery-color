@@ -1,0 +1,89 @@
+// Tiny IndexedDB wrapper. Everything stays on the device; nothing is uploaded.
+// Stores:
+//   books    id -> { id, name, kind: 'pdf' | 'photos', pageCount, addedAt, size }
+//   files    `${bookId}` -> PDF Blob, `${bookId}:img:${n}` -> photo page Blob
+//   progress `${bookId}:${n}` -> { blob, w, h, palette, thumb, updatedAt }
+//   thumbs   `${bookId}:${n}` -> small JPEG Blob of the blank page
+//   settings 'app' -> settings object
+
+const DB_NAME = 'mystery-color';
+const VERSION = 1;
+const STORES = ['books', 'files', 'progress', 'thumbs', 'settings'];
+
+let dbPromise;
+
+function openDb() {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        for (const s of STORES) {
+          if (!db.objectStoreNames.contains(s)) db.createObjectStore(s);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  return dbPromise;
+}
+
+async function run(store, mode, fn) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, mode);
+    const os = tx.objectStore(store);
+    let result;
+    const req = fn(os);
+    if (req) req.onsuccess = () => { result = req.result; };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+  });
+}
+
+export const dbGet = (store, key) => run(store, 'readonly', (s) => s.get(key));
+export const dbPut = (store, key, value) => run(store, 'readwrite', (s) => s.put(value, key));
+export const dbDel = (store, key) => run(store, 'readwrite', (s) => s.delete(key));
+export const dbAll = (store) => run(store, 'readonly', (s) => s.getAll());
+export const dbKeys = (store) => run(store, 'readonly', (s) => s.getAllKeys());
+
+/** Delete every key that equals `prefix` or starts with `prefix + ':'`. */
+export async function dbDelPrefix(store, prefix) {
+  await run(store, 'readwrite', (s) => {
+    s.delete(prefix);
+    s.delete(IDBKeyRange.bound(prefix + ':', prefix + ':￿'));
+  });
+}
+
+export async function deleteBook(bookId) {
+  await dbDel('books', bookId);
+  for (const s of ['files', 'progress', 'thumbs']) await dbDelPrefix(s, bookId);
+}
+
+export function newId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+export async function requestPersistence() {
+  try {
+    if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
+  } catch { /* not supported */ }
+}
+
+export const DEFAULT_SETTINGS = {
+  lineStrength: 2.2,   // how much darker the scanned lines are drawn
+  threshold: 232,      // brightness below which a pixel counts as a line for fills
+  gap: 1,              // closes small breaks in lines so fills don't leak
+  fillNumbers: true,   // fills also cover the little printed codes
+  fingerPans: false,   // finger = move/zoom, pencil = draw
+  quality: 2800,       // working resolution (long edge in px)
+};
+
+export async function loadSettings() {
+  const s = await dbGet('settings', 'app');
+  return { ...DEFAULT_SETTINGS, ...(s || {}) };
+}
+
+export const saveSettings = (s) => dbPut('settings', 'app', s);

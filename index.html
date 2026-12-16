@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#1c1c1e" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Mystery Color" />
+    <meta name="description" content="Color mystery color-by-number pages from your own PDFs or photos. Everything stays on your device." />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <title>Mystery Color</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="boot-error" style="display:none;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#f2f2f7;background:#1c1c1e;position:fixed;inset:0;padding:24px;overflow:auto"></div>
+    <script>
+      // Shows a readable message instead of a blank white page if the app can't start.
+      (function () {
+        var box = document.getElementById('boot-error');
+        function show(title, detail) {
+          if (document.getElementById('root').childElementCount) return; // app is running
+          box.style.display = 'block';
+          box.innerHTML = '<h2 style="margin-top:0">' + title + '</h2>' + (detail ? '<pre style="white-space:pre-wrap;color:#ffb4ae;background:#2c2c2e;padding:12px;border-radius:10px">' + String(detail).replace(/[<&]/g, function (c) { return c === '<' ? '&lt;' : '&amp;'; }) + '</pre>' : '');
+        }
+        if (location.protocol === 'file:') {
+          show('Open this through a web server, not as a file',
+            'Browsers block apps opened straight from a folder.\n\nOn your computer, in the project folder run:\n  npm install\n  npm run dev\nthen open http://localhost:5173\n\nOr deploy the dist folder to Cloudflare Pages.');
+          return;
+        }
+        window.addEventListener('error', function (e) { show('Mystery Color could not start', (e.message || 'Script failed to load') + (e.filename ? '\n' + e.filename : '')); }, true);
+        window.addEventListener('unhandledrejection', function (e) { show('Mystery Color could not start', e.reason && (e.reason.stack || e.reason.message) || e.reason); });
+        setTimeout(function () {
+          show('Mystery Color did not start',
+            'The app script never loaded. If you uploaded the project folder itself, the site is serving the source code. Run "npm run build" and deploy the dist folder instead (Cloudflare Pages: build command "npm run build", output directory "dist").');
+        }, 8000);
+      })();
+    </script>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

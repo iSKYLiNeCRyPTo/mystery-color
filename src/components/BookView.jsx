@@ -1,0 +1,75 @@
+import { useEffect, useState } from 'react';
+import { dbGet, dbKeys, dbPut } from '../lib/db.js';
+import { pageKey } from '../lib/pages.js';
+import Thumb from './Thumb.jsx';
+import { Icon } from './Icons.jsx';
+import { go } from '../lib/router.js';
+
+export default function BookView({ bookId }) {
+  const [book, setBook] = useState(null);
+  const [thumbs, setThumbs] = useState({});
+  const [missing, setMissing] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const b = await dbGet('books', bookId);
+      if (!alive) return;
+      if (!b) { setMissing(true); return; }
+      setBook(b);
+      // Saved paint thumbnails for this book.
+      const keys = (await dbKeys('progress')).map(String).filter((k) => k.startsWith(bookId + ':'));
+      const map = {};
+      for (const k of keys) {
+        const rec = await dbGet('progress', k);
+        if (rec?.thumb) map[k] = rec.thumb;
+      }
+      if (alive) setThumbs(map);
+    })();
+    return () => { alive = false; };
+  }, [bookId]);
+
+  const rename = async () => {
+    const name = prompt('Book name', book.name);
+    if (!name || !name.trim()) return;
+    const next = { ...book, name: name.trim() };
+    await dbPut('books', book.id, next);
+    setBook(next);
+  };
+
+  if (missing) {
+    return (
+      <div className="screen">
+        <header className="topbar"><button className="icon-btn" onClick={() => go('/')}><Icon.back /></button><h1>Not found</h1></header>
+        <p className="empty">That book isn't on this device.</p>
+      </div>
+    );
+  }
+  if (!book) return <div className="screen center"><span className="spinner" /></div>;
+
+  const pages = Array.from({ length: book.pageCount }, (_, i) => i + 1);
+
+  return (
+    <div className="screen book-view">
+      <header className="topbar">
+        <button className="icon-btn" onClick={() => go('/')} title="Library"><Icon.back /></button>
+        <h1 onClick={rename} title="Rename">{book.name}</h1>
+        {book.kind === 'photos' && (
+          <button className="pill" onClick={() => go(`/photo/${book.id}`)}><Icon.camera /> Add photo page</button>
+        )}
+      </header>
+      {pages.length === 0 && <p className="empty">No pages yet. Add one from a photo.</p>}
+      <div className="page-grid">
+        {pages.map((n) => {
+          const k = pageKey(book.id, n);
+          return (
+            <button key={n} className={`page-tile ${thumbs[k] ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${n}`)}>
+              <Thumb book={book} page={n} progressThumb={thumbs[k]} />
+              <span className="page-num">{n}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
