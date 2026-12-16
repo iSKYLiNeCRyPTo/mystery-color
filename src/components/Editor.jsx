@@ -161,7 +161,7 @@ export default function Editor({ bookId, page }) {
         onWrongPlace: () => {
           const pal = paletteRef.current;
           const i = pal.findIndex((x) => x.color.toLowerCase() === colorRef2.current.toLowerCase());
-          showToast(i >= 0 ? `The brush only colors the ${pal[i].code}s. Tap Hint to find them!` : 'Pick a number from the bottom row first.', 2600);
+          showToast('Only tiny bits crossed a line, so they were cleaned up. Color more of a shape to fill it.', 2600);
         },
         onSpread: (n) => showToast(`Also filled ${n} touching shape${n === 1 ? '' : 's'} with the same number.`, 2200),
         onLeak: () => showToast('That fill spread over a big area. If it leaked, tap Undo and raise "Close line gaps" in Settings.', 4500),
@@ -532,7 +532,7 @@ export default function Editor({ bookId, page }) {
               <button className={settings.mode !== 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'fill' })} title="Tap a shape to fill it" aria-pressed={settings.mode !== 'brush'}>
                 <Icon.fill width={20} height={20} /><span>Fill</span>
               </button>
-              <button className={settings.mode === 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'brush' })} title="Color by dragging. Only paints shapes with the selected number" aria-pressed={settings.mode === 'brush'}>
+              <button className={settings.mode === 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'brush' })} title="Color by dragging. Snaps to the lines when you lift your finger" aria-pressed={settings.mode === 'brush'}>
                 <Icon.brush width={20} height={20} /><span>Brush</span>
               </button>
             </div>
@@ -559,9 +559,7 @@ export default function Editor({ bookId, page }) {
                 title={editPalette ? 'Tap to change color, double-tap to change code' : codeInfo?.done.has(s.code) ? `${s.code}: all done` : `Code ${s.code}`}
               >
                 {s.code}
-                {!editPalette && codeInfo && (codeInfo.done.has(s.code)
-                  ? <span className="swatch-badge done">✓</span>
-                  : codeInfo.remaining[s.code] > 0 && <span className="swatch-badge">{codeInfo.remaining[s.code]}</span>)}
+                {!editPalette && codeInfo?.done.has(s.code) && <span className="swatch-badge done">✓</span>}
               </button>
               {editPalette && <button className="swatch-x" onClick={() => removeSwatch(i)} title="Remove"><Icon.close width={12} height={12} /></button>}
             </div>
@@ -605,8 +603,8 @@ export default function Editor({ bookId, page }) {
             <button className="pill danger" onClick={() => { if (confirm('Erase all coloring on this page?')) p?.clearPaint(); }}><Icon.trash /> Clear page</button>
           </div>
           <p className="muted small">
-            Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. It only paints shapes with the selected number; two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
-            Numbers on the swatches count the shapes left for that color (the app reads the printed numbers, and gets more accurate as you color).
+            Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            A ✓ on a swatch means every shape with that number is colored.
             Palette: {paletteSource === 'detected' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
           </p>
         </div>

@@ -80,7 +80,7 @@ export class Painter {
 
   destroy() {
     for (const [k, fn] of Object.entries(this.handlers)) this.viewport.removeEventListener(k, fn);
-    for (const c of [this.backup, this.strokeC, this.maskC]) if (c) { c.width = 0; c.height = 0; }
+    for (const c of [this.backup, this.strokeC]) if (c) { c.width = 0; c.height = 0; }
     cancelAnimationFrame(this.raf);
     window.removeEventListener('keydown', this.keyDown);
     this.undoStack = [];
@@ -102,16 +102,11 @@ export class Painter {
     this.smoothCanvas.height = 1;
     this.cctx = this.colorCanvas.getContext('2d', { willReadFrequently: true });
     this.lctx = this.lineCanvas.getContext('2d');
-    // Brush helpers: a copy of the paint taken at stroke start, the stroke
-    // itself, and the mask of where this stroke is allowed to paint.
+    // Brush helpers: a copy of the paint taken at stroke start, and the stroke.
     this.backup = makeCanvas(W, H);
     this.bctx = this.backup.getContext('2d', { willReadFrequently: true });
     this.strokeC = makeCanvas(W, H);
     this.sctx = this.strokeC.getContext('2d');
-    this.maskC = makeCanvas(W, H);
-    this.mctx = this.maskC.getContext('2d');
-    this.maskKey = null;
-    this.allowed = null;
 
     this.dispW = W;
     this.dispH = H;
@@ -483,64 +478,8 @@ export class Painter {
 
   // ---------------------------------------------------------------- brush
 
-  /**
-   * Where the brush may paint with the current color: every shape whose
-   * printed code matches the color's swatch (grown a little under the lines
-   * and over the printed numbers). Without that information yet, the shape
-   * where the stroke starts.
-   */
-  brushMask(ix, iy) {
-    const an = this.analysis, st = this.getStatus?.();
-    const ci = this.colorIndex();
-    const W = this.W, H = this.H, N = W * H;
-    if (an && st && ci >= 0) {
-      const ids = [];
-      for (let r = 1; r < st.regionCode.length; r++) if (st.regionCode[r] === ci) ids.push(r);
-      if (ids.length) {
-        const key = ci + ':' + ids.join(',');
-        if (key === this.maskKey) return true;
-        const want = new Uint8Array(an.regions.length);
-        for (const r of ids) want[r] = 1;
-        let m = new Uint8Array(N);
-        for (let i = 0; i < N; i++) if (want[an.region[i]]) m[i] = 1;
-        // grow under adjacent line pixels (and over the printed numbers)
-        const grow = this.gap() + 3;
-        for (let pass = 0; pass < grow; pass++) {
-          const prev = m.slice();
-          for (let i = 0; i < N; i++) {
-            if (prev[i] || !this.barrier[i]) continue;
-            const x = i % W;
-            if ((x > 0 && prev[i - 1]) || (x < W - 1 && prev[i + 1]) || (i >= W && prev[i - W]) || (i < N - W && prev[i + W])) m[i] = 1;
-          }
-        }
-        this.paintMask(m, 0, 0, W, H);
-        this.allowed = m;
-        this.maskKey = key;
-        return true;
-      }
-    }
-    // Fallback: stay inside the shape where the stroke starts.
-    const reg = regionAt(this.barrier, W, H, ix, iy, this.fillOpts());
-    if (!reg) return false;
-    const m = new Uint8Array(N);
-    for (let y = 0; y < reg.h; y++) for (let x = 0; x < reg.w; x++) if (reg.mask[y * reg.w + x]) m[(reg.y + y) * W + reg.x + x] = 1;
-    this.paintMask(m, 0, 0, W, H);
-    this.allowed = m;
-    this.maskKey = null;
-    return true;
-  }
-
-  paintMask(m, x0, y0, w, h) {
-    const img = new ImageData(w, h);
-    const d = img.data;
-    for (let i = 0; i < m.length; i++) if (m[i]) d[i * 4 + 3] = 255;
-    this.mctx.clearRect(0, 0, this.W, this.H);
-    this.mctx.putImageData(img, x0, y0);
-  }
-
   beginStroke(e, ix, iy) {
     this.clearHint();
-    if (!this.brushMask(ix, iy)) return;
     this.bctx.globalCompositeOperation = 'copy';
     this.bctx.drawImage(this.colorCanvas, 0, 0);
     this.bctx.globalCompositeOperation = 'source-over';
@@ -586,7 +525,7 @@ export class Painter {
     if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
   }
 
-  /** Redraw the changed area: paint = paint before the stroke + (stroke ∩ mask). */
+  /** Redraw the changed area: paint = paint before the stroke + stroke. */
   flush() {
     cancelAnimationFrame(this.raf);
     this.raf = 0;
@@ -594,38 +533,112 @@ export class Painter {
     const r = this.clampRect(this.dirty);
     this.dirty = null;
     if (!a || a.type !== 'stroke' || !r) return;
-    this.sctx.globalCompositeOperation = 'destination-in';
-    this.sctx.drawImage(this.maskC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-    this.sctx.globalCompositeOperation = 'source-over';
     const c = this.cctx;
     c.clearRect(r.x, r.y, r.w, r.h);
     c.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
     c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
   }
 
+  /**
+   * When the finger lifts, snap the stroke to the printed lines:
+   *  - a shape that's now mostly this color (half or more) is filled
+   *    completely and cleanly;
+   *  - small bits that strayed over a line into a neighbouring shape are
+   *    removed;
+   *  - a big shape you're partway through keeps exactly what you brushed.
+   * Before the printed shapes are known, the stroke stays as drawn.
+   */
   commitStroke() {
     const a = this.action;
     this.action = null;
     const r = this.clampRect(a.bbox);
     if (!r) return;
-    // Did any of the stroke survive the mask?
     const sd = this.sctx.getImageData(r.x, r.y, r.w, r.h).data;
-    let painted = false;
-    for (let i = 3; i < sd.length; i += 16) if (sd[i] > 0) { painted = true; break; }
     this.sctx.clearRect(r.x, r.y, r.w, r.h);
-    if (!painted) {
-      // Nothing was allowed under the stroke: undo it silently and explain.
-      this.cctx.clearRect(r.x, r.y, r.w, r.h);
-      this.cctx.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-      this.cb.onWrongPlace?.();
+    const W = this.W, an = this.analysis;
+
+    let total = 0;
+    const count = new Map();
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+      if (sd[(y * r.w + x) * 4 + 3] < 40) continue;
+      total++;
+      if (an) { const id = an.region[(r.y + y) * W + r.x + x]; if (id) count.set(id, (count.get(id) || 0) + 1); }
+    }
+    if (!total) return;
+
+    if (!an) {
+      const M = SPECK_MARGIN;
+      const e = this.clampRect({ x0: r.x - M, y0: r.y - M, x1: r.x + r.w + M, y1: r.y + r.h + M });
+      const before = this.bctx.getImageData(e.x, e.y, e.w, e.h);
+      this.pushUndo({ ...e, before });
+      this.cb.onChange?.();
       return;
     }
+
+    // Decide per shape.
+    const [cr, cg, cb] = hexToRgb(this.color);
+    const base = this.bctx.getImageData(0, 0, W, this.H).data; // paint before this stroke
+    const fill = [], keep = new Set();
+    for (const [id, n] of count) {
+      const R = an.regions[id];
+      // how much of the shape already had this color (sampled)
+      const step = Math.max(1, Math.floor(Math.sqrt(R.area / 3000)));
+      let seen = 0, same = 0;
+      for (let y = R.y0; y <= R.y1; y += step) for (let x = R.x0; x <= R.x1; x += step) {
+        const i = y * W + x;
+        if (an.region[i] !== id) continue;
+        seen++;
+        const p = i * 4;
+        if (base[p + 3] === 255 && base[p] === cr && base[p + 1] === cg && base[p + 2] === cb) same++;
+      }
+      const coverage = n / R.area + (seen ? same / seen : 0);
+      if (coverage >= 0.5) fill.push(id);
+      else if (n / total >= 0.2) keep.add(id);
+      // else: a stray bit over a line, dropped
+    }
+
+    const opts = this.fillOpts();
+    const masks = [];
+    for (const id of fill) {
+      const R = an.regions[id];
+      const m = regionAt(this.barrier, W, this.H, R.seed % W, (R.seed / W) | 0, opts);
+      if (m) masks.push(m);
+    }
     const M = SPECK_MARGIN;
-    const e = this.clampRect({ x0: r.x - M, y0: r.y - M, x1: r.x + r.w + M, y1: r.y + r.h + M });
-    const cur = this.cctx.getImageData(e.x, e.y, e.w, e.h);
-    if (this.patchSpecks(cur, e.x, e.y)) this.cctx.putImageData(cur, e.x, e.y);
-    const before = this.bctx.getImageData(e.x, e.y, e.w, e.h);
-    this.pushUndo({ ...e, before });
+    let x0 = r.x - M, y0 = r.y - M, x1 = r.x + r.w + M, y1 = r.y + r.h + M;
+    for (const m of masks) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
+    const U = this.clampRect({ x0, y0, x1, y1 });
+    const before = this.bctx.getImageData(U.x, U.y, U.w, U.h);
+    const out = new ImageData(new Uint8ClampedArray(before.data), U.w, U.h);
+    const d = out.data;
+    const set = (gx, gy) => {
+      const o = ((gy - U.y) * U.w + (gx - U.x)) * 4;
+      d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
+    };
+    const filledId = new Set(fill);
+    const near = (gx, gy) => { // a line pixel next to a kept or filled shape
+      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+        const xx = gx + dx, yy = gy + dy;
+        if (xx < 0 || yy < 0 || xx >= W || yy >= this.H) continue;
+        const id = an.region[yy * W + xx];
+        if (id && (keep.has(id) || filledId.has(id))) return true;
+      }
+      return false;
+    };
+    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+      if (sd[(y * r.w + x) * 4 + 3] < 40) continue;
+      const gx = r.x + x, gy = r.y + y;
+      const id = an.region[gy * W + gx];
+      if (id ? keep.has(id) : near(gx, gy)) set(gx, gy);
+    }
+    for (const m of masks) {
+      for (let yy = 0; yy < m.h; yy++) for (let xx = 0; xx < m.w; xx++) if (m.mask[yy * m.w + xx]) set(m.x + xx, m.y + yy);
+    }
+    this.patchSpecks(out, U.x, U.y);
+    this.cctx.putImageData(out, U.x, U.y);
+    // Repaint the rest of the stroke area from before the stroke (drops strays outside U too).
+    this.pushUndo({ ...U, before });
+    if (!fill.length && !keep.size) this.cb.onWrongPlace?.();
     this.cb.onChange?.();
   }
 
