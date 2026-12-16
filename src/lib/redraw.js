@@ -11,7 +11,7 @@
 import { floodFill } from './fill.js';
 import { dilate, makeBarrier } from './imageproc.js';
 
-export const REDRAW_VERSION = 1;
+export const REDRAW_VERSION = 2;
 
 // ------------------------------------------------------------------ crop
 
@@ -261,24 +261,51 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
     for (let i = 0; i < N; i++) block[i] = grown[i] ? 0 : 1;
     const comp = new Int32Array(N);
     const kind = [0]; // 0 line art, 1 mark, 3 speck
+    const size = [0]; // longer side of each piece
+    const fullness = [0]; // share of its box that the piece covers
     for (let i = 0; i < N; i++) {
       if (!grown[i] || comp[i]) continue;
       const r = floodFill(block, comp, W, H, i % W, (i / W) | 0, kind.length);
       const w = r.maxX - r.minX + 1, h = r.maxY - r.minY + 1;
       kind.push(Math.max(w, h) <= speck ? 3 : w <= maxMark && h <= maxMark ? 1 : 0);
+      size.push(Math.max(w, h));
+      fullness.push(r.count / (w * h));
     }
-    return { comp, kind };
+    return { comp, kind, size, fullness };
   };
   const cl = label(gray);
   const pr = print && print !== gray ? label(print) : cl;
+  // Dust: marks much smaller than the printed numbers are scan dirt, not
+  // print, and a published page has none. The numbers are the most common
+  // mark size, so that sets the scale (only when there are plenty of them).
+  // Solid blobs (dirt) go up to a bigger size than open shapes, since a
+  // number is drawn with thin strokes and never fills its box.
+  let dust = 0, blob = 0;
+  {
+    const hist = new Uint32Array(Math.ceil(maxMark) + 2);
+    let n = 0;
+    for (let c = 1; c < cl.kind.length; c++) if (cl.kind[c] === 1) { hist[Math.min(hist.length - 1, cl.size[c])]++; n++; }
+    let best = 0, mode = 0;
+    for (let s = speck + 2; s < hist.length - 1; s++) {
+      const v = hist[s - 1] + hist[s] + hist[s + 1];
+      if (v > best) { best = v; mode = s; }
+    }
+    if (n >= 20 && best >= 10) { dust = Math.round(mode * 0.45); blob = Math.round(mode * 0.75); }
+  }
   const keepKind = new Uint8Array(N); // 1 mark, 2 solid
   const line = new Uint8Array(N);
-  let marks = 0;
+  let marks = 0, dusted = 0;
   for (let i = 0; i < N; i++) {
     if (!ink[i]) continue;
-    const k = cl.kind[cl.comp[i]];
+    const c = cl.comp[i], k = cl.kind[c];
     if (k === 3) continue; // speck: dropped
-    if (k === 1 || pr.kind[pr.comp[i]] === 1) { keepKind[i] = 1; marks++; } else line[i] = 1;
+    const pc = pr.comp[i], pmark = pr.kind[pc] === 1;
+    if (k === 1 && !(pmark && pr.size[pc] >= blob)) {
+      const small = cl.size[c] < dust && !(pmark && pr.size[pc] >= dust);
+      const dirt = cl.size[c] < blob && cl.fullness[c] > 0.72 && !(pmark && pr.fullness[pc] <= 0.72 && pr.size[pc] >= dust);
+      if (small || dirt) { dusted++; continue; }
+    }
+    if (k === 1 || pmark) { keepKind[i] = 1; marks++; } else line[i] = 1;
   }
 
   // 2. Fill pinholes inside lines (left over from dotted print).
@@ -468,7 +495,9 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
     else if (c.tb >= 0) pts.push((c.tb % W) + 0.5, ((c.tb / W) | 0) + 0.5);
     if (pts.length < 2) return;
     const sm = smoothPts(pts, !!c.closed, Math.max(2, Math.round(1.5 * f + 1)));
-    const simp = simplify(sm, 0.35);
+    // A firm tolerance straightens the small wobble a scan adds, so straight
+    // lines print straight, as on a published page.
+    const simp = simplify(sm, Math.max(0.8, f));
     if (c.closed && simp.length >= 4) simp.push(simp[0], simp[1]);
     polys.push(simp);
   });
@@ -547,7 +576,7 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
     v: REDRAW_VERSION,
     W, H, width, coords, starts,
     keep: Uint32Array.from(runs),
-    stats: { polylines: polys.length, points: total / 2, marks, solids, bridges, thick },
+    stats: { polylines: polys.length, points: total / 2, marks, dust, dusted, solids, bridges, thick },
     ...(debug ? { debug: { sk, node, jc, chains, kept } } : {}),
   };
 }

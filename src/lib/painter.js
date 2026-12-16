@@ -254,14 +254,18 @@ export class Painter {
     // then the retyped numbers.
     const d = out.data, keep = this.keepKinds(), src = this.cleanGray, gone = this.retypeMask;
     d.fill(255);
+    // Printed like a published page: ink is solid black with soft edges, so
+    // gray or dotted print comes out crisp (the scan's own grays are dropped).
+    const lo = 110, hi = 225;
     for (let i = 0; i < keep.length; i++) {
       if (!keep[i] || (gone && gone[i])) continue;
-      const v = Math.max(0, Math.min(255, Math.round(255 - (255 - src[i]) * k)));
+      const s = src[i] <= lo ? 0 : src[i] >= hi ? 255 : ((src[i] - lo) * 255) / (hi - lo);
+      const v = Math.max(0, Math.min(255, Math.round(255 - (255 - s) * k)));
       const o = i * 4;
       d[o] = d[o + 1] = d[o + 2] = v;
     }
     this.lctx.putImageData(out, 0, 0);
-    const tone = Math.max(0, Math.min(200, Math.round(255 - 195 * k)));
+    const tone = Math.max(0, Math.min(200, Math.round(255 - 235 * k)));
     this.strokeTrace(this.lctx, `rgb(${tone},${tone},${tone})`);
     if (this.retyped) {
       const ctx = this.lctx;
@@ -269,7 +273,7 @@ export class Painter {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
       for (const t of this.retyped) {
-        const v = Math.max(0, Math.min(200, Math.round(255 - (255 - t.tone) * k)));
+        const v = Math.max(0, Math.min(200, Math.round(255 - 225 * k)));
         ctx.fillStyle = `rgb(${v},${v},${v})`;
         ctx.font = `${t.size}px ${RETYPE_FONT}`;
         ctx.fillText(t.code, t.x, t.y);
@@ -286,19 +290,21 @@ export class Painter {
    */
   retype(glyphs) {
     if (!this.trace) return 0;
-    const W = this.W, H = this.H, keep = this.keepKinds(), src = this.cleanGray;
+    const W = this.W, H = this.H, keep = this.keepKinds();
     const mask = new Uint8Array(W * H);
     const c = makeCanvas(1, 1).getContext('2d');
     const out = [];
+    // Printed numbers on a page share one size, so near-typical ones use the
+    // median height and the retyped text comes out even.
+    const hs = glyphs.map((g) => g.h).sort((a, b) => a - b);
+    const medH = hs.length ? hs[hs.length >> 1] : 0;
     for (const g of glyphs) {
-      // the printed mark's pixels, and how dark it was printed
-      let sum = 0, n = 0, any = 0;
+      // the printed mark's pixels
+      let any = 0;
       for (let y = Math.max(0, g.y - 1); y < Math.min(H, g.y + g.h + 1); y++) {
         for (let x = Math.max(0, g.x - 1); x < Math.min(W, g.x + g.w + 1); x++) {
           const i = y * W + x;
-          if (keep[i] !== 1) continue;
-          any++;
-          if (src[i] < 200) { sum += src[i]; n++; }
+          if (keep[i] === 1) any++;
         }
       }
       if (!any) continue;
@@ -306,14 +312,14 @@ export class Painter {
       const m = c.measureText(g.code);
       const inkH = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
       if (!(inkH > 0)) continue;
-      const size = (100 * Math.max(4, g.h - 2)) / inkH;
+      const gh = Math.abs(g.h - medH) <= medH * 0.25 ? medH : g.h;
+      const size = (100 * Math.max(4, gh - 2)) / inkH;
       const r = size / 100;
       const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
       out.push({
         code: g.code, size,
         x: cx - ((m.actualBoundingBoxRight - m.actualBoundingBoxLeft) * r) / 2,
         y: cy + ((m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) * r) / 2,
-        tone: n ? sum / n : 90,
       });
       for (let y = Math.max(0, g.y - 1); y < Math.min(H, g.y + g.h + 1); y++) {
         for (let x = Math.max(0, g.x - 1); x < Math.min(W, g.x + g.w + 1); x++) if (keep[y * W + x] === 1) mask[y * W + x] = 1;
