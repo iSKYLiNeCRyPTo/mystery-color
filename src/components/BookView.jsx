@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { dbGet, dbKeys, dbPut } from '../lib/db.js';
+import { dbGet, dbKeys, dbPut, deleteBook } from '../lib/db.js';
+import { closePdf } from '../lib/pdf.js';
 import { pageKey } from '../lib/pages.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
@@ -37,6 +38,20 @@ export default function BookView({ bookId }) {
     setBook(next);
   };
 
+  // Tucked away at the bottom of the page list, and you have to type the
+  // book's name, so it can't be deleted by an accidental tap.
+  const remove = async () => {
+    const typed = prompt(`To delete "${book.name}" and all the coloring in it, type the book's name below.\nThis can't be undone.`);
+    if (typed == null) return;
+    if (typed.trim().toLowerCase() !== book.name.trim().toLowerCase()) {
+      alert('The name didn\'t match, so nothing was deleted.');
+      return;
+    }
+    closePdf(book.id);
+    await deleteBook(book.id);
+    go('/');
+  };
+
   if (missing) {
     return (
       <div className="screen">
@@ -69,6 +84,9 @@ export default function BookView({ bookId }) {
             </button>
           );
         })}
+      </div>
+      <div className="book-danger">
+        <button className="pill danger" onClick={remove}><Icon.trash /> Delete this book</button>
       </div>
     </div>
   );

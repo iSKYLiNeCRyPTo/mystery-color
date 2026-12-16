@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { listBooks, importPdf, progressKeys, pageKey } from '../lib/pages.js';
-import { deleteBook, dbGet } from '../lib/db.js';
-import { closePdf } from '../lib/pdf.js';
+import { dbGet } from '../lib/db.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -55,13 +54,6 @@ export default function Library() {
     }
   };
 
-  const onDelete = async (book) => {
-    if (!confirm(`Delete "${book.name}" and all your coloring on it? This can't be undone.`)) return;
-    closePdf(book.id);
-    await deleteBook(book.id);
-    refresh();
-  };
-
   return (
     <div className="screen library">
       <header className="topbar">
@@ -105,7 +97,6 @@ export default function Library() {
                   </small>
                 </div>
               </button>
-              <button className="icon-btn danger" title="Delete book" onClick={() => onDelete(b)}><Icon.trash /></button>
             </div>
           );
         })}

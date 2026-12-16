@@ -76,7 +76,6 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 
 .book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 18px; }
 .book-card { position: relative; }
-.book-card > .icon-btn { position: absolute; top: 6px; right: 6px; background: rgba(0, 0, 0, .55); }
 .book-open { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; }
 .book-meta { padding: 8px 2px; }
 .book-meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -93,6 +92,8 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .page-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 14px; }
 .page-tile { position: relative; padding: 0; border: 0; background: none; }
 .page-num { position: absolute; left: 6px; bottom: 6px; background: rgba(0, 0, 0, .65); color: #fff; border-radius: 8px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
+.book-danger { margin: 40px 0 8px; text-align: center; }
+.book-danger .pill { opacity: .7; }
 .page-tile.started .thumb { outline: 3px solid var(--accent); outline-offset: 2px; }
 
 /* ---------- editor ---------- */
