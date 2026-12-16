@@ -349,7 +349,13 @@ export function codeStatus(an, paint, palette) {
           bestS = s; best = e.code;
         } else if (e.code !== best && s > other) other = s;
       }
-      if (bestS >= 0.82 && bestS - other >= 0.02) return { c: best, sure: bestS - other >= 0.06 || (sureRead(g) && g.tpl === best) };
+      if (bestS >= 0.82 && bestS - other >= 0.02) {
+        // A clear read from the book's own key that disagrees with the colored
+        // examples (5 and 8 look alike in some fonts): trust neither, so the
+        // shape keeps its printed number and is never shown as another color.
+        if (sureRead(g) && g.tpl !== best) return { c: best, sure: false };
+        return { c: best, sure: bestS - other >= 0.06 || (sureRead(g) && g.tpl === best) };
+      }
     }
     return { c: g.tpl ?? -1, sure: sureRead(g) };
   };

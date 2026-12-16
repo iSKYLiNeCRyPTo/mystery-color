@@ -278,11 +278,12 @@ export class Painter {
       ctx.save();
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
+      // As dark and as heavy as the printed numbers, so both read the same.
+      const v = Math.max(0, Math.min(200, Math.round(255 - 245 * k)));
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
       for (const t of this.retyped) {
         if (hideRegion && hideRegion[t.region]) continue;
-        const v = Math.max(0, Math.min(200, Math.round(255 - 225 * k)));
-        ctx.fillStyle = `rgb(${v},${v},${v})`;
-        ctx.font = `${t.size}px ${RETYPE_FONT}`;
+        ctx.font = `bold ${t.size}px ${RETYPE_FONT}`;
         ctx.fillText(t.code, t.x, t.y);
       }
       ctx.restore();
@@ -319,7 +320,7 @@ export class Painter {
         }
       }
       if (!any) continue;
-      c.font = `100px ${RETYPE_FONT}`;
+      c.font = `bold 100px ${RETYPE_FONT}`;
       const m = c.measureText(g.code);
       const inkH = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
       if (!(inkH > 0)) continue;
@@ -1467,8 +1468,7 @@ export class Painter {
 
   /**
    * Focus on the color in use: the shapes still to color with it get a light
-   * wash of that color, and on a clean page every other number is hidden, so
-   * only what to color now is on the page. status: codeStatus() result.
+   * wash of that color. Every number stays on the page. status: codeStatus().
    */
   setFocus(code, color, status, pal = this.palette || []) {
     const an = this.analysis;
@@ -1476,66 +1476,39 @@ export class Painter {
     const on = !!(an && status && ci >= 0 && this.settings.focus !== false && status.regionCode.length === an.regions.length);
     const c = this.focusCanvas || (this.focusCanvas = this.stage.querySelector('.focus-layer'));
     const W = this.W, H = this.H;
-    const hadHide = !!this.focusHideRegion;
     if (!on) {
       this.focusSig = null;
-      this.focusHide = null;
-      this.focusHideRegion = null;
       if (c) { c.width = 1; c.height = 1; }
-      if (hadHide) this.updateLines();
       return;
     }
-    const nR = an.regions.length, rc = status.regionCode, filled = status.filled;
+    const nR = an.regions.length;
     // Only numbers read with confidence count: a shape whose number might be
-    // misread keeps its number showing and gets no wash.
+    // misread gets no wash (its printed number shows what to use).
     const sure = status.sure || new Uint8Array(nR).fill(1);
     const left = (status.remaining.get(code) || []).filter((r) => sure[r]);
-    // Numbers of other colors, and of shapes already colored, are hidden.
-    const hideRegion = new Uint8Array(nR);
-    let any = false, h = 2166136261;
-    for (let r = 1; r < nR; r++) {
-      if (!an.regions[r]) continue;
-      if (filled[r] || (sure[r] && rc[r] >= 0 && rc[r] !== ci)) { hideRegion[r] = 1; any = true; h = Math.imul(h ^ r, 16777619); }
-    }
     // Nothing changed since last time (most fills): keep what's shown.
-    const sig = `${an.regions.length}|${code}|${color}|${left.join(',')}|${h}|${!!this.trace}`;
+    const sig = `${nR}|${code}|${color}|${left.join(',')}`;
     if (sig === this.focusSig && an === this.focusAn) return;
     this.focusSig = sig;
     this.focusAn = an;
-    this.focusHide = null;
-    this.focusHideRegion = null;
-    // Wash over the shapes left to color with this color.
-    if (c) {
-      const tint = new Uint8Array(nR);
-      for (const id of left) tint[id] = 1;
-      c.width = W;
-      c.height = H;
-      const ctx = c.getContext('2d');
-      const img = ctx.createImageData(W, H);
-      const [r, g, b] = hexToRgb(color);
-      const d = img.data, reg = an.region;
-      for (let i = 0; i < W * H; i++) {
-        if (!tint[reg[i]]) continue;
-        const o = i * 4;
-        d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 105;
-      }
-      ctx.putImageData(img, 0, 0);
+    if (!c) return;
+    const tint = new Uint8Array(nR);
+    for (const id of left) tint[id] = 1;
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(W, H);
+    const [r, g, b] = hexToRgb(color);
+    // A soft wash: dark colors come out as a pale tint, never a heavy gray.
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const alpha = Math.round(38 + 42 * lum);
+    const d = img.data, reg = an.region;
+    for (let i = 0; i < W * H; i++) {
+      if (!tint[reg[i]]) continue;
+      const o = i * 4;
+      d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = alpha;
     }
-    if (!this.trace) return;
-    if (any) {
-      const keep = this.keepKinds(), hide = new Uint8Array(W * H);
-      for (let r = 1; r < nR; r++) {
-        if (!hideRegion[r]) continue;
-        for (const gl of an.regions[r].glyphs) {
-          for (let y = Math.max(0, gl.y - 1); y < Math.min(H, gl.y + gl.h + 1); y++) {
-            for (let x = Math.max(0, gl.x - 1); x < Math.min(W, gl.x + gl.w + 1); x++) if (keep[y * W + x] === 1) hide[y * W + x] = 1;
-          }
-        }
-      }
-      this.focusHide = hide;
-      this.focusHideRegion = hideRegion;
-    }
-    if (any || hadHide) this.updateLines();
+    ctx.putImageData(img, 0, 0);
   }
 
   /**

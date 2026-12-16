@@ -102,6 +102,34 @@ export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, whit
     d[p + 3] = 255;
   }
 
+  // Even out the replaced seams: each takes the color most of its neighbours
+  // have, which removes the little notches and bumps left where lines met.
+  for (let pass = 0; pass < 3; pass++) {
+    const src = new Uint8ClampedArray(d);
+    const keys = new Int32Array(9);
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (!seam[i]) continue;
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          let q = ((y + dy) * W + x - 1) * 4;
+          for (let dx = -1; dx <= 1; dx++, q += 4) keys[n++] = (src[q] << 16) | (src[q + 1] << 8) | src[q + 2];
+        }
+        let best = keys[4], bc = 0;
+        for (let a = 0; a < 9; a++) {
+          let c = 0;
+          for (let b = 0; b < 9; b++) if (keys[b] === keys[a]) c++;
+          if (c > bc) { bc = c; best = keys[a]; }
+        }
+        if (bc >= 5) {
+          const p = i * 4;
+          d[p] = best >> 16; d[p + 1] = (best >> 8) & 255; d[p + 2] = best & 255;
+        }
+      }
+    }
+  }
+
   // Soften the replaced seams so neighbouring colors meet smoothly.
   const copy = new Uint8ClampedArray(d);
   for (let y = 1; y < H - 1; y++) {
