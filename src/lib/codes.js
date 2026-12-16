@@ -120,7 +120,7 @@ export function describeGlyph(ink, w, h) {
   return { vec: g, aspect: bw / bh, waist: lw, span };
 }
 
-function dot(a, b) {
+export function dot(a, b) {
   let s = 0;
   for (let i = 0; i < a.length; i++) s += a[i] * b[i];
   return s;
@@ -128,7 +128,7 @@ function dot(a, b) {
 
 // Font-drawn reference characters (computed once per set of codes).
 const templateCache = new Map();
-function templatesFor(codes) {
+export function templatesFor(codes) {
   const key = codes.join('');
   if (templateCache.has(key)) return templateCache.get(key);
   const fonts = ['Arial', 'Helvetica', 'sans-serif'];

@@ -3,6 +3,7 @@ import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
 import { loadPageCanvas, pageKey, hiResSampler, stepPage } from '../lib/pages.js';
 import { analyzePage, codeStatus } from '../lib/codes.js';
+import { detectKeyPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
@@ -390,11 +391,12 @@ export default function Editor({ bookId, page }) {
 
   const redetect = () => {
     const p = painterRef.current;
-    const cols = detectLegend(p.pageData, book?.kind === 'photos');
-    if (!cols.length) { showToast('No color key found at the bottom of this page.'); return; }
-    setPal(paletteFromColors(cols));
+    let pal = book?.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
+    if (pal.length < 3) pal = paletteFromColors(detectLegend(p.pageData, book?.kind === 'photos'));
+    if (!pal.length) { showToast('No color key found at the bottom of this page.'); return; }
+    setPal(pal);
     setPaletteSource('detected');
-    showToast(`Found ${cols.length} colors.`);
+    showToast(`Found ${pal.length} colors.`);
   };
 
   // ------------------------------------------------------------- export

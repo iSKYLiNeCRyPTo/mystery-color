@@ -3,6 +3,7 @@ import {
   fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper, strengthenPhotoLines, detectLegend, paletteFromColors, hexToRgb,
 } from '../lib/imageproc.js';
 import { listBooks, createPhotoBook, addPhotoPage } from '../lib/pages.js';
+import { detectKeyPalette, findKeySwatches } from '../lib/key.js';
 import { loadSettings } from '../lib/db.js';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -82,7 +83,8 @@ export default function PhotoImport({ bookId }) {
       const [sw, sh] = sizeFor(oq, 1000);
       const small = warpQuad(src, oq, sw, sh);
       flattenPaper(small);
-      const n = detectLegend(small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh), true).length;
+      const sImg = small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh);
+      const n = Math.max(findKeySwatches(sImg).length, detectLegend(sImg, true).length);
       small.width = small.height = 0;
       if (n > bestN) { bestN = n; best = k; }
     }
@@ -102,10 +104,11 @@ export default function PhotoImport({ bookId }) {
       const page = warpQuad(src, oq, outW, outH);
       flattenPaper(page);
       const img = page.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, outW, outH);
-      const cols = detectLegend(img, true);
+      let palette = detectKeyPalette(img);
+      if (palette.length < 3) palette = paletteFromColors(detectLegend(img, true));
       strengthenPhotoLines(page);
       const blob = await new Promise((res) => page.toBlob(res, 'image/jpeg', 0.85));
-      setResult({ canvas: page, url: URL.createObjectURL(blob), palette: paletteFromColors(cols) });
+      setResult({ canvas: page, url: URL.createObjectURL(blob), palette });
       setStep('review');
     } catch (err) {
       console.error(err);
@@ -182,7 +185,7 @@ export default function PhotoImport({ bookId }) {
             {result.palette.length
               ? <div className="swatches wrap">{result.palette.map((s) => <span key={s.code} className="swatch static" style={{ background: s.color, color: textOn(s.color) }}>{s.code}</span>)}</div>
               : <p className="muted">No color key found. You can still color it and add your own colors in the editor.</p>}
-            <p className="muted small">Codes are numbered 1–9, 0, then A, B, C… like the books. You can fix any color or code in the editor under Edit.</p>
+            <p className="muted small">The letters are read from the key. If one is wrong, fix it in the editor under Edit (double-tap a swatch to change its code).</p>
             <label className="field">Save to
               <select value={target} onChange={(e) => setTarget(e.target.value)}>
                 {books.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}

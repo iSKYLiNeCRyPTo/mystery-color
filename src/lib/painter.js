@@ -140,13 +140,17 @@ export class Painter {
   }
 
   gap() {
-    return (this.settings.gap ?? 1) + (this.photo ? 1 : 0);
+    return this.settings.gap ?? 1;
   }
 
   updateBarrier() {
     this.barrier = makeBarrier(this.gray, this.W, this.H, this.settings.threshold, this.gap());
     // Trace the page: every pixel belongs to exactly one shape.
-    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.W * this.H * 0.00003));
+    // Only pockets clearly too small to be a real shape are merged; photo
+    // pages have thicker lines (darkened at import), so real small shapes
+    // there have less open paper and need a smaller cutoff.
+    const tiny = this.photo ? Math.round(this.W * this.H * 0.000008) : Math.round(this.W * this.H * 0.00003);
+    this.part = buildPartition(this.barrier, this.W, this.H, tiny);
     this.computeColorable();
   }
 
