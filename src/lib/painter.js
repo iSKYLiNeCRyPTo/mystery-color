@@ -1486,13 +1486,16 @@ export class Painter {
       return;
     }
     const nR = an.regions.length, rc = status.regionCode, filled = status.filled;
-    const left = status.remaining.get(code) || [];
+    // Only numbers read with confidence count: a shape whose number might be
+    // misread keeps its number showing and gets no wash.
+    const sure = status.sure || new Uint8Array(nR).fill(1);
+    const left = (status.remaining.get(code) || []).filter((r) => sure[r]);
     // Numbers of other colors, and of shapes already colored, are hidden.
     const hideRegion = new Uint8Array(nR);
     let any = false, h = 2166136261;
     for (let r = 1; r < nR; r++) {
       if (!an.regions[r]) continue;
-      if (filled[r] || (rc[r] >= 0 && rc[r] !== ci)) { hideRegion[r] = 1; any = true; h = Math.imul(h ^ r, 16777619); }
+      if (filled[r] || (sure[r] && rc[r] >= 0 && rc[r] !== ci)) { hideRegion[r] = 1; any = true; h = Math.imul(h ^ r, 16777619); }
     }
     // Nothing changed since last time (most fills): keep what's shown.
     const sig = `${an.regions.length}|${code}|${color}|${left.join(',')}|${h}|${!!this.trace}`;

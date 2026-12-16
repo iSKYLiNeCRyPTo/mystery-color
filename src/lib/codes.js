@@ -337,6 +337,8 @@ export function codeStatus(an, paint, palette) {
     for (const g of regions[r].glyphs) examples.push({ vec: g.vec, code: paintedCode[r] });
   }
 
+  // A mark's code, and whether it was read with confidence (a clear match to a
+  // colored example, or a clear template read).
   const glyphCode = (g) => {
     if (examples.length) {
       let best = -1, bestS = -1, other = -1;
@@ -347,22 +349,32 @@ export function codeStatus(an, paint, palette) {
           bestS = s; best = e.code;
         } else if (e.code !== best && s > other) other = s;
       }
-      if (bestS >= 0.82 && bestS - other >= 0.02) return best;
+      if (bestS >= 0.82 && bestS - other >= 0.02) return { c: best, sure: bestS - other >= 0.06 || (sureRead(g) && g.tpl === best) };
     }
-    return g.tpl ?? -1;
+    return { c: g.tpl ?? -1, sure: sureRead(g) };
   };
 
   const regionCode = new Int16Array(nR).fill(-1);
+  // sure[r] = 1 when every number in the shape was read with confidence and
+  // they agree; a shape whose number might be misread is never shown as
+  // belonging to another color.
+  const sure = new Uint8Array(nR);
   for (let r = 1; r < nR; r++) {
-    if (paintedCode[r] >= 0) { regionCode[r] = paintedCode[r]; continue; }
+    if (paintedCode[r] >= 0) { regionCode[r] = paintedCode[r]; sure[r] = 1; continue; }
     if (!regions[r]) continue;
     const gs = regions[r].glyphs;
     if (!gs.length) continue;
     const votes = new Map();
-    for (const g of gs) { const c = glyphCode(g); if (c >= 0) votes.set(c, (votes.get(c) || 0) + 1); }
+    let allSure = true;
+    for (const g of gs) {
+      const { c, sure: ok } = glyphCode(g);
+      if (!ok) allSure = false;
+      if (c >= 0) votes.set(c, (votes.get(c) || 0) + 1);
+    }
     let best = -1, bc = 0;
     for (const [c, n] of votes) if (n > bc) { bc = n; best = c; }
     regionCode[r] = best;
+    if (best >= 0 && allSure && votes.size === 1) sure[r] = 1;
   }
 
   const remaining = new Map(palette.map((s) => [s.code, []]));
@@ -375,7 +387,7 @@ export function codeStatus(an, paint, palette) {
   }
   const done = new Set();
   for (const [code, list] of remaining) if (!list.length && anyFilled.has(code)) done.add(code);
-  return { regionCode, filled, remaining, done, examples: examples.length };
+  return { regionCode, filled, remaining, done, sure, examples: examples.length };
 }
 
 /** Region ids that touch region r across a line (within `reach` px). */
@@ -419,13 +431,18 @@ export function neighbours(an, barrier, r, reach) {
  * the same shape agreeing, a usual size, and a code in the page's key.
  * Returns [{ x, y, w, h, code }].
  */
+/** Is a printed number read with confidence (clear best match, no rule needed)? */
+function sureRead(g) {
+  return g.tpl != null && !g.ruled && g.tplScore >= 0.8 && g.tplMargin >= 0.06;
+}
+
 export function confidentGlyphs(an, palette) {
   const inKey = new Set(palette.map((s) => s.code));
   const hs = an.glyphs.map((g) => g.h).sort((a, b) => a - b);
   const medH = hs.length ? hs[hs.length >> 1] : 0;
   const out = [];
   for (const g of an.glyphs) {
-    if (g.tpl == null || g.ruled || !(g.tplScore >= 0.8) || !(g.tplMargin >= 0.06)) continue;
+    if (!sureRead(g)) continue;
     if (g.h < medH * 0.6 || g.h > medH * 1.6) continue;
     const code = an.codes[g.tpl];
     if (!inKey.has(code)) continue;
