@@ -11,7 +11,7 @@
 import { floodFill } from './fill.js';
 import { dilate, makeBarrier } from './imageproc.js';
 
-export const REDRAW_VERSION = 2;
+export const REDRAW_VERSION = 3;
 
 // ------------------------------------------------------------------ crop
 
@@ -229,6 +229,58 @@ function smoothPts(pts, closed, k = 3) {
   return cur;
 }
 
+/**
+ * Pieces that sit in a crowd: marks, and small loose bits of line art (no
+ * bigger than 3 number-heights), with 5 or more other small pieces within 1.5
+ * number-heights of their edge that no line art cuts off.
+ */
+function crowdedMarks(cl, W, mode) {
+  const { comp, kind, cx, cy, size } = cl;
+  const big = mode * 3;
+  const small = (c) => kind[c] === 1 || kind[c] === 3 || (kind[c] === 0 && size[c] <= big);
+  const cell = Math.max(8, Math.ceil(mode * 1.5 + big / 2));
+  const grid = new Map();
+  const ids = [];
+  for (let c = 1; c < kind.length; c++) {
+    if (!small(c)) continue;
+    ids.push(c);
+    const key = Math.floor(cx[c] / cell) * 65536 + Math.floor(cy[c] / cell);
+    let a = grid.get(key);
+    if (!a) grid.set(key, (a = []));
+    a.push(c);
+  }
+  // Is there line art on the straight way between two centers?
+  const blocked = (a, b) => {
+    const dx = cx[b] - cx[a], dy = cy[b] - cy[a];
+    const steps = Math.max(2, Math.ceil(Math.hypot(dx, dy) / 2));
+    for (let t = 1; t < steps; t++) {
+      const x = Math.round(cx[a] + (dx * t) / steps), y = Math.round(cy[a] + (dy * t) / steps);
+      const k = comp[y * W + x];
+      if (k && k !== a && k !== b && kind[k] === 0 && size[k] > big) return true;
+    }
+    return false;
+  };
+  const out = new Uint8Array(kind.length);
+  for (const c of ids) {
+    if (kind[c] === 3) continue;
+    const R = mode * 1.5 + size[c] / 2, R2 = R * R;
+    const gx = Math.floor(cx[c] / cell), gy = Math.floor(cy[c] / cell);
+    let near = 0;
+    for (let oy = -1; oy <= 1 && near < 5; oy++) for (let ox = -1; ox <= 1 && near < 5; ox++) {
+      const a = grid.get((gx + ox) * 65536 + gy + oy);
+      if (!a) continue;
+      for (const d of a) {
+        if (d === c) continue;
+        const ddx = cx[d] - cx[c], ddy = cy[d] - cy[c];
+        if (ddx * ddx + ddy * ddy > R2) continue;
+        if (!blocked(c, d) && ++near >= 5) break;
+      }
+    }
+    if (near >= 5) out[c] = 1;
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ trace
 
 /**
@@ -263,6 +315,7 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
     const kind = [0]; // 0 line art, 1 mark, 3 speck
     const size = [0]; // longer side of each piece
     const fullness = [0]; // share of its box that the piece covers
+    const cx = [0], cy = [0]; // center of its box
     for (let i = 0; i < N; i++) {
       if (!grown[i] || comp[i]) continue;
       const r = floodFill(block, comp, W, H, i % W, (i / W) | 0, kind.length);
@@ -270,8 +323,9 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
       kind.push(Math.max(w, h) <= speck ? 3 : w <= maxMark && h <= maxMark ? 1 : 0);
       size.push(Math.max(w, h));
       fullness.push(r.count / (w * h));
+      cx.push((r.minX + r.maxX) / 2); cy.push((r.minY + r.maxY) / 2);
     }
-    return { comp, kind, size, fullness };
+    return { comp, kind, size, fullness, cx, cy };
   };
   const cl = label(gray);
   const pr = print && print !== gray ? label(print) : cl;
@@ -280,7 +334,7 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
   // mark size, so that sets the scale (only when there are plenty of them).
   // Solid blobs (dirt) go up to a bigger size than open shapes, since a
   // number is drawn with thin strokes and never fills its box.
-  let dust = 0, blob = 0;
+  let dust = 0, blob = 0, crowd = null;
   {
     const hist = new Uint32Array(Math.ceil(maxMark) + 2);
     let n = 0;
@@ -291,6 +345,10 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
       if (v > best) { best = v; mode = s; }
     }
     if (n >= 20 && best >= 10) { dust = Math.round(mode * 0.45); blob = Math.round(mode * 0.75); }
+    // Grain: a patch of scan noise is a crowd of marks and specks in one open
+    // area, while printed numbers stand apart (or are kept apart by lines).
+    // A mark with many pieces close by that no line separates is grain.
+    if (dust) crowd = crowdedMarks(cl, W, mode);
   }
   const keepKind = new Uint8Array(N); // 1 mark, 2 solid
   const line = new Uint8Array(N);
@@ -300,6 +358,7 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
     const c = cl.comp[i], k = cl.kind[c];
     if (k === 3) continue; // speck: dropped
     const pc = pr.comp[i], pmark = pr.kind[pc] === 1;
+    if (crowd && crowd[c]) { dusted++; continue; }
     if (k === 1 && !(pmark && pr.size[pc] >= blob)) {
       const small = cl.size[c] < dust && !(pmark && pr.size[pc] >= dust);
       const dirt = cl.size[c] < blob && cl.fullness[c] > 0.72 && !(pmark && pr.fullness[pc] <= 0.72 && pr.size[pc] >= dust);
