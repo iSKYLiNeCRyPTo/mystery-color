@@ -434,10 +434,29 @@ export function strengthenPhotoLines(canvas, k = 6) {
  * is deepened so lines and numbers are solid and dark. Colored print (the
  * key's swatches) is left alone. Returns a new ImageData.
  */
-export function cleanScan(img, k = 6) {
+export function cleanScan(img, k = 12, margin = 7) {
   const { width: W, height: H, data: src } = img;
   const out = new ImageData(new Uint8ClampedArray(src), W, H);
   const s = out.data;
+  // Local paper brightness: brightest pixel in each 16px block, spread to
+  // the neighbouring blocks. Anything within `margin` of it is paper (scan
+  // speckle included); only clearly darker pixels count as print.
+  const B = 16, bw = Math.ceil(W / B), bh = Math.ceil(H / B);
+  const bmax = new Uint8Array(bw * bh);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const o = (y * W + x) * 4, v = (src[o] * 77 + src[o + 1] * 150 + src[o + 2] * 29) >> 8;
+    const bi = ((y / B) | 0) * bw + ((x / B) | 0);
+    if (v > bmax[bi]) bmax[bi] = v;
+  }
+  const paper = new Uint8Array(bw * bh);
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+    let m = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const yy = by + dy, xx = bx + dx;
+      if (yy >= 0 && xx >= 0 && yy < bh && xx < bw && bmax[yy * bw + xx] > m) m = bmax[yy * bw + xx];
+    }
+    paper[by * bw + bx] = m;
+  }
   for (let y = 0; y < H; y++) {
     const y0 = Math.max(0, y - 1), y1 = Math.min(H - 1, y + 1);
     for (let x = 0; x < W; x++) {
@@ -450,8 +469,28 @@ export function cleanScan(img, k = 6) {
         for (let xx = x0; xx <= x1; xx++, i += 4) { v += src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29; n++; }
       }
       v = v / n / 256;
-      s[o] = s[o + 1] = s[o + 2] = 255 - (255 - v) * k;
+      const ref = paper[((y / B) | 0) * bw + ((x / B) | 0)] - margin;
+      s[o] = s[o + 1] = s[o + 2] = v >= ref ? 255 : 255 - (ref - v) * k;
     }
+  }
+  // Paper speckle would become dark specks (little walls fills stop at).
+  // Remove dark blobs too small to be a line or a printed number.
+  const N = W * H, maxSpeck = Math.max(6, Math.round(N * 0.000004));
+  const seen = new Uint8Array(N), stack = new Int32Array(N), blob = [];
+  const dark = (i) => s[i * 4] < 240 && s[i * 4] === s[i * 4 + 1] && s[i * 4] === s[i * 4 + 2];
+  for (let i = 0; i < N; i++) {
+    if (seen[i] || !dark(i)) continue;
+    let sp = 0; stack[sp++] = i; seen[i] = 1; blob.length = 0;
+    while (sp) {
+      const q = stack[--sp], qx = q % W;
+      if (blob.length <= maxSpeck) blob.push(q);
+      for (let dy = -W; dy <= W; dy += W) for (let dx = -1; dx <= 1; dx++) {
+        const nq = q + dy + dx;
+        if (nq < 0 || nq >= N || (dx === -1 && qx === 0) || (dx === 1 && qx === W - 1)) continue;
+        if (!seen[nq] && dark(nq)) { seen[nq] = 1; stack[sp++] = nq; }
+      }
+    }
+    if (blob.length <= maxSpeck) for (const q of blob) s[q * 4] = s[q * 4 + 1] = s[q * 4 + 2] = 255;
   }
   return out;
 }

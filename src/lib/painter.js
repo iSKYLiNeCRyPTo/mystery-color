@@ -430,6 +430,91 @@ export class Painter {
     return joined;
   }
 
+  /**
+   * Outlines (usually the 1s) are thin strips, and printed numbers or tight
+   * spots cut them into pieces. Find which thin shapes continue into which:
+   * neighbouring thin shapes separated only by a short wall (about as long
+   * as the strip is wide). A tap on a strip then carries on through those
+   * cuts into pieces that have no number of their own or the same number,
+   * so an outline comes out as one solid line.
+   */
+  computeStripLinks(an) {
+    this.stripLinks = null;
+    const W = this.W, H = this.H, N = W * H, L = this.part.label, gray = this.gray;
+    const thr = this.settings.threshold ?? 240;
+    const count = this.part.regions.length;
+    // half-width of each shape's open paper (city-block distance to a line)
+    const dist = new Uint16Array(N);
+    for (let i = 0; i < N; i++) dist[i] = gray[i] >= thr ? 65535 : 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x; if (!dist[i]) continue;
+      let d = dist[i];
+      if (x > 0 && dist[i - 1] + 1 < d) d = dist[i - 1] + 1;
+      if (y > 0 && dist[i - W] + 1 < d) d = dist[i - W] + 1;
+      dist[i] = d;
+    }
+    const half = new Uint16Array(count);
+    for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
+      const i = y * W + x; if (!dist[i]) continue;
+      let d = dist[i];
+      if (x < W - 1 && dist[i + 1] + 1 < d) d = dist[i + 1] + 1;
+      if (y < H - 1 && dist[i + W] + 1 < d) d = dist[i + W] + 1;
+      dist[i] = d;
+      if (d < 65535 && d > half[L[i]]) half[L[i]] = d;
+    }
+    const maxHalf = Math.max(4, Math.round(Math.max(W, H) * 0.0035));
+    const thin = (r) => r && this.part.regions[r] && half[r] > 0 && half[r] <= maxHalf;
+    // shared border length between thin neighbours
+    const wall = new Map();
+    const add = (a, b) => { if (a === b || !thin(a) || !thin(b)) return; const k = a < b ? a * 1048576 + b : b * 1048576 + a; wall.set(k, (wall.get(k) || 0) + 1); };
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const i = row + x;
+        if (x < W - 1) add(L[i], L[i + 1]);
+        if (y < H - 1) add(L[i], L[i + W]);
+      }
+    }
+    const codeOf = new Array(count).fill(null);
+    for (let r = 1; r < an.regions.length; r++) {
+      const R = an.regions[r]; if (!R || !R.glyphs.length) continue;
+      const c = {}; for (const g of R.glyphs) c[g.tpl] = (c[g.tpl] || 0) + 1;
+      codeOf[r] = Object.entries(c).sort((a, b) => b[1] - a[1])[0][0];
+    }
+    const links = new Map();
+    for (const [k, n] of wall) {
+      const a = Math.floor(k / 1048576), b = k % 1048576;
+      const across = 2 * Math.max(half[a], half[b]) + 6; // strip width incl. its lines
+      if (n > across * 1.6) continue; // long shared border: side by side, not one strip
+      if (codeOf[a] !== null && codeOf[b] !== null && codeOf[a] !== codeOf[b]) continue;
+      if (!links.has(a)) links.set(a, []);
+      if (!links.has(b)) links.set(b, []);
+      links.get(a).push(b); links.get(b).push(a);
+    }
+    this.stripLinks = { links, codeOf };
+    return links.size;
+  }
+
+  /** Thin pieces the strip at shape `id` continues into (see computeStripLinks). */
+  stripRun(id) {
+    const S = this.stripLinks;
+    if (!S || !S.links.has(id)) return [];
+    let code = S.codeOf[id];
+    const seen = new Set([id]), queue = [id], out = [];
+    while (queue.length && out.length < 200) {
+      const r = queue.shift();
+      for (const n of S.links.get(r) || []) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        const c = S.codeOf[n];
+        if (c !== null && code !== null && c !== code) continue;
+        if (c !== null && code === null) code = c; // a run takes the number it meets first
+        out.push(n); queue.push(n);
+      }
+    }
+    return out;
+  }
+
   splitMergedShapes(an) {
     const W = this.W, L = this.part.label, bar = this.barrier;
     let splits = 0;
@@ -975,10 +1060,13 @@ export class Painter {
     const erase = total > 0 && same / total >= 0.8;
 
     const masks = [reg];
+    // A thin strip (an outline) fills through the cuts in it, so it comes
+    // out as one solid line; clearing it clears the whole run too.
+    for (const n of this.stripRun(id)) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
     if (!erase) for (const n of this.touchingSameCode(x, y)) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
     this.paintShapes(masks, erase ? null : [r, g, b]);
     if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
-    if (masks.length > 1) this.cb.onSpread?.(masks.length - 1);
+    if (this.settings.fillTouching && masks.length > 1) this.cb.onSpread?.(masks.length - 1);
     return true;
   }
 

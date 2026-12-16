@@ -304,7 +304,8 @@ export default function Editor({ bookId, page }) {
       if (token !== analysisToken.current || painterRef.current !== p) return;
       const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
       const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
-      if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; }
+      const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
+      if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
       p.useAnalysis(an);
       measure(false);
       if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known
