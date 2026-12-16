@@ -297,7 +297,7 @@ export default function Editor({ bookId, page }) {
       let an;
       try {
         an = await analyzePage({
-        gray: p.gray, W: p.W, H: p.H, partition: p.part,
+        gray: p.printGray, W: p.W, H: p.H, partition: p.part,
         codes: paletteRef.current.map((s) => s.code), hiRes: sampler,
         });
       } catch (e) { p.updateBarrier(); throw e; }

@@ -1,6 +1,6 @@
 import { floodFill } from './fill.js';
 import { buildPartition, shapeMask } from './partition.js';
-import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob, dilate } from './imageproc.js';
+import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob, dilate, cleanScan } from './imageproc.js';
 import { finishedLook } from './smooth.js';
 import { neighbours } from './codes.js';
 
@@ -95,7 +95,11 @@ export class Painter {
     this.photo = !!pageOpts.photo;
     this.settings = { ...settings };
     this.pageData = pageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H);
-    this.gray = toGray(this.pageData);
+    // Lines and numbers come from a cleaned copy (solid instead of dotted);
+    // pageData stays as printed for reading the color key.
+    this.lineData = this.photo ? this.pageData : cleanScan(this.pageData);
+    this.gray = toGray(this.lineData);
+    this.printGray = this.photo ? this.gray : toGray(this.pageData); // for reading the numbers
 
     for (const c of [this.colorCanvas, this.lineCanvas]) { c.width = W; c.height = H; }
     this.smoothCanvas.width = 1;
@@ -136,13 +140,14 @@ export class Painter {
     const out = new ImageData(this.W, this.H);
     // Photo pages were darkened at import (that keeps fills inside the
     // lines), so on screen their lines are drawn softer: dark gray, not black.
-    const k = this.photo ? this.settings.lineStrength * 0.3 : this.settings.lineStrength;
-    makeLineImage(this.pageData, k, out);
+    const k = this.photo ? this.settings.lineStrength * 0.3 : this.settings.lineStrength / 2.2;
+    makeLineImage(this.lineData, k, out);
     this.lctx.putImageData(out, 0, 0);
   }
 
   gap() {
-    return this.settings.gap ?? 1;
+    // Photographed lines are rougher, so fills close one more pixel there.
+    return (this.settings.gap ?? 1) + (this.photo ? 1 : 0);
   }
 
   /**
@@ -267,11 +272,12 @@ export class Painter {
     // Photo pages: many real shapes have numbers the reader missed, so a
     // number-less shape there is often a real one. Leave them alone.
     if (this.photo) return 0;
-    const W = this.W, H = this.H, N = W * H, L = this.part.label, gray = this.gray;
+    const W = this.W, H = this.H, N = W * H, L = this.part.label, gray = this.printGray;
     const thr = this.settings.threshold ?? 240;
-    // Open paper, plus the ink of the printed numbers (a number isn't a wall).
+    // Only the ink of printed numbers can join pieces (a number printed
+    // across a thin strip cuts it in two). Open paper never does: that's how
+    // a shape whose number wasn't read got swallowed by its neighbour.
     const open = new Uint8Array(N);
-    for (let i = 0; i < N; i++) if (gray[i] >= thr) open[i] = 1;
     for (const R of an.regions) {
       if (!R) continue;
       for (const g of R.glyphs) {

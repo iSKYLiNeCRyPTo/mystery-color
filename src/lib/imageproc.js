@@ -428,6 +428,34 @@ export function strengthenPhotoLines(canvas, k = 6) {
   return canvas;
 }
 
+/**
+ * Scanned PDF pages print their lines and numbers as faint dotted gray.
+ * Clean that up before coloring: a 3x3 blur joins the dots, then the result
+ * is deepened so lines and numbers are solid and dark. Colored print (the
+ * key's swatches) is left alone. Returns a new ImageData.
+ */
+export function cleanScan(img, k = 6) {
+  const { width: W, height: H, data: src } = img;
+  const out = new ImageData(new Uint8ClampedArray(src), W, H);
+  const s = out.data;
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - 1), y1 = Math.min(H - 1, y + 1);
+    for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4;
+      if (Math.max(src[o], src[o + 1], src[o + 2]) - Math.min(src[o], src[o + 1], src[o + 2]) > 45) continue;
+      const x0 = Math.max(0, x - 1), x1 = Math.min(W - 1, x + 1);
+      let v = 0, n = 0;
+      for (let yy = y0; yy <= y1; yy++) {
+        let i = (yy * W + x0) * 4;
+        for (let xx = x0; xx <= x1; xx++, i += 4) { v += src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29; n++; }
+      }
+      v = v / n / 256;
+      s[o] = s[o + 1] = s[o + 2] = 255 - (255 - v) * k;
+    }
+  }
+  return out;
+}
+
 /** Load an image File into a canvas, long edge capped at maxEdge. */
 export async function fileToCanvas(file, maxEdge = 3200) {
   const url = URL.createObjectURL(file);

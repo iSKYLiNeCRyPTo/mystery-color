@@ -75,13 +75,13 @@ export async function requestPersistence() {
 export const DEFAULT_SETTINGS = {
   lineStrength: 2.2,   // how much darker the scanned lines are drawn
   threshold: 240,      // brightness below which a pixel counts as a line for fills
-  gap: 2,              // closes small breaks in faint scanned lines so fills don't leak
+  gap: 1,              // closes small breaks in scanned lines so fills don't leak (pages are cleaned first)
   fillNumbers: true,   // fills also cover the little printed codes
   fillTouching: false, // a fill also colors touching shapes that have the same number
   mode: 'fill',        // 'fill' = tap a shape, 'brush' = drag to color
   brush: 'm',          // brush size: s / m / l
   quality: 2800,       // working resolution (long edge in px)
-  v: 3,                // settings version
+  v: 4,                // settings version
 };
 
 export async function loadSettings() {
@@ -93,6 +93,7 @@ export async function loadSettings() {
     merged.gap = DEFAULT_SETTINGS.gap;
   }
   if (!s?.v || s.v < 3) merged.fillTouching = false; // v3: filling touching shapes is opt-in
+  if (!s?.v || s.v < 4) { merged.gap = DEFAULT_SETTINGS.gap; merged.lineStrength = DEFAULT_SETTINGS.lineStrength; } // v4: pages are cleaned before coloring
   merged.v = DEFAULT_SETTINGS.v;
   delete merged.fingerPans;
   delete merged.penPrompted;
