@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper, strengthenPhotoLines, detectLegend, paletteFromColors, hexToRgb,
+  isDigitalPage, deepenLightPrint,
 } from '../lib/imageproc.js';
 import { listBooks, createPhotoBook, addPhotoPage } from '../lib/pages.js';
-import { detectKeyPalette, findKeySwatches } from '../lib/key.js';
+import { detectKeyPalette, keyBoxes, keyTop } from '../lib/key.js';
 import { loadSettings } from '../lib/db.js';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 
 const BOOK_ASPECT = 588.96 / 835.92; // the scanned book's page shape (close to A4)
 const CORNER_NAMES = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+// A page image shorter than this (in pixels) has numbers too small to read.
+const SMALL_PAGE = 1600;
 
 /** The same four corners, starting k corners later (a quarter turn per step). */
 const turn = (q, k) => [0, 1, 2, 3].map((i) => q[(i + k) % 4]);
@@ -30,6 +33,7 @@ export default function PhotoImport({ bookId }) {
   const [error, setError] = useState(null);
   const [turns, setTurns] = useState(0);
   const [busy, setBusy] = useState(null);
+  const [digital, setDigital] = useState(false); // a saved image of a page, not a camera photo
   const camRef = useRef(null);
   const libRef = useRef(null);
 
@@ -51,8 +55,13 @@ export default function PhotoImport({ bookId }) {
     setBusy('Opening photo…');
     try {
       const c = await fileToCanvas(file, 3600);
+      // A saved image of a page (a download or screenshot) is the page itself:
+      // its corners are the image's corners and its shape is its own.
+      const dig = isDigitalPage(c);
+      setDigital(dig);
+      setShape(dig ? 'photo' : 'book');
       setSrc(c);
-      setQuad(guessQuad(c));
+      setQuad(dig ? [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]] : guessQuad(c));
       setStep('corners');
     } catch (err) {
       console.error(err);
@@ -84,7 +93,7 @@ export default function PhotoImport({ bookId }) {
       const small = warpQuad(src, oq, sw, sh);
       flattenPaper(small);
       const sImg = small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh);
-      const n = Math.max(findKeySwatches(sImg).length, detectLegend(sImg, true).length);
+      const n = Math.max(keyBoxes(sImg).length, detectLegend(sImg, true).length);
       small.width = small.height = 0;
       if (n > bestN) { bestN = n; best = k; }
     }
@@ -101,14 +110,21 @@ export default function PhotoImport({ bookId }) {
       setTurns(k);
       const oq = turn(quad, k);
       const [outW, outH] = sizeFor(oq, settings.quality);
-      const page = warpQuad(src, oq, outW, outH);
+      // A small, clean image is enlarged with sharp sampling so its print
+      // stays crisp; a camera photo is evened out and its lines deepened.
+      const page = warpQuad(src, oq, outW, outH, { sharp: digital });
       flattenPaper(page);
       const img = page.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, outW, outH);
       let palette = detectKeyPalette(img);
       if (palette.length < 3) palette = paletteFromColors(detectLegend(img, true));
-      strengthenPhotoLines(page);
+      if (digital) deepenLightPrint(page, keyTop(img, true) ?? outH);
+      else strengthenPhotoLines(page);
+      // How many source pixels make one page pixel, down the page: tells the
+      // editor how small the printed numbers really were.
+      const srcH = (Math.hypot(oq[3][0] - oq[0][0], oq[3][1] - oq[0][1]) + Math.hypot(oq[2][0] - oq[1][0], oq[2][1] - oq[1][1])) / 2;
+      const info = { digital, srcScale: srcH / outH, srcH: Math.round(srcH) };
       const blob = await new Promise((res) => page.toBlob(res, 'image/jpeg', 0.85));
-      setResult({ canvas: page, url: URL.createObjectURL(blob), palette });
+      setResult({ canvas: page, url: URL.createObjectURL(blob), palette, info });
       setStep('review');
     } catch (err) {
       console.error(err);
@@ -127,7 +143,7 @@ export default function PhotoImport({ bookId }) {
         const name = prompt('Name for this collection of photo pages', 'Photo pages') || 'Photo pages';
         id = (await createPhotoBook(name.trim() || 'Photo pages')).id;
       }
-      const n = await addPhotoPage(id, result.canvas, result.palette);
+      const n = await addPhotoPage(id, result.canvas, result.palette, result.info);
       result.canvas.width = result.canvas.height = 0;
       go(`/book/${id}/page/${n}`);
     } catch (err) {
@@ -185,6 +201,9 @@ export default function PhotoImport({ bookId }) {
             {result.palette.length
               ? <div className="swatches wrap">{result.palette.map((s) => <span key={s.code} className="swatch static" style={{ background: s.color, color: textOn(s.color) }}>{s.code}</span>)}</div>
               : <p className="muted">No color key found. You can still color it and add your own colors in the editor.</p>}
+            {result.info?.srcH < SMALL_PAGE && (
+              <p className="notice small">This image is small ({result.info.srcH} pixels tall), so its printed numbers are only a few pixels high. They stay as printed, and coloring by number may need a closer look. A larger copy of the page, or a photo of the printed page, gives clear numbers.</p>
+            )}
             <p className="muted small">The letters are read from the key. If one is wrong, fix it in the editor under Edit (double-tap a swatch to change its code).</p>
             <label className="field">Save to
               <select value={target} onChange={(e) => setTarget(e.target.value)}>

@@ -296,13 +296,26 @@ function homography(src, dst) {
   return hv;
 }
 
-/** Straighten the page inside `quad` into an outW x outH canvas. */
-export function warpQuad(srcCanvas, quad, outW, outH) {
+/**
+ * Straighten the page inside `quad` into an outW x outH canvas.
+ * opts.sharp: bicubic sampling, for small clean images being enlarged (keeps
+ * tiny printed numbers crisp instead of smearing them).
+ */
+export function warpQuad(srcCanvas, quad, outW, outH, opts = {}) {
   const sw = srcCanvas.width, sh = srcCanvas.height;
   const sdata = srcCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
   const hm = homography(quad, [[0, 0], [outW, 0], [outW, outH], [0, outH]]);
   const out = new ImageData(outW, outH);
   const d = out.data;
+  const sharp = !!opts.sharp;
+  const wx = new Float32Array(4), wy = new Float32Array(4);
+  const cubic = (t, w) => { // Catmull-Rom weights
+    const t2 = t * t, t3 = t2 * t;
+    w[0] = (-t3 + 2 * t2 - t) / 2;
+    w[1] = (3 * t3 - 5 * t2 + 2) / 2;
+    w[2] = (-3 * t3 + 4 * t2 + t) / 2;
+    w[3] = (t3 - t2) / 2;
+  };
   for (let v = 0; v < outH; v++) {
     const vv = v + 0.5;
     for (let u = 0; u < outW; u++) {
@@ -314,11 +327,26 @@ export function warpQuad(srcCanvas, quad, outW, outH) {
       if (x < 0) x = 0; else if (x > sw - 1.001) x = sw - 1.001;
       if (y < 0) y = 0; else if (y > sh - 1.001) y = sh - 1.001;
       const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0;
-      const i00 = (y0 * sw + x0) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4;
-      for (let c = 0; c < 3; c++) {
-        const top = sdata[i00 + c] + (sdata[i10 + c] - sdata[i00 + c]) * fx;
-        const bot = sdata[i01 + c] + (sdata[i11 + c] - sdata[i01 + c]) * fx;
-        d[o + c] = top + (bot - top) * fy;
+      if (sharp) {
+        cubic(fx, wx); cubic(fy, wy);
+        let r = 0, g = 0, b = 0;
+        for (let j = 0; j < 4; j++) {
+          const yy = Math.min(sh - 1, Math.max(0, y0 + j - 1)), row = yy * sw;
+          let rr = 0, gg = 0, bb = 0;
+          for (let i = 0; i < 4; i++) {
+            const p = (row + Math.min(sw - 1, Math.max(0, x0 + i - 1))) * 4;
+            rr += sdata[p] * wx[i]; gg += sdata[p + 1] * wx[i]; bb += sdata[p + 2] * wx[i];
+          }
+          r += rr * wy[j]; g += gg * wy[j]; b += bb * wy[j];
+        }
+        d[o] = r; d[o + 1] = g; d[o + 2] = b; // ImageData clamps
+      } else {
+        const i00 = (y0 * sw + x0) * 4, i10 = i00 + 4, i01 = i00 + sw * 4, i11 = i01 + 4;
+        for (let c = 0; c < 3; c++) {
+          const top = sdata[i00 + c] + (sdata[i10 + c] - sdata[i00 + c]) * fx;
+          const bot = sdata[i01 + c] + (sdata[i11 + c] - sdata[i01 + c]) * fx;
+          d[o + c] = top + (bot - top) * fy;
+        }
       }
       d[o + 3] = 255;
     }
@@ -327,6 +355,72 @@ export function warpQuad(srcCanvas, quad, outW, outH) {
   c.width = outW; c.height = outH;
   c.getContext('2d', { willReadFrequently: true }).putImageData(out, 0, 0);
   return c;
+}
+
+/**
+ * Is this a clean digital page (a saved image or screenshot of a page)
+ * rather than a camera photo? Digital pages have pure white paper all over;
+ * photos never do (shading, grain, color cast). Digital pages are treated
+ * like a scanned book page: enlarged sharply, not darkened or blurred.
+ */
+export function isDigitalPage(canvas) {
+  const W = canvas.width, H = canvas.height;
+  const s = Math.min(1, 600 / Math.max(W, H));
+  const w = Math.max(8, Math.round(W * s)), h = Math.max(8, Math.round(H * s));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(canvas, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  c.width = c.height = 0;
+  // Paper cells: split into a 6x8 grid; every cell must be mostly pure white.
+  const GX = 6, GY = 8;
+  const white = new Float32Array(GX * GY), tot = new Float32Array(GX * GY);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = (y * w + x) * 4, k = Math.min(GY - 1, (y * GY / h) | 0) * GX + Math.min(GX - 1, (x * GX / w) | 0);
+    tot[k]++;
+    if (Math.min(d[p], d[p + 1], d[p + 2]) >= 246) white[k]++;
+  }
+  let all = 0, good = 0;
+  for (let k = 0; k < GX * GY; k++) { all += white[k]; if (white[k] / tot[k] >= 0.35) good++; }
+  return all / (w * h) >= 0.55 && good >= GX * GY * 0.85;
+}
+
+/**
+ * Digital pages are often printed in very light gray (lines around 205, the
+ * numbers lighter still), which reads as faint and makes the small numbers
+ * hard to tell apart. Stretch the gray print so the lines are near black and
+ * the paper stays white. Colored print and everything from `stopY` down (the
+ * color key) is left alone.
+ */
+export function deepenLightPrint(canvas, stopY = canvas.height) {
+  const W = canvas.width, H = Math.min(canvas.height, Math.max(0, Math.round(stopY)));
+  if (!H) return canvas;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  const hist = new Uint32Array(256);
+  let ink = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+    if (mx - mn > 45 || mx >= 246) continue;
+    hist[mx]++; ink++;
+  }
+  if (ink < W * H * 0.002) return canvas;
+  // How dark the print really is: a dark percentile of the ink pixels.
+  let acc = 0, lo = 0;
+  for (; lo < 256; lo++) { acc += hist[lo]; if (acc >= ink * 0.03) break; }
+  const hi = 246;
+  if (lo < 90 || hi - lo < 12) return canvas; // already dark enough
+  const map = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) map[v] = v >= hi ? 255 : v <= lo ? 0 : Math.round(((v - lo) / (hi - lo)) ** 1.15 * 255);
+  for (let i = 0; i < d.length; i += 4) {
+    const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+    if (mx - mn > 45) continue;
+    d[i] = map[d[i]]; d[i + 1] = map[d[i + 1]]; d[i + 2] = map[d[i + 2]];
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
 }
 
 /**

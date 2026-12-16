@@ -44,7 +44,7 @@ export async function createPhotoBook(name = 'Photo pages') {
 }
 
 /** Append a straightened photo page to a photo book. Returns the page number. */
-export async function addPhotoPage(bookId, canvas, palette) {
+export async function addPhotoPage(bookId, canvas, palette, info = null) {
   await requestPersistence();
   const book = await dbGet('books', bookId);
   const n = book.pageCount + 1;
@@ -52,7 +52,9 @@ export async function addPhotoPage(bookId, canvas, palette) {
   await dbPut('files', `${bookId}:img:${n}`, blob);
   await dbPut('thumbs', pageKey(bookId, n), await makeThumb(canvas));
   if (palette?.length) await dbPut('progress', pageKey(bookId, n), { palette, updatedAt: Date.now() });
-  await dbPut('books', bookId, { ...book, pageCount: n, size: (book.size || 0) + blob.size });
+  // info: { digital, srcScale, srcH } of the image the page came from.
+  const photoInfo = info ? { ...(book.photoInfo || {}), [n]: info } : book.photoInfo;
+  await dbPut('books', bookId, { ...book, pageCount: n, size: (book.size || 0) + blob.size, ...(photoInfo ? { photoInfo } : {}) });
   return n;
 }
 

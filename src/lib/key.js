@@ -80,6 +80,120 @@ export function findKeySwatches(img) {
   return keep;
 }
 
+/**
+ * Keys printed as one strip of swatches that touch (or are split only by a
+ * hairline that blurs away in a small image). The strip is found as a band
+ * of solid print near the bottom; the swatch edges are found from the
+ * color changes and thin gaps along it, and the swatch width is the
+ * spacing that lines up best with those edges. Boxes as findKeySwatches.
+ */
+export function findKeyStrip(img) {
+  const { width: W, height: H, data } = img;
+  const top = Math.floor(H * 0.84), bh = H - top;
+  const at = (x, y) => ((top + y) * W + x) * 4;
+  const inkAt = (x, y) => {
+    const p = at(x, y);
+    const mx = Math.max(data[p], data[p + 1], data[p + 2]), mn = Math.min(data[p], data[p + 1], data[p + 2]);
+    return mx < 205 || mx - mn > 40;
+  };
+  // Rows that hold a long, almost unbroken run of print.
+  const minRun = 0.35 * W, maxGap = Math.max(2, Math.round(W * 0.006));
+  const rows = [];
+  for (let y = 0; y < bh; y++) {
+    let best = null, s = -1, last = -1;
+    for (let x = 0; x <= W; x++) {
+      const ink = x < W && inkAt(x, y);
+      if (ink) {
+        if (s < 0 || x - last > maxGap) {
+          if (s >= 0 && (!best || last - s > best[1] - best[0])) best = [s, last];
+          s = x;
+        }
+        last = x;
+      }
+    }
+    if (s >= 0 && (!best || last - s > best[1] - best[0])) best = [s, last];
+    rows.push(best && best[1] - best[0] >= minRun ? best : null);
+  }
+  // The tallest band of such rows (a row or two may break up on a label).
+  let band = null;
+  for (let y = 0; y < bh; y++) {
+    if (!rows[y]) continue;
+    let e = y, miss = 0;
+    while (e + 1 < bh && miss <= 2) { if (rows[e + 1]) { miss = 0; } else miss++; e++; }
+    while (!rows[e]) e--;
+    if (!band || e - y > band[1] - band[0]) band = [y, e];
+    y = e;
+  }
+  if (!band) return [];
+  const [b0, b1] = band, bandH = b1 - b0 + 1;
+  if (bandH < 0.006 * H || bandH > 0.07 * H) return [];
+  const xs0 = [], xs1 = [];
+  for (let y = b0; y <= b1; y++) if (rows[y]) { xs0.push(rows[y][0]); xs1.push(rows[y][1]); }
+  xs0.sort((a, b) => a - b); xs1.sort((a, b) => a - b);
+  const x0 = xs0[xs0.length >> 1], x1 = xs1[xs1.length >> 1];
+  // Average color per column, from the swatch rows above and below the labels.
+  const useRows = [];
+  for (let y = b0; y <= b1; y++) {
+    const f = (y - b0) / Math.max(1, bandH - 1);
+    if ((f >= 0.06 && f <= 0.22) || (f >= 0.78 && f <= 0.94)) useRows.push(y);
+  }
+  if (!useRows.length) return [];
+  const cr = new Float32Array(W), cg = new Float32Array(W), cb = new Float32Array(W), br = new Float32Array(W);
+  for (let x = 0; x < W; x++) {
+    let r = 0, g = 0, b = 0, m = 0;
+    for (const y of useRows) { const p = at(x, y); r += data[p]; g += data[p + 1]; b += data[p + 2]; m += Math.max(data[p], data[p + 1], data[p + 2]); }
+    const n = useRows.length;
+    cr[x] = r / n; cg[x] = g / n; cb[x] = b / n; br[x] = m / n;
+  }
+  // Edge strength: a change of color, or a bright hairline between swatches.
+  const E = new Float32Array(W);
+  for (let x = 3; x < W - 3; x++) {
+    const d = Math.hypot(cr[x + 2] - cr[x - 2], cg[x + 2] - cg[x - 2], cb[x + 2] - cb[x - 2]);
+    const gap = Math.max(0, br[x] - Math.max(br[x - 3], br[x + 3]));
+    E[x] = d + 2 * gap;
+  }
+  const span = x1 - x0;
+  const minP = Math.max(6, 0.012 * W), maxP = Math.min(0.08 * W, span / 3);
+  if (!(maxP > minP)) return [];
+  const peak = (x) => {
+    const c = Math.round(x);
+    let m = 0;
+    for (let k = c - 1; k <= c + 1; k++) if (k >= 0 && k < W && E[k] > m) m = E[k];
+    return m;
+  };
+  // Score every spacing and offset; ties go to the smallest spacing, since
+  // two or three swatches at a time line up with the edges just as well.
+  const cand = [];
+  for (let p = minP; p <= maxP; p += 0.25) {
+    let bestS = -1, bestPh = 0;
+    for (let ph = 0; ph < p; ph += 0.5) {
+      let s = 0, n = 0;
+      for (let x = x0 + ph; x <= x1 + 1; x += p) { s += peak(x); n++; }
+      if (n >= 3 && s / n > bestS) { bestS = s / n; bestPh = ph; }
+    }
+    cand.push({ p, s: bestS, ph: bestPh });
+  }
+  const top1 = Math.max(...cand.map((c) => c.s));
+  if (!(top1 > 25)) return [];
+  const pick = cand.find((c) => c.s >= 0.85 * top1);
+  const { p, ph } = pick;
+  // Fine-tune the spacing against the strip's whole length.
+  const boxes = [];
+  const inset = Math.max(1, Math.round(p * 0.06));
+  for (let s = x0 + ph - p; s < x1; s += p) {
+    const a = Math.max(x0, s), b = Math.min(x1, s + p);
+    if (b - a < 0.6 * p) continue;
+    const bx = Math.round(a + inset), bw = Math.round(b - a - 2 * inset);
+    let ink = 0, tot = 0;
+    for (let y = b0; y <= b1; y += 2) for (let x = bx; x < bx + bw; x += 2) { tot++; if (inkAt(x, y)) ink++; }
+    if (!tot || ink / tot < 0.5) continue;
+    boxes.push({ x: bx, y: b0 + top, w: bw, h: bandH, cx: bx + bw / 2, cy: b0 + top + bandH / 2 });
+  }
+  if (boxes.length < 3) return [];
+  for (const b of boxes) b.color = sampleColor(img, b);
+  return boxes;
+}
+
 /** How well the label inside a swatch matches each candidate character. */
 function labelScores(img, b, chars) {
   const { width: W, data } = img;
@@ -226,9 +340,16 @@ function looksLikeSwatch(img, b, right) {
   return Math.hypot(gs[0] - med[0], gs[1] - med[1], gs[2] - med[2]) > 30;
 }
 
+/** The key's swatches: separate squares, or one strip of touching swatches. */
+export function keyBoxes(img) {
+  const sep = completeKeyRow(img, findKeySwatches(img));
+  const strip = findKeyStrip(img);
+  return strip.length > sep.length ? strip : sep;
+}
+
 /** The key as a palette [{ code, color }] (empty if none found). */
 export function detectKeyPalette(img) {
-  const boxes = completeKeyRow(img, findKeySwatches(img));
+  const boxes = keyBoxes(img);
   if (!boxes.length) return [];
   const codes = readKeyLabels(img, boxes);
   return boxes.map((b, i) => ({ code: codes[i] ?? CODES[i], color: rgbToHex(...b.color) }));
@@ -243,11 +364,14 @@ export function detectKeyPalette(img) {
  */
 export function keyTop(img, photo = false) {
   if (photo) {
-    const boxes = findKeySwatches(img);
+    const boxes = keyBoxes(img);
     return boxes.length >= 3 ? Math.min(...boxes.map((b) => b.y)) : null;
   }
   const info = {};
-  if (!detectLegend(img, false, null, info).length || info.y == null) return null;
+  const strip = findKeyStrip(img);
+  if (!detectLegend(img, false, null, info).length || info.y == null || strip.length > info.runs.length) {
+    return strip.length >= 3 ? Math.min(...strip.map((b) => b.y)) : null;
+  }
   const { width: W, data } = img;
   let top = info.y;
   for (const r of info.runs) {

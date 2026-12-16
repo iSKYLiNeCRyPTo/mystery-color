@@ -236,7 +236,10 @@ export default function Editor({ bookId, page }) {
         const prepare = s.redraw !== false
           ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); })
           : null;
-        const ok = await p.setPage(canvas, s, { photo: b.kind === 'photos', prepare });
+        // A saved image of a page (not a camera photo) is cleaned like a
+        // scanned book page.
+        const photo = b.kind === 'photos' && !b.photoInfo?.[page]?.digital;
+        const ok = await p.setPage(canvas, s, { photo, prepare });
         canvas.width = canvas.height = 0;
         if (!ok || cancelled) return;
 
@@ -362,6 +365,21 @@ export default function Editor({ bookId, page }) {
         });
       } catch (e) { p.updateBarrier(); throw e; }
       if (token !== analysisToken.current || painterRef.current !== p) return;
+      // Numbers only a few pixels high in the image the page came from can't
+      // be told apart (n from h, 6 from 8): none counts as read, so nothing is
+      // retyped or highlighted from a guess. Shapes still learn their color
+      // from matching numbers once a few of them are colored.
+      const info = b.kind === 'photos' ? b.photoInfo?.[pageNo] : null;
+      if (info?.srcScale && an.glyphs.length) {
+        const hs = an.glyphs.map((g) => g.h).sort((x, y) => x - y);
+        const srcPx = hs[hs.length >> 1] * info.srcScale;
+        if (srcPx < 7.5) {
+          for (const g of an.glyphs) { g.tpl = null; g.ruled = true; }
+          an.tooSmall = true;
+          if (window.__mc) window.__mc.lastTooSmall = srcPx;
+          showToast('The numbers in this image are too small to read for sure, so they stay as printed. A larger copy of the page gives clear numbers.', 6500);
+        }
+      }
       const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
       const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
