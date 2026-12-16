@@ -13,11 +13,20 @@
  *
  * paintCanvas: the paint layer; lineCanvas: the printed page as displayed;
  * barrier: 1 = line pixel (same map fills use); radius: max px a color may
- * spread over a line.
+ * spread over a line; white: optional per-pixel 1 = "this shape is meant to
+ * be white" (no printed number).
  */
-export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12) {
+export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, white = null) {
   const W = paintCanvas.width, H = paintCanvas.height, N = W * H;
   const paint = paintCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  // Shapes without a printed number are meant to stay white: treat them as
+  // painted white, so their dividers disappear too.
+  if (white) {
+    for (let i = 0; i < N; i++) {
+      const p = i * 4;
+      if (white[i] && paint[p + 3] < 128) { paint[p] = paint[p + 1] = paint[p + 2] = 255; paint[p + 3] = 255; }
+    }
+  }
   const line = lineCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
 
   const INF = 65535;

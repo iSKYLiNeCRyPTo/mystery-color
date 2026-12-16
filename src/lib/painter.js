@@ -113,9 +113,12 @@ export class Painter {
     this.maskKey = null;
     this.allowed = null;
 
+    this.dispW = W;
+    this.dispH = H;
     this.stage.style.width = W + 'px';
     this.stage.style.height = H + 'px';
     this.analysis = null;
+    this.baseSkip = null;
     this.clearHint();
     this.setLocked(false);
     this.updateLines();
@@ -167,14 +170,75 @@ export class Painter {
       if (!b[i] && !margin[i]) total++;
       else margin[i] = 1; // 1 = not counted
     }
+    this.frame = null;
     if (total < open * 0.3) {
       // The drawing's frame has a gap, so the "margin" swallowed the picture.
       // Fall back to counting every open pixel.
       for (let i = 0; i < margin.length; i++) margin[i] = b[i];
       total = open;
+    } else {
+      this.frame = this.findFrame(margin);
     }
+    this.baseSkip = margin;
     this.skip = margin;
     this.colorableTotal = total;
+    if (this.analysis) this.useAnalysis(this.analysis);
+  }
+
+  /**
+   * The picture's frame: rows and columns that are mostly inside the drawing
+   * (skip = 0). Leaves out the margins, page number and color key. Pulled in
+   * a few pixels so the printed frame line itself is cropped away.
+   */
+  findFrame(skip) {
+    const W = this.W, H = this.H;
+    const rows = new Int32Array(H), cols = new Int32Array(W);
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) if (!skip[row + x]) { rows[y]++; cols[x]++; }
+    }
+    const span = (arr) => {
+      let max = 0;
+      for (const v of arr) if (v > max) max = v;
+      let a = 0, b = arr.length - 1;
+      while (a < b && arr[a] < max * 0.25) a++;
+      while (b > a && arr[b] < max * 0.25) b--;
+      return [a, b];
+    };
+    const [y0, y1] = span(rows), [x0, x1] = span(cols);
+    const inset = this.gap() + 3;
+    const f = { x: x0 + inset, y: y0 + inset, w: x1 - x0 + 1 - 2 * inset, h: y1 - y0 + 1 - 2 * inset };
+    // Only crop when it clearly found a picture (not most of the page lost).
+    return f.w > W * 0.4 && f.h > H * 0.4 ? f : null;
+  }
+
+  /**
+   * Once the printed numbers are known: shapes without a number are meant to
+   * stay white, so they don't count toward progress (a page can reach 100%).
+   */
+  useAnalysis(an) {
+    this.analysis = an;
+    if (!this.baseSkip) return;
+    const skip = this.baseSkip.slice();
+    const blank = new Uint8Array(an.regions.length);
+    for (let r = 1; r < an.regions.length; r++) if (!an.regions[r].glyphs.length) blank[r] = 1;
+    let total = 0;
+    for (let i = 0; i < skip.length; i++) {
+      if (!skip[i] && blank[an.region[i]]) skip[i] = 1;
+      if (!skip[i]) total++;
+    }
+    if (total > this.colorableTotal * 0.2) { this.skip = skip; this.colorableTotal = total; }
+  }
+
+  /** Per-pixel 1 for shapes meant to stay white (no printed number). */
+  whiteMask() {
+    const an = this.analysis;
+    if (!an) return null;
+    const blank = new Uint8Array(an.regions.length);
+    for (let r = 1; r < an.regions.length; r++) if (!an.regions[r].glyphs.length) blank[r] = 1;
+    const m = new Uint8Array(this.W * this.H);
+    for (let i = 0; i < m.length; i++) if (blank[an.region[i]]) m[i] = 1;
+    return m;
   }
 
   fillOpts() {
@@ -218,16 +282,30 @@ export class Painter {
   /** Show the finished look: dividers between colored shapes hidden (or go back). */
   setSmooth(on) {
     if (on) {
-      const c = finishedLook(this.colorCanvas, this.lineCanvas, this.barrier, this.gap() + 10);
-      this.smoothCanvas.width = this.W;
-      this.smoothCanvas.height = this.H;
-      this.smoothCanvas.getContext('2d').drawImage(c, 0, 0);
+      const c = finishedLook(this.colorCanvas, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask());
+      // Frame it: crop to the picture (no color key, page number or margins).
+      const f = this.frame || { x: 0, y: 0, w: this.W, h: this.H };
+      this.smoothCanvas.width = f.w;
+      this.smoothCanvas.height = f.h;
+      this.smoothCanvas.getContext('2d').drawImage(c, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h);
       c.width = c.height = 0;
+      this.setDisplaySize(f.w, f.h);
     } else {
       this.smoothCanvas.width = 1;
       this.smoothCanvas.height = 1;
+      this.setDisplaySize(this.W, this.H);
     }
     this.setLocked(on);
+  }
+
+  /** Size of what's on screen (the whole page, or the framed picture). */
+  setDisplaySize(w, h) {
+    const changed = w !== this.dispW || h !== this.dispH;
+    this.dispW = w;
+    this.dispH = h;
+    this.stage.style.width = w + 'px';
+    this.stage.style.height = h + 'px';
+    if (changed) this.fit();
   }
 
   setLocked(on) {
@@ -240,9 +318,10 @@ export class Painter {
   fit() {
     const r = this.viewport.getBoundingClientRect();
     if (!r.width || !this.W) return;
-    const s = Math.min(r.width / this.W, r.height / this.H) * 0.94;
+    const w = this.dispW || this.W, h = this.dispH || this.H;
+    const s = Math.min(r.width / w, r.height / h) * 0.94;
     this.fitS = s;
-    this.view = { s, x: (r.width - this.W * s) / 2, y: (r.height - this.H * s) / 2 };
+    this.view = { s, x: (r.width - w * s) / 2, y: (r.height - h * s) / 2 };
     this.applyView();
   }
 
@@ -897,14 +976,16 @@ export class Painter {
 
   /** Full-size image: smooth finish if it's showing, otherwise paint + lines. */
   composite(width) {
-    const s = width ? width / this.W : 1;
-    const w = Math.round(this.W * s), h = Math.round(this.H * s);
+    const finished = this.locked && this.smoothCanvas.width > 1;
+    const srcW = finished ? this.smoothCanvas.width : this.W, srcH = finished ? this.smoothCanvas.height : this.H;
+    const s = width ? width / srcW : 1;
+    const w = Math.round(srcW * s), h = Math.round(srcH * s);
     const c = makeCanvas(w, h);
     const ctx = c.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, w, h);
-    if (this.locked && this.smoothCanvas.width === this.W) {
+    if (finished) {
       ctx.drawImage(this.smoothCanvas, 0, 0, w, h);
       return c;
     }

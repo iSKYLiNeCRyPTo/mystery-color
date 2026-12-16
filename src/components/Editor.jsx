@@ -298,8 +298,9 @@ export default function Editor({ bookId, page }) {
         codes: paletteRef.current.map((s) => s.code), hiRes: sampler,
       });
       if (token !== analysisToken.current || painterRef.current !== p) return;
-      p.analysis = an;
+      p.useAnalysis(an);
       measure(false);
+      if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known
     } catch (e) {
       console.error('Reading numbers failed', e);
     } finally {
