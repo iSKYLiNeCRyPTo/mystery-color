@@ -495,22 +495,31 @@ export class Painter {
     return links.size;
   }
 
-  /** Thin pieces the strip at shape `id` continues into (see computeStripLinks). */
+  /**
+   * Thin pieces the strip at shape `id` continues into (see
+   * computeStripLinks). Deliberately short: only number-less pieces (the
+   * bits a printed number or pinch cut off), at most two steps each way,
+   * never through a junction where outlines meet, never into a piece with a
+   * number (that one gets its own tap).
+   */
   stripRun(id) {
     const S = this.stripLinks;
     if (!S || !S.links.has(id)) return [];
-    let code = S.codeOf[id];
-    const seen = new Set([id]), queue = [id], out = [];
-    while (queue.length && out.length < 200) {
-      const r = queue.shift();
-      for (const n of S.links.get(r) || []) {
-        if (seen.has(n)) continue;
-        seen.add(n);
-        const c = S.codeOf[n];
-        if (c !== null && code !== null && c !== code) continue;
-        if (c !== null && code === null) code = c; // a run takes the number it meets first
-        out.push(n); queue.push(n);
+    const deg = (r) => (S.links.get(r) || []).length;
+    const out = [], seen = new Set([id]);
+    let frontier = [id];
+    for (let step = 0; step < 2 && frontier.length; step++) {
+      const next = [];
+      for (const r of frontier) {
+        for (const n of S.links.get(r) || []) {
+          if (seen.has(n)) continue;
+          seen.add(n);
+          if (S.codeOf[n] !== null) continue; // has its own number
+          if (deg(n) > 2) continue;           // a junction: stop here
+          out.push(n); next.push(n);
+        }
       }
+      frontier = next;
     }
     return out;
   }
