@@ -232,10 +232,10 @@ export default function Editor({ bookId, page }) {
     setCelebrate(false);
     if (!on) { p.setSmooth(false); setSmooth(false); return; }
     setSmoothing(true);
-    // Let the "Smoothing…" overlay paint before the heavy work.
+    // Let the "Finishing…" overlay paint before the heavy work.
     setTimeout(() => {
       try { p.setSmooth(true); setSmooth(true); }
-      catch (e) { console.error(e); showToast('Could not make the smooth version.'); }
+      catch (e) { console.error(e); showToast('Could not make the finished look.'); }
       finally { setSmoothing(false); }
     }, 30);
   };
@@ -308,7 +308,7 @@ export default function Editor({ bookId, page }) {
     const c = p.composite();
     const blob = await canvasToBlob(c, 'image/png');
     c.width = c.height = 0;
-    const name = `${(book?.name || 'page').replace(/[^\w\s.-]/g, '')} - page ${page}${smooth ? ' smooth' : ''}.png`;
+    const name = `${(book?.name || 'page').replace(/[^\w\s.-]/g, '')} - page ${page}${smooth ? ' finished' : ''}.png`;
     const file = new File([blob], name, { type: 'image/png' });
     const touch = navigator.maxTouchPoints > 1 || /iPad|iPhone|Android/i.test(navigator.userAgent);
     if (touch && navigator.canShare?.({ files: [file] })) {
@@ -349,9 +349,9 @@ export default function Editor({ bookId, page }) {
         <button
           className={`pill smooth-btn ${smooth ? 'on' : ''} ${done && !smooth ? 'glow' : ''}`}
           onClick={() => toggleSmooth()}
-          title="Hide the lines and numbers"
+          title="Hide the divider lines and numbers in colored areas"
         >
-          <Icon.sparkle /> {smooth ? 'Show lines' : 'Smooth'}
+          <Icon.sparkle /> {smooth ? 'Show lines' : 'Finished look'}
         </button>
         <button className="zoom-chip" onClick={() => p?.fit()} title="Fit page (0)">{Math.round(zoom * 100)}%</button>
         <button className="icon-btn" onClick={exportImage} title="Save image"><Icon.share /></button>
@@ -365,7 +365,7 @@ export default function Editor({ bookId, page }) {
           <canvas ref={smoothRef} className="layer smooth-layer" />
         </div>
         {loading && <div className="overlay"><span className="spinner" /> {loading}</div>}
-        {smoothing && <div className="overlay"><span className="spinner" /> Smoothing…</div>}
+        {smoothing && <div className="overlay"><span className="spinner" /> Finishing…</div>}
         {error && (
           <div className="overlay error">
             <p>{error}</p>
@@ -375,10 +375,10 @@ export default function Editor({ bookId, page }) {
         {celebrate && (
           <div className="celebrate">
             <b>Page complete!</b>
-            <span>Hide the lines and numbers to see the finished picture.</span>
+            <span>Hide the divider lines and numbers to see the finished picture.</span>
             <div className="celebrate-actions">
               <button className="pill" onClick={() => setCelebrate(false)}>Keep coloring</button>
-              <button className="pill primary" onClick={() => toggleSmooth(true)}><Icon.sparkle /> Smooth it out</button>
+              <button className="pill primary" onClick={() => toggleSmooth(true)}><Icon.sparkle /> Show finished look</button>
             </div>
           </div>
         )}

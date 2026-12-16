@@ -1,6 +1,6 @@
 import { regionAt, floodFill } from './fill.js';
 import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob } from './imageproc.js';
-import { smoothPaint } from './smooth.js';
+import { finishedLook } from './smooth.js';
 
 const UNDO_BYTES = 220 * 1024 * 1024;
 const TAP_SLOP = 12;          // px a finger may move and still count as a tap
@@ -185,10 +185,10 @@ export class Painter {
 
   // ---------------------------------------------------------------- smooth finish
 
-  /** Show the finished picture without lines and codes (or go back). */
+  /** Show the finished look: dividers between colored shapes hidden (or go back). */
   setSmooth(on) {
     if (on) {
-      const c = smoothPaint(this.colorCanvas, this.gap() + 8);
+      const c = finishedLook(this.colorCanvas, this.lineCanvas, this.barrier, this.gap() + 10);
       this.smoothCanvas.width = this.W;
       this.smoothCanvas.height = this.H;
       this.smoothCanvas.getContext('2d').drawImage(c, 0, 0);

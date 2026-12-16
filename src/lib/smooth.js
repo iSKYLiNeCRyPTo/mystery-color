@@ -1,58 +1,101 @@
 /**
- * "Smooth finish": paint over the divider lines and printed codes so the
- * finished picture shows only color. Every unpainted pixel within `radius`
- * px of paint takes the color of the nearest painted pixel (a multi-source
- * breadth-first search, i.e. a Voronoi fill). Pixels further away (page
- * margins, shapes left empty) stay white. The seams between neighbouring
- * colors are then softened with a small blur so edges aren't jagged.
+ * "Finished look": hide the divider lines between shapes you've colored,
+ * while everything you haven't colored stays exactly as printed.
+ *
+ * Every line pixel is claimed by whichever side is closer, walking only
+ * through line pixels:
+ *   - closer to paint      -> takes the nearest paint color (the divider
+ *                             disappears, colors meet edge to edge)
+ *   - closer to uncolored  -> stays as printed, so uncolored shapes keep
+ *                             their outline and their numbers
+ * Painted pixels show the plain paint (the printed codes under fills are
+ * hidden). The seams where two paint colors meet get a light blur.
+ *
+ * paintCanvas: the paint layer; lineCanvas: the printed page as displayed;
+ * barrier: 1 = line pixel (same map fills use); radius: max px a color may
+ * spread over a line.
  */
-export function smoothPaint(paintCanvas, radius = 10) {
+export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12) {
   const W = paintCanvas.width, H = paintCanvas.height, N = W * H;
-  const src = paintCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const paint = paintCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+  const line = lineCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
 
+  const INF = 65535;
+  const distP = new Uint16Array(N).fill(INF);
+  const distU = new Uint16Array(N).fill(INF);
   const owner = new Int32Array(N).fill(-1);
-  const dist = new Uint8Array(N);
   const queue = new Int32Array(N);
+
+  // Paint side: sources are painted pixels; spread through line pixels only.
   let qh = 0, qt = 0;
   for (let i = 0; i < N; i++) {
-    if (src[i * 4 + 3] >= 128) { owner[i] = i; queue[qt++] = i; }
+    if (paint[i * 4 + 3] >= 128) { distP[i] = 0; owner[i] = i; queue[qt++] = i; }
   }
   while (qh < qt) {
     const i = queue[qh++];
-    const d = dist[i];
-    if (d >= radius) continue;
-    const x = i % W, o = owner[i];
-    if (x > 0 && owner[i - 1] < 0) { owner[i - 1] = o; dist[i - 1] = d + 1; queue[qt++] = i - 1; }
-    if (x < W - 1 && owner[i + 1] < 0) { owner[i + 1] = o; dist[i + 1] = d + 1; queue[qt++] = i + 1; }
-    if (i >= W && owner[i - W] < 0) { owner[i - W] = o; dist[i - W] = d + 1; queue[qt++] = i - W; }
-    if (i < N - W && owner[i + W] < 0) { owner[i + W] = o; dist[i + W] = d + 1; queue[qt++] = i + W; }
+    const d = distP[i] + 1;
+    if (d > radius) continue;
+    const x = i % W;
+    const visit = (j) => {
+      if (barrier[j] && distP[j] === INF && paint[j * 4 + 3] < 128) {
+        distP[j] = d; owner[j] = owner[i]; queue[qt++] = j;
+      }
+    };
+    if (x > 0) visit(i - 1);
+    if (x < W - 1) visit(i + 1);
+    if (i >= W) visit(i - W);
+    if (i < N - W) visit(i + W);
+  }
+
+  // Uncolored side: sources are open (non-line) pixels without paint.
+  qh = 0; qt = 0;
+  for (let i = 0; i < N; i++) {
+    if (!barrier[i] && paint[i * 4 + 3] < 128) { distU[i] = 0; queue[qt++] = i; }
+  }
+  while (qh < qt) {
+    const i = queue[qh++];
+    const d = distU[i] + 1;
+    if (d > radius) continue;
+    const x = i % W;
+    const visit = (j) => {
+      if (barrier[j] && distU[j] === INF && paint[j * 4 + 3] < 128) { distU[j] = d; queue[qt++] = j; }
+    };
+    if (x > 0) visit(i - 1);
+    if (x < W - 1) visit(i + 1);
+    if (i >= W) visit(i - W);
+    if (i < N - W) visit(i + W);
   }
 
   const out = new ImageData(W, H);
   const d = out.data;
+  const seam = new Uint8Array(N);
   for (let i = 0; i < N; i++) {
-    const o = owner[i], p = i * 4;
-    if (o < 0) { d[p] = d[p + 1] = d[p + 2] = 255; }
-    else {
-      const s = o * 4, a = src[s + 3] / 255;
-      // Partly transparent paint (soft marker edges) is shown over white.
-      d[p] = src[s] * a + 255 * (1 - a);
-      d[p + 1] = src[s + 1] * a + 255 * (1 - a);
-      d[p + 2] = src[s + 2] * a + 255 * (1 - a);
+    const p = i * 4;
+    let src = -1;
+    if (paint[p + 3] >= 128) src = i;
+    else if (barrier[i] && distP[i] !== INF && distP[i] <= distU[i]) { src = owner[i]; seam[i] = 1; }
+
+    if (src >= 0) {
+      const s = src * 4, a = paint[s + 3] / 255;
+      d[p] = paint[s] * a + 255 * (1 - a);
+      d[p + 1] = paint[s + 1] * a + 255 * (1 - a);
+      d[p + 2] = paint[s + 2] * a + 255 * (1 - a);
+    } else {
+      d[p] = line[p]; d[p + 1] = line[p + 1]; d[p + 2] = line[p + 2];
     }
     d[p + 3] = 255;
   }
 
-  // Soften only the filled-in seams (dist > 0), leaving painted areas crisp.
+  // Soften the replaced seams so neighbouring colors meet smoothly.
   const copy = new Uint8ClampedArray(d);
   for (let y = 1; y < H - 1; y++) {
     for (let x = 1; x < W - 1; x++) {
       const i = y * W + x;
-      if (dist[i] === 0 || owner[i] < 0) continue;
+      if (!seam[i]) continue;
       let r = 0, g = 0, b = 0;
       for (let dy = -1; dy <= 1; dy++) {
-        let p = ((y + dy) * W + x - 1) * 4;
-        for (let dx = -1; dx <= 1; dx++, p += 4) { r += copy[p]; g += copy[p + 1]; b += copy[p + 2]; }
+        let q = ((y + dy) * W + x - 1) * 4;
+        for (let dx = -1; dx <= 1; dx++, q += 4) { r += copy[q]; g += copy[q + 1]; b += copy[q + 2]; }
       }
       const p = i * 4;
       d[p] = r / 9; d[p + 1] = g / 9; d[p + 2] = b / 9;
