@@ -33,6 +33,10 @@ export default defineConfig({
       },
     }),
   ],
+  define: {
+    // Short id of the build, shown in Settings (Cloudflare Pages sets the commit).
+    __BUILD__: JSON.stringify((process.env.CF_PAGES_COMMIT_SHA || 'dev').slice(0, 7)),
+  },
   build: {
     target: 'es2020',
     chunkSizeWarningLimit: 1500,

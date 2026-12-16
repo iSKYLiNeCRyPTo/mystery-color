@@ -187,10 +187,18 @@ export function difficultyOf(book) {
   const t1 = sorted[Math.floor((sorted.length - 1) / 3)];
   const t2 = sorted[Math.floor(((sorted.length - 1) * 2) / 3)];
   const level = (colors) => (colors <= t1 ? 'easy' : colors <= t2 ? 'medium' : 'hard');
+  // Label each level by the colors its pages really use ("12", "9–12", "15+");
+  // a level with no pages gets no label.
+  const span = (lo, hi, open) => {
+    const v = sorted.filter((c) => c >= lo && c <= hi);
+    if (!v.length) return null;
+    const a = v[0], b = v[v.length - 1];
+    return a === b ? `${a}` : open ? `${a}+` : `${a}–${b}`;
+  };
   return {
     pages,
     level,
-    ranges: { easy: `${sorted[0]}–${t1}`, medium: `${t1 + 1}–${t2}`, hard: `${t2 + 1}+` },
+    ranges: { easy: span(-Infinity, t1), medium: span(t1 + 1, t2), hard: span(t2 + 1, Infinity, true) },
   };
 }
 

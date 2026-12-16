@@ -113,7 +113,7 @@ export default function Library() {
         {TABS.map((t) => (
           <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? 'on' : ''} onClick={() => pickTab(t.id)}>
             {t.label}
-            {ranges && t.id !== 'books' && <small>{ranges[t.id]} colors</small>}
+            {ranges?.[t.id] && <small>{ranges[t.id]} colors</small>}
           </button>
         ))}
       </div>

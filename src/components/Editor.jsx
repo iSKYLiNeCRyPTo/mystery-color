@@ -627,6 +627,7 @@ export default function Editor({ bookId, page }) {
             A ✓ on a swatch means every shape with that number is colored.
             Palette: {paletteSource === 'detected' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
           </p>
+          <p className="muted small">Version {__BUILD__}</p>
         </div>
       )}
 

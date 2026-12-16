@@ -101,7 +101,7 @@ export default function BookView({ bookId }) {
           {['all', 'easy', 'medium', 'hard'].map((f) => (
             <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
               {{ all: 'All pages', easy: 'Easy', medium: 'Medium', hard: 'Hard' }[f]}
-              {diff.ranges && f !== 'all' && <small>{diff.ranges[f]} colors</small>}
+              {diff.ranges?.[f] && <small>{diff.ranges[f]} colors</small>}
             </button>
           ))}
         </div>
