@@ -1,4 +1,5 @@
-import { regionAt, floodFill } from './fill.js';
+import { floodFill } from './fill.js';
+import { buildPartition, shapeMask, dustMask } from './partition.js';
 import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob } from './imageproc.js';
 import { finishedLook } from './smooth.js';
 import { neighbours } from './codes.js';
@@ -6,7 +7,6 @@ import { neighbours } from './codes.js';
 const UNDO_BYTES = 220 * 1024 * 1024;
 const TAP_SLOP = 12;          // px a finger may move and still count as a tap
 const GESTURE_TAP_MS = 350;   // two/three-finger tap window
-const SPECK_MARGIN = 24;      // px around an edit where white specks are cleaned up
 
 function makeCanvas(w, h) {
   const c = document.createElement('canvas');
@@ -96,6 +96,8 @@ export class Painter {
     this.settings = { ...settings };
     this.pageData = pageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H);
     this.gray = toGray(this.pageData);
+    // Scan dust (tiny dark specks) is left out of the drawn lines.
+    this.dust = dustMask(this.gray, W, H, Math.max(4, Math.round(W * H * 0.000004)));
 
     for (const c of [this.colorCanvas, this.lineCanvas]) { c.width = W; c.height = H; }
     this.smoothCanvas.width = 1;
@@ -136,6 +138,10 @@ export class Painter {
     const out = new ImageData(this.W, this.H);
     const k = this.photo ? Math.max(1, this.settings.lineStrength / 2) : this.settings.lineStrength;
     makeLineImage(this.pageData, k, out);
+    if (this.dust) {
+      const d = out.data;
+      for (let i = 0; i < this.dust.length; i++) if (this.dust[i]) { const o = i * 4; d[o] = d[o + 1] = d[o + 2] = 255; }
+    }
     this.lctx.putImageData(out, 0, 0);
   }
 
@@ -145,6 +151,8 @@ export class Painter {
 
   updateBarrier() {
     this.barrier = makeBarrier(this.gray, this.W, this.H, this.settings.threshold, this.gap());
+    // Trace the page: every pixel belongs to exactly one shape.
+    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.W * this.H * 0.00003));
     this.computeColorable();
   }
 
@@ -216,7 +224,7 @@ export class Painter {
     if (!this.baseSkip) return;
     const skip = this.baseSkip.slice();
     const blank = new Uint8Array(an.regions.length);
-    for (let r = 1; r < an.regions.length; r++) if (!an.regions[r].glyphs.length) blank[r] = 1;
+    for (let r = 1; r < an.regions.length; r++) if (an.regions[r] && !an.regions[r].glyphs.length) blank[r] = 1;
     let total = 0;
     for (let i = 0; i < skip.length; i++) {
       if (!skip[i] && blank[an.region[i]]) skip[i] = 1;
@@ -230,23 +238,10 @@ export class Painter {
     const an = this.analysis;
     if (!an) return null;
     const blank = new Uint8Array(an.regions.length);
-    for (let r = 1; r < an.regions.length; r++) if (!an.regions[r].glyphs.length) blank[r] = 1;
+    for (let r = 1; r < an.regions.length; r++) if (an.regions[r] && !an.regions[r].glyphs.length) blank[r] = 1;
     const m = new Uint8Array(this.W * this.H);
     for (let i = 0; i < m.length; i++) if (blank[an.region[i]]) m[i] = 1;
     return m;
-  }
-
-  fillOpts() {
-    const gap = this.gap();
-    const an = this.analysis;
-    return {
-      maxHole: this.settings.fillNumbers ? Math.round(this.W * this.H * 0.00006 * (1 + 0.5 * gap)) : 0,
-      bleed: gap + 2,
-      sliverMax: Math.round(this.W * this.H * 0.00003),
-      sliverReach: gap * 2 + 4,
-      // never swallow a shape that has its own printed number
-      protect: an ? (x, y) => { const r = an.region[y * this.W + x]; return !!(r && an.regions[r]?.glyphs.length); } : null,
-    };
   }
 
   /** Replace the paint layer with an image (saved progress). */
@@ -555,38 +550,30 @@ export class Painter {
     if (!r) return;
     const sd = this.sctx.getImageData(r.x, r.y, r.w, r.h).data;
     this.sctx.clearRect(r.x, r.y, r.w, r.h);
-    const W = this.W, an = this.analysis;
+    const W = this.W, L = this.part.label, shapes = this.part.regions;
 
     let total = 0;
     const count = new Map();
     for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
       if (sd[(y * r.w + x) * 4 + 3] < 40) continue;
       total++;
-      if (an) { const id = an.region[(r.y + y) * W + r.x + x]; if (id) count.set(id, (count.get(id) || 0) + 1); }
+      const id = L[(r.y + y) * W + r.x + x];
+      if (id) count.set(id, (count.get(id) || 0) + 1);
     }
     if (!total) return;
-
-    if (!an) {
-      const M = SPECK_MARGIN;
-      const e = this.clampRect({ x0: r.x - M, y0: r.y - M, x1: r.x + r.w + M, y1: r.y + r.h + M });
-      const before = this.bctx.getImageData(e.x, e.y, e.w, e.h);
-      this.pushUndo({ ...e, before });
-      this.cb.onChange?.();
-      return;
-    }
 
     // Decide per shape.
     const [cr, cg, cb] = hexToRgb(this.color);
     const base = this.bctx.getImageData(0, 0, W, this.H).data; // paint before this stroke
     const fill = [], keep = new Set();
     for (const [id, n] of count) {
-      const R = an.regions[id];
-      // how much of the shape already had this color (sampled)
+      const R = shapes[id];
+      if (!R) continue;
       const step = Math.max(1, Math.floor(Math.sqrt(R.area / 3000)));
       let seen = 0, same = 0;
       for (let y = R.y0; y <= R.y1; y += step) for (let x = R.x0; x <= R.x1; x += step) {
         const i = y * W + x;
-        if (an.region[i] !== id) continue;
+        if (L[i] !== id) continue;
         seen++;
         const p = i * 4;
         if (base[p + 3] === 255 && base[p] === cr && base[p + 1] === cg && base[p + 2] === cb) same++;
@@ -597,17 +584,10 @@ export class Painter {
       // else: a stray bit over a line, dropped
     }
 
-    const opts = this.fillOpts();
-    const masks = [];
-    for (const id of fill) {
-      const R = an.regions[id];
-      const m = regionAt(this.barrier, W, this.H, R.seed % W, (R.seed / W) | 0, opts);
-      if (m) masks.push(m);
-    }
-    const M = SPECK_MARGIN;
-    let x0 = r.x - M, y0 = r.y - M, x1 = r.x + r.w + M, y1 = r.y + r.h + M;
+    const masks = fill.map((id) => shapeMask(this.part, W, id)).filter(Boolean);
+    let x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
     for (const m of masks) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
-    const U = this.clampRect({ x0, y0, x1, y1 });
+    const U = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
     const before = this.bctx.getImageData(U.x, U.y, U.w, U.h);
     const out = new ImageData(new Uint8ClampedArray(before.data), U.w, U.h);
     const d = out.data;
@@ -615,93 +595,19 @@ export class Painter {
       const o = ((gy - U.y) * U.w + (gx - U.x)) * 4;
       d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
     };
-    const filledId = new Set(fill);
-    const near = (gx, gy) => { // a line pixel next to a kept or filled shape
-      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
-        const xx = gx + dx, yy = gy + dy;
-        if (xx < 0 || yy < 0 || xx >= W || yy >= this.H) continue;
-        const id = an.region[yy * W + xx];
-        if (id && (keep.has(id) || filledId.has(id))) return true;
-      }
-      return false;
-    };
+    // kept strokes stay inside their own shape (never cross a line)
     for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
       if (sd[(y * r.w + x) * 4 + 3] < 40) continue;
       const gx = r.x + x, gy = r.y + y;
-      const id = an.region[gy * W + gx];
-      if (id ? keep.has(id) : near(gx, gy)) set(gx, gy);
+      if (keep.has(L[gy * W + gx])) set(gx, gy);
     }
     for (const m of masks) {
       for (let yy = 0; yy < m.h; yy++) for (let xx = 0; xx < m.w; xx++) if (m.mask[yy * m.w + xx]) set(m.x + xx, m.y + yy);
     }
-    this.patchSpecks(out, U.x, U.y);
     this.cctx.putImageData(out, U.x, U.y);
-    // Repaint the rest of the stroke area from before the stroke (drops strays outside U too).
     this.pushUndo({ ...U, before });
     if (!fill.length && !keep.size) this.cb.onWrongPlace?.();
     this.cb.onChange?.();
-  }
-
-  /**
-   * Paint over tiny pockets of white paper that are now completely boxed in
-   * by color (they appear where several lines meet). Works on an ImageData
-   * of the paint layer at (ox, oy). Returns true if anything changed.
-   */
-  patchSpecks(img, ox, oy) {
-    const { width: bw, height: bh, data: d } = img;
-    const W = this.W, n = bw * bh, b = this.barrier;
-    const maxPx = Math.round(this.W * this.H * 0.00003);
-    const reach = this.gap() * 2 + 4;
-    const an = this.analysis;
-    const blk = new Uint8Array(n);
-    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
-      const i = y * bw + x;
-      blk[i] = b[(oy + y) * W + ox + x] || d[i * 4 + 3] ? 1 : 0;
-    }
-    const lab = new Int32Array(n);
-    let next = 1, changed = false;
-    for (let i = 0; i < n; i++) {
-      if (blk[i] || lab[i]) continue;
-      const sx = i % bw, sy = (i / bw) | 0;
-      const r = floodFill(blk, lab, bw, bh, sx, sy, next);
-      const id = next++;
-      if (r.count > maxPx || r.minX === 0 || r.minY === 0 || r.maxX === bw - 1 || r.maxY === bh - 1) continue;
-      if (an) { const reg = an.region[(oy + sy) * W + ox + sx]; if (reg && an.regions[reg]?.glyphs.length) continue; }
-      // Walk out through line pixels; every open pixel reached must be painted.
-      const pocket = [], seen = new Set(), queue = [], colors = new Map();
-      for (let y = r.minY; y <= r.maxY; y++) for (let x = r.minX; x <= r.maxX; x++) {
-        const k = y * bw + x;
-        if (lab[k] === id) { pocket.push(k); seen.add(k); queue.push(k, 0); }
-      }
-      let enclosed = true;
-      const lines = [];
-      for (let q = 0; q < queue.length && enclosed; q += 2) {
-        const k = queue[q], dist = queue[q + 1];
-        const kx = k % bw;
-        const nb = [kx > 0 ? k - 1 : -1, kx < bw - 1 ? k + 1 : -1, k >= bw ? k - bw : -1, k < n - bw ? k + bw : -1];
-        for (const j of nb) {
-          if (j < 0 || seen.has(j)) continue;
-          seen.add(j);
-          if (d[j * 4 + 3]) {
-            const key = (d[j * 4] << 16) | (d[j * 4 + 1] << 8) | d[j * 4 + 2];
-            colors.set(key, (colors.get(key) || 0) + 1);
-          } else if (b[(oy + ((j / bw) | 0)) * W + ox + (j % bw)]) {
-            if (dist < reach) { queue.push(j, dist + 1); lines.push(j); }
-          } else if (lab[j] !== id) { enclosed = false; break; }
-        }
-      }
-      if (!enclosed || !colors.size) continue;
-      let best = 0, bc = -1;
-      for (const [key, c] of colors) if (c > bc) { bc = c; best = key; }
-      const cr = (best >> 16) & 255, cg = (best >> 8) & 255, cb = best & 255;
-      for (const k of pocket.concat(lines)) {
-        const o = k * 4;
-        if (d[o + 3]) continue;
-        d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
-      }
-      changed = true;
-    }
-    return changed;
   }
 
   cancelStroke() {
@@ -752,16 +658,19 @@ export class Painter {
   // ---------------------------------------------------------------- fill
 
   /**
-   * Fill the shape at image coords (x, y) with the current color. Tapping a
-   * shape that already has the current color clears it instead. With
-   * "fill touching shapes" on, shapes that touch it and carry the same
+   * Fill the traced shape at image coords (x, y) with the current color:
+   * exactly its pixels, so neighbours never overlap and nothing is left
+   * white. Tapping a shape that already has the current color clears it.
+   * With "fill touching shapes" on, connected shapes that carry the same
    * printed code are filled in the same step (one undo).
    */
   doFill(x, y) {
     this.clearHint();
-    const opts = this.fillOpts();
     [x, y] = this.pickTapPoint(x, y);
-    const reg = regionAt(this.barrier, this.W, this.H, x, y, opts);
+    const W = this.W, xi = Math.round(x), yi = Math.round(y);
+    if (xi < 0 || yi < 0 || xi >= W || yi >= this.H) return false;
+    const id = this.part.label[yi * W + xi];
+    const reg = id && shapeMask(this.part, W, id);
     if (!reg) return false;
     const [r, g, b] = hexToRgb(this.color);
 
@@ -778,17 +687,17 @@ export class Painter {
     const erase = total > 0 && same / total >= 0.8;
 
     const masks = [reg];
-    if (!erase) {
-      for (const id of this.touchingSameCode(x, y)) {
-        const R = this.analysis.regions[id];
-        const m = regionAt(this.barrier, this.W, this.H, R.seed % this.W, (R.seed / this.W) | 0, opts);
-        if (m) masks.push(m);
-      }
-    }
+    if (!erase) for (const n of this.touchingSameCode(x, y)) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
+    this.paintShapes(masks, erase ? null : [r, g, b]);
+    if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
+    if (masks.length > 1) this.cb.onSpread?.(masks.length - 1);
+    return true;
+  }
+
+  /** Color (or clear, rgb = null) whole shapes as one undo step. */
+  paintShapes(masks, rgb) {
     let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
     for (const m of masks) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
-    const M = SPECK_MARGIN;
-    x0 = Math.max(0, x0 - M); y0 = Math.max(0, y0 - M); x1 = Math.min(this.W, x1 + M); y1 = Math.min(this.H, y1 + M);
     const bw = x1 - x0, bh = y1 - y0;
     const before = this.cctx.getImageData(x0, y0, bw, bh);
     const after = new ImageData(new Uint8ClampedArray(before.data), bw, bh);
@@ -798,18 +707,14 @@ export class Painter {
         for (let xx = 0; xx < m.w; xx++) {
           if (!m.mask[yy * m.w + xx]) continue;
           const o = ((m.y - y0 + yy) * bw + (m.x - x0 + xx)) * 4;
-          if (erase) { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; }
-          else { d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255; }
+          if (rgb) { d[o] = rgb[0]; d[o + 1] = rgb[1]; d[o + 2] = rgb[2]; d[o + 3] = 255; }
+          else { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; }
         }
       }
     }
-    if (!erase) this.patchSpecks(after, x0, y0);
     this.cctx.putImageData(after, x0, y0);
     this.pushUndo({ x: x0, y: y0, w: bw, h: bh, before });
     this.cb.onChange?.();
-    if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
-    if (masks.length > 1) this.cb.onSpread?.(masks.length - 1);
-    return true;
   }
 
   /**
@@ -854,15 +759,7 @@ export class Painter {
     const ci = this.colorIndex();
     if (ci < 0) return [];
     const W = this.W;
-    let r0 = 0;
-    for (let rad = 0; rad <= 8 && !r0; rad += 2) {
-      for (let dy = -rad; dy <= rad && !r0; dy += Math.max(1, rad)) {
-        for (let dx = -rad; dx <= rad && !r0; dx += Math.max(1, rad)) {
-          const xx = Math.round(x) + dx, yy = Math.round(y) + dy;
-          if (xx >= 0 && yy >= 0 && xx < W && yy < this.H) r0 = an.region[yy * W + xx];
-        }
-      }
-    }
+    const r0 = an.region[Math.round(y) * W + Math.round(x)];
     if (!r0 || st.regionCode[r0] !== ci) return [];
     const reach = this.gap() * 2 + 6;
     const seen = new Set([r0]), queue = [r0], out = [];

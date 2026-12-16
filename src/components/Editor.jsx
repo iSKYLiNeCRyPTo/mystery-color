@@ -45,7 +45,6 @@ export default function Editor({ bookId, page }) {
   const bookRef = useRef(null);
   const statusRef = useRef(null);
   const colorRef2 = useRef('#c0392b');
-  const hintCycle = useRef(null);
   const analysisToken = useRef(0);
 
   const [book, setBook] = useState(null);
@@ -197,7 +196,6 @@ export default function Editor({ bookId, page }) {
       setCelebrate(false);
       setCodeInfo(null);
       statusRef.current = null;
-      hintCycle.current = null;
       try {
         const b = await dbGet('books', bookId);
         if (!b) throw new Error('Book not found on this device.');
@@ -294,7 +292,7 @@ export default function Editor({ bookId, page }) {
       sampler = await hiResSampler(b, pageNo, p.W, p.H).catch(() => null);
       if (token !== analysisToken.current) return;
       const an = await analyzePage({
-        gray: p.gray, W: p.W, H: p.H, barrier: p.barrier, gap: p.gap(),
+        gray: p.gray, W: p.W, H: p.H, partition: p.part,
         codes: paletteRef.current.map((s) => s.code), hiRes: sampler,
       });
       if (token !== analysisToken.current || painterRef.current !== p) return;
@@ -308,35 +306,6 @@ export default function Editor({ bookId, page }) {
       if (token === analysisToken.current) setReading(false);
     }
   }, [measure]);
-
-  // ------------------------------------------------------------- hints
-
-  const hint = () => {
-    const p = painterRef.current, st = statusRef.current;
-    const ci = palette.findIndex((s) => s.color.toLowerCase() === color.toLowerCase());
-    if (ci < 0) { showToast('Pick a number from the bottom row first.'); return; }
-    const code = palette[ci].code;
-    if (!p?.analysis || !st) { showToast('Still reading the numbers on this page. Try again in a moment.'); return; }
-    const list = st.remaining.get(code) || [];
-    if (!list.length) { showToast(`No ${code}s left to color on this page.`); return; }
-    // Closest first, then step through them on each tap.
-    let cyc = hintCycle.current;
-    if (!cyc || cyc.code !== code || Date.now() - cyc.t > 20000 || cyc.n !== list.length) {
-      const [vx, vy] = p.viewCenter();
-      const an = p.analysis;
-      const order = [...list].sort((a, b) => {
-        const A = an.regions[a], B = an.regions[b];
-        return Math.hypot((A.x0 + A.x1) / 2 - vx, (A.y0 + A.y1) / 2 - vy) - Math.hypot((B.x0 + B.x1) / 2 - vx, (B.y0 + B.y1) / 2 - vy);
-      });
-      cyc = { code, order, i: -1, n: list.length };
-    }
-    cyc.i = (cyc.i + 1) % cyc.order.length;
-    cyc.t = Date.now();
-    hintCycle.current = cyc;
-    p.showHint(list, palette[ci].color);
-    p.focusRegion(cyc.order[cyc.i]);
-    showToast(list.length === 1 ? `1 ${code} left. Here it is!` : `${list.length} ${code}s left. Showing ${cyc.i + 1} of ${list.length}, tap Hint for the next.`, 3500);
-  };
 
   const updateSettings = (patch) => {
     const next = { ...settingsRef.current, ...patch };
@@ -513,10 +482,6 @@ export default function Editor({ bookId, page }) {
       </div>
 
       <div className="undo-dock">
-        <button className="hint-btn" disabled={smooth} onClick={hint} title="Show where the selected number still needs color" aria-label="Hint">
-          <Icon.bulb width={26} height={26} />
-          <span>Hint</span>
-        </button>
         <button className="undo-big" disabled={!hist.canUndo || smooth} onClick={() => p?.undo()} title="Undo (two-finger tap)" aria-label="Undo">
           <Icon.undo width={30} height={30} />
         </button>

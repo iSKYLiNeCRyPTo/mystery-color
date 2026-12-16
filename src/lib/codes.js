@@ -176,19 +176,13 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
  *   hiRes        optional async (x, y, w, h) => { data: Uint8 gray, w, h }
  *                giving a sharper crop of that working-res rectangle
  */
-export async function analyzePage({ gray, W, H, barrier, gap, codes, hiRes, onProgress }) {
+export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgress }) {
   const N = W * H;
   const f = Math.max(W, H) / BASE;
 
-  // 1. Regions.
-  const region = new Int32Array(N);
-  const regions = [null];
-  for (let i = 0; i < N; i++) {
-    if (barrier[i] || region[i]) continue;
-    const id = regions.length;
-    const r = floodFill(barrier, region, W, H, i % W, (i / W) | 0, id);
-    regions.push({ id, area: r.count, x0: r.minX, y0: r.minY, x1: r.maxX, y1: r.maxY, seed: i, glyphs: [] });
-  }
+  // 1. Shapes: the page's traced shapes (every pixel belongs to one).
+  const region = partition.label;
+  const regions = partition.regions.map((r) => (r ? { ...r, glyphs: [] } : null));
   await tick();
 
   // 2. Code marks: small dark components that don't touch the line network.
@@ -212,18 +206,15 @@ export async function analyzePage({ gray, W, H, barrier, gap, codes, hiRes, onPr
   }
   await tick();
 
-  // Which shape each mark sits in: most common region id in a ring around it.
-  const ring = gap + 3;
+  // Which shape each mark sits in: the shape that owns most of its pixels.
   for (const g of glyphs) {
     const counts = new Map();
-    const add = (x, y) => {
-      if (x < 0 || y < 0 || x >= W || y >= H) return;
-      const id = region[y * W + x];
+    for (let y = g.y; y < g.y + g.h; y++) for (let x = g.x; x < g.x + g.w; x++) {
+      const i = y * W + x;
+      if (comp[i] !== g.id) continue;
+      const id = region[i];
       if (id) counts.set(id, (counts.get(id) || 0) + 1);
-    };
-    const xa = g.x - ring, xb = g.x + g.w + ring, ya = g.y - ring, yb = g.y + g.h + ring;
-    for (let x = xa; x <= xb; x += 2) { add(x, ya); add(x, yb); }
-    for (let y = ya; y <= yb; y += 2) { add(xa, y); add(xb, y); }
+    }
     let best = 0, bc = 0;
     for (const [id, c] of counts) if (c > bc) { bc = c; best = id; }
     g.region = best;
@@ -273,7 +264,7 @@ export async function analyzePage({ gray, W, H, barrier, gap, codes, hiRes, onPr
   }
 
   const kept = glyphs.filter((g) => g.vec && g.region);
-  for (const g of kept) regions[g.region].glyphs.push(g);
+  for (const g of kept) regions[g.region]?.glyphs.push(g);
   return { W, H, region, regions, glyphs: kept, codes: [...codes] };
 }
 
@@ -307,6 +298,7 @@ export function codeStatus(an, paint, palette) {
   // Is each shape painted, and with which swatch? (sample a grid of pixels)
   for (let r = 1; r < nR; r++) {
     const R = regions[r];
+    if (!R) continue;
     const stepX = Math.max(1, Math.floor((R.x1 - R.x0 + 1) / 8)), stepY = Math.max(1, Math.floor((R.y1 - R.y0 + 1) / 8));
     let inside = 0, painted = 0;
     const votes = new Map();
@@ -336,7 +328,7 @@ export function codeStatus(an, paint, palette) {
   // Confirmed examples: marks inside shapes painted with a swatch color.
   const examples = [];
   for (let r = 1; r < nR; r++) {
-    if (paintedCode[r] < 0) continue;
+    if (paintedCode[r] < 0 || !regions[r]) continue;
     for (const g of regions[r].glyphs) examples.push({ vec: g.vec, code: paintedCode[r] });
   }
 
@@ -358,6 +350,7 @@ export function codeStatus(an, paint, palette) {
   const regionCode = new Int16Array(nR).fill(-1);
   for (let r = 1; r < nR; r++) {
     if (paintedCode[r] >= 0) { regionCode[r] = paintedCode[r]; continue; }
+    if (!regions[r]) continue;
     const gs = regions[r].glyphs;
     if (!gs.length) continue;
     const votes = new Map();
