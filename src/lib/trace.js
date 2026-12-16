@@ -3,6 +3,7 @@
 
 import { dbGet, dbPut } from './db.js';
 import { REDRAW_VERSION, prepare } from './redraw.js';
+import { SPOT_VERSION, spotMask } from './spot.js';
 
 let worker = null; // null = not started, false = not available
 let seq = 0;
@@ -50,20 +51,26 @@ async function run(job) {
 }
 
 const cacheKey = (bookId, n) => `${bookId}:${n}:lines`;
-const sigOf = (W, H, threshold, gap) => `${REDRAW_VERSION}:${W}x${H}:${threshold}:${gap}`;
+const sigOf = (W, H, threshold, gap) => `${REDRAW_VERSION}.${SPOT_VERSION}:${W}x${H}:${threshold}:${gap}`;
 
 /**
  * The clean page for book page n: { crop, trace } from the cache, or worked
  * out now (onWork is called first so the page can say it's preparing).
  */
-export async function preparePage(bookId, n, job, onWork) {
+export async function preparePage(bookId, n, job, onWork, spot = null) {
   const sig = sigOf(job.W, job.H, job.threshold, job.gap);
   const key = cacheKey(bookId, n);
   const cached = await dbGet('thumbs', key).catch(() => null);
   if (cached?.sig === sig && cached.trace) return cached;
   onWork?.();
-  const r = await run(job);
-  const rec = { sig, crop: r.crop, trace: r.trace };
+  // Numbers first (see spot.js): found in the sharp print, then kept out of
+  // the line tracing.
+  let spots = null;
+  if (spot) {
+    try { spots = await spot(); } catch (e) { console.warn('Finding the numbers first failed', e); }
+  }
+  const r = await run(spots?.length ? { ...job, lift: spotMask(spots, job.W, job.H) } : job);
+  const rec = { sig, crop: r.crop, trace: r.trace, spots };
   dbPut('thumbs', key, rec).catch((e) => console.warn('Could not keep the clean page', e));
   return rec;
 }
@@ -78,16 +85,21 @@ export async function hasCleanPage(bookId, n, W, H, threshold, gap) {
  * Get a scanned (PDF) page ready ahead of time, in the background worker only,
  * so opening it later is instant. pageData: the full page as rendered.
  */
-export async function warmPage(bookId, n, pageData, { threshold, gap }) {
+export async function warmPage(bookId, n, pageData, { threshold, gap }, spot = null) {
   const W = pageData.width, H = pageData.height;
   if (await hasCleanPage(bookId, n, W, H, threshold, gap)) return;
   const w = getWorker();
   if (!w) return; // never on the main thread: it would slow down coloring
+  let spots = null;
+  if (spot) {
+    try { spots = await spot(); } catch (e) { console.warn('Finding the numbers first failed', e); }
+  }
+  const lift = spots?.length ? spotMask(spots, W, H) : null;
   const data = pageData.data.buffer;
   const r = await new Promise((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject });
-    w.postMessage({ id, raw: { data, W, H, threshold, gap } }, [data]);
+    w.postMessage({ id, raw: { data, W, H, threshold, gap, lift } }, lift ? [data, lift.buffer] : [data]);
   });
-  await dbPut('thumbs', cacheKey(bookId, n), { sig: sigOf(W, H, threshold, gap), crop: r.crop, trace: r.trace });
+  await dbPut('thumbs', cacheKey(bookId, n), { sig: sigOf(W, H, threshold, gap), crop: r.crop, trace: r.trace, spots });
 }

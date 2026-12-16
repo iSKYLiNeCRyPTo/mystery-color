@@ -133,6 +133,19 @@ export class Painter {
     this.fullH = FH;
     this.crop = clean?.crop || null;
     this.trace = clean?.trace || null;
+    // Numbers found first in the sharp print (see spot.js), in page coordinates.
+    this.spots = null;
+    if (this.trace && clean?.spots?.length) {
+      const c0 = this.crop || { x: 0, y: 0, w: FW, h: FH };
+      this.spots = [];
+      for (const sp of clean.spots) {
+        const x = sp.x - c0.x, y = sp.y - c0.y;
+        if (x < 0 || y < 0 || x + sp.w > c0.w || y + sp.h > c0.h) continue;
+        const px = new Uint32Array(sp.px.length);
+        for (let k = 0; k < sp.px.length; k++) { const i = sp.px[k]; px[k] = (((i / FW) | 0) - c0.y) * c0.w + (i % FW) - c0.x; }
+        this.spots.push({ x, y, w: sp.w, h: sp.h, px });
+      }
+    }
     const c = this.crop || { x: 0, y: 0, w: FW, h: FH };
     const W = c.w, H = c.h;
     this.W = W;
@@ -432,21 +445,30 @@ export class Painter {
       if (peak < 20) continue;
       const cv = makeCanvas(w, h), cx = cv.getContext('2d');
       const img = cx.createImageData(w, h);
-      // thicken the strokes by about one page pixel (the sharp print is
-      // finer than the clean font), then make the ink solid
-      const r = Math.max(1, Math.round(w / (g.w + 2) * 0.6));
-      const grown = new Float32Array(ink.length);
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        let m = 0;
-        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-          const xx = x + dx, yy = y + dy;
-          if (xx >= 0 && yy >= 0 && xx < w && yy < h && dx * dx + dy * dy <= r * r && ink[yy * w + xx] > m) m = ink[yy * w + xx];
+      // Smooth the scan's dots into solid strokes (two soft blurs), then
+      // cut at a fixed share of the ink with a narrow soft edge: crisp
+      // strokes of the printed shape, about as heavy as the typed numbers.
+      const r = Math.max(1, Math.round(w / (g.w + 2) * 0.5));
+      let a0 = Float32Array.from(ink);
+      for (let pass = 0; pass < 2; pass++) {
+        const t = new Float32Array(a0.length), b = new Float32Array(a0.length);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          let sm = 0, n = 0;
+          for (let dx = -r; dx <= r; dx++) { const xx = x + dx; if (xx >= 0 && xx < w) { sm += a0[y * w + xx]; n++; } }
+          t[y * w + x] = sm / n;
         }
-        grown[y * w + x] = m;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          let sm = 0, n = 0;
+          for (let dy = -r; dy <= r; dy++) { const yy = y + dy; if (yy >= 0 && yy < h) { sm += t[yy * w + x]; n++; } }
+          b[y * w + x] = sm / n;
+        }
+        a0 = b;
       }
-      for (let i = 0; i < ink.length; i++) {
-        const t = grown[i] / peak;
-        const a = t <= 0.15 ? 0 : t >= 0.4 ? 1 : (t - 0.15) / 0.25;
+      let pk = 0;
+      for (let i = 0; i < a0.length; i++) if (a0[i] > pk) pk = a0[i];
+      for (let i = 0; i < a0.length; i++) {
+        const t = a0[i] / (pk || 1);
+        const a = t <= 0.13 ? 0 : t >= 0.23 ? 1 : (t - 0.13) / 0.1;
         img.data[i * 4 + 3] = Math.round(a * 255);
       }
       cx.putImageData(img, 0, 0);

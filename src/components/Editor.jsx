@@ -4,6 +4,7 @@ import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
 import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from '../lib/pages.js';
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
+import { spotMarks } from '../lib/spot.js';
 import { detectKeyPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -17,6 +18,14 @@ const HINT_KEY = 'mc-hint-v2';
 function textOn(hex) {
   const [r, g, b] = hexToRgb(hex);
   return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#111' : '#fff';
+}
+
+/** Numbers first: find the printed numbers in the sharp print of a book page. */
+async function findNumbersFirst(book, n, W, H) {
+  const sampler = await hiResSampler(book, n, W, H).catch(() => null);
+  if (!sampler) return null;
+  try { return await spotMarks(sampler, W, H); }
+  finally { sampler.release?.(); }
 }
 
 function seenHint() {
@@ -236,7 +245,8 @@ export default function Editor({ bookId, page }) {
         // Cover, intro and answer pages are shown exactly as uploaded.
         const asIs = b.kind === 'pdf' && !isColoringPage(b, page);
         const prepare = s.redraw !== false && !asIs
-          ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); })
+          ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); },
+            b.kind === 'pdf' ? () => findNumbersFirst(b, page, job.W, job.H) : null)
           : null;
         // A saved image of a page (not a camera photo) is cleaned like a
         // scanned book page.
@@ -311,7 +321,8 @@ export default function Editor({ bookId, page }) {
         if (cancelled) { canvas.width = canvas.height = 0; return; }
         const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
         canvas.width = canvas.height = 0;
-        if (!cancelled) await warmPage(b.id, next, data, { threshold: settings.threshold, gap: settings.gap ?? 1 });
+        if (!cancelled) await warmPage(b.id, next, data, { threshold: settings.threshold, gap: settings.gap ?? 1 },
+          () => findNumbersFirst(b, next, data.width, data.height));
       } catch (e) {
         console.warn('Could not get the next page ready', e);
       }
@@ -365,6 +376,7 @@ export default function Editor({ bookId, page }) {
         codes: paletteRef.current.map((s) => s.code), hiRes,
         scale: Math.max(p.fullW || p.W, p.fullH || p.H), keyCut: crop ? 1 : 0.94,
         lines: lines?.mask, knots: lines?.knots,
+        extra: p.spots,
         });
       } catch (e) { p.updateBarrier(); throw e; }
       if (token !== analysisToken.current || painterRef.current !== p) return;

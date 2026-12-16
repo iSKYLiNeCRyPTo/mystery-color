@@ -120,6 +120,7 @@ export async function makeHiResSampler(doc, n, workW, workH, longEdge = 7000) {
     }
     return { data: out, w: hw, h: hh };
   };
+  sampler.R = R; // sharp pixels per working pixel
   sampler.release = () => { canvas.width = canvas.height = 0; stripData = null; page.cleanup(); };
   return sampler;
 }

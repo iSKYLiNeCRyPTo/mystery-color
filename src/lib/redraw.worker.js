@@ -5,10 +5,10 @@ import { prepare } from './redraw.js';
 import { cleanScan, toGray } from './imageproc.js';
 import { keyTop } from './key.js';
 
-function jobFromRaw({ data, W, H, threshold, gap }) {
+function jobFromRaw({ data, W, H, threshold, gap, lift = null }) {
   const pageData = new ImageData(new Uint8ClampedArray(data), W, H);
   const gray = toGray(cleanScan(pageData));
-  return { gray, print: toGray(pageData), W, H, threshold, gap, legendTop: keyTop(pageData, false), scale: Math.max(W, H) / 2800 };
+  return { gray, print: toGray(pageData), W, H, threshold, gap, legendTop: keyTop(pageData, false), scale: Math.max(W, H) / 2800, lift };
 }
 
 self.onmessage = (e) => {

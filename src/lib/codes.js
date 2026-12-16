@@ -184,7 +184,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
  *                there. knots: the bits of the redraw that are such numbers
  *                traced as lines (see lineMask), to be shown as print again.
  */
-export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgress, scale, keyCut = 0.94, lines = null, knots = null }) {
+export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgress, scale, keyCut = 0.94, lines = null, knots = null, extra = null }) {
   const N = W * H;
   const f = (scale || Math.max(W, H)) / BASE;
 
@@ -228,6 +228,25 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
     g.region = best;
   };
   for (const g of glyphs) placeMark(g, comp);
+
+  // 2a. Numbers found first in the sharp print (see spot.js): most are found
+  // above too; the rest were joined to a line here and are added now.
+  for (const sp of extra || []) {
+    const dup = glyphs.some((g) => {
+      const ix = Math.min(g.x + g.w, sp.x + sp.w) - Math.max(g.x, sp.x);
+      const iy = Math.min(g.y + g.h, sp.y + sp.h) - Math.max(g.y, sp.y);
+      return ix > 0 && iy > 0 && ix * iy > 0.3 * Math.min(g.w * g.h, sp.w * sp.h);
+    });
+    if (dup || sp.y >= maxY) continue;
+    const id = next++;
+    for (const i of sp.px) comp[i] = id;
+    // judged like a number found against a line (it may be a bit of line)
+    const g = { id, x: sp.x, y: sp.y, w: sp.w, h: sp.h, region: 0, spotted: true, touch: true };
+    placeMark(g, comp);
+    if (!g.region) continue;
+    g.px = Array.from(sp.px);
+    glyphs.push(g);
+  }
 
   // 2b. Numbers printed against a line: look again with the lines taken
   // away. What turns up there is kept only if it reads clearly (below).
@@ -365,7 +384,7 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
   return { W, H, region, regions, glyphs: kept, codes: [...codes] };
 }
 
-function applyRules(ci, d, codes, scores = null) {
+export function applyRules(ci, d, codes, scores = null) {
   let code = codes[ci];
   const i1 = codes.indexOf('1'), i4 = codes.indexOf('4'), i8 = codes.indexOf('8'), iB = codes.indexOf('B');
   // A key with both 1 and I: the 1 has a flag at the top, so it is clearly
@@ -561,8 +580,35 @@ export function confidentGlyphs(an, palette) {
       inKey.has(code) && reg && !reg.glyphs.some((o) => o.tpl !== g.tpl);
     (ok ? out : rest).push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region, hi: g.hi || null });
   }
+  // Numbers in a cluster usually share a code (a grid of B's, a field of
+  // 4s). An unsure number whose two best readings include the code most of
+  // its surely-read neighbours have takes that code and is retyped too, so
+  // it doesn't stand out as a blurry print among clean ones.
+  const sureG = out.map((o) => ({ cx: o.x + o.w / 2, cy: o.y + o.h / 2, code: o.code }));
+  const radius = Math.max(20, medH * 6);
+  const left = [];
+  for (const r of rest) {
+    const g = an.glyphs.find((q) => q.x === r.x && q.y === r.y && q.w === r.w && q.h === r.h);
+    if (!g?.scores || r.h < medH * 0.6 || r.h > medH * 1.6) { left.push(r); continue; }
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    const votes = new Map();
+    let n = 0;
+    for (const o of sureG) {
+      if (Math.abs(o.cx - cx) > radius || Math.abs(o.cy - cy) > radius) continue;
+      votes.set(o.code, (votes.get(o.code) || 0) + 1);
+      n++;
+    }
+    let top = null, tv = 0;
+    for (const [c, v] of votes) if (v > tv) { tv = v; top = c; }
+    const order = g.scores.map((sc, k) => [sc, k]).sort((x, y) => y[0] - x[0]);
+    const two = order.slice(0, 2).map(([, k]) => an.codes[k]);
+    const reg = an.regions[g.region];
+    const ok = top && tv >= 3 && tv >= n * 0.7 && inKey.has(top) && two.includes(top) &&
+      g.scores[an.codes.indexOf(top)] >= 0.45 && reg && !reg.glyphs.some((o) => o !== g && an.codes[o.tpl] !== top);
+    if (ok) out.push({ ...r, code: top }); else left.push(r);
+  }
   // The numbers that stay as printed (not read for sure)
-  out.rest = rest;
+  out.rest = left;
   return out;
 }
 

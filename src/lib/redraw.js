@@ -11,7 +11,7 @@
 import { floodFill } from './fill.js';
 import { dilate, makeBarrier } from './imageproc.js';
 
-export const REDRAW_VERSION = 3;
+export const REDRAW_VERSION = 4;
 
 // ------------------------------------------------------------------ crop
 
@@ -295,7 +295,7 @@ function crowdedMarks(cl, W, mode) {
  *   stats
  * }
  */
-export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, print = null, debug = false } = {}) {
+export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, print = null, lift = null, debug = false } = {}) {
   const f = scale, N = W * H;
   const ink = new Uint8Array(N);
   for (let i = 0; i < N; i++) ink[i] = gray[i] < threshold ? 1 : 0;
@@ -355,6 +355,8 @@ export function traceLines(gray, W, H, { threshold = 240, gap = 1, scale = 1, pr
   let marks = 0, dusted = 0;
   for (let i = 0; i < N; i++) {
     if (!ink[i]) continue;
+    // a number found in the sharp print first (see spot.js): print, never line
+    if (lift && lift[i]) { keepKind[i] = 1; marks++; continue; }
     const c = cl.comp[i], k = cl.kind[c];
     if (k === 3) continue; // speck: dropped
     const pc = pr.comp[i], pmark = pr.kind[pc] === 1;
@@ -656,11 +658,12 @@ function cropGray(g, W, c) {
  *   scale         full page long edge / 2800
  * Returns { v, crop: {x, y, w, h} | null, trace } (trace in crop coordinates).
  */
-export function prepare({ gray, print, W, H, threshold = 240, gap = 1, legendTop = null, scale = 1 }) {
+export function prepare({ gray, print, W, H, threshold = 240, gap = 1, legendTop = null, scale = 1, lift = null }) {
   const crop = findCrop(gray, W, H, { threshold, gap, legendTop });
   const c = crop || { x: 0, y: 0, w: W, h: H };
   const trace = traceLines(cropGray(gray, W, crop), c.w, c.h, {
     threshold, gap, scale, print: print && print !== gray ? cropGray(print, W, crop) : null,
+    lift: lift ? cropGray(lift, W, crop) : null,
   });
   return { v: REDRAW_VERSION, crop, trace };
 }
