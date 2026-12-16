@@ -77,11 +77,11 @@ export const DEFAULT_SETTINGS = {
   threshold: 240,      // brightness below which a pixel counts as a line for fills
   gap: 2,              // closes small breaks in faint scanned lines so fills don't leak
   fillNumbers: true,   // fills also cover the little printed codes
-  fillTouching: true,  // a fill also colors touching shapes that have the same number
+  fillTouching: false, // a fill also colors touching shapes that have the same number
   mode: 'fill',        // 'fill' = tap a shape, 'brush' = drag to color
   brush: 'm',          // brush size: s / m / l
   quality: 2800,       // working resolution (long edge in px)
-  v: 2,                // settings version
+  v: 3,                // settings version
 };
 
 export async function loadSettings() {
@@ -91,8 +91,9 @@ export async function loadSettings() {
     // v2: stronger line detection (v1 let fills leak through faint lines).
     merged.threshold = DEFAULT_SETTINGS.threshold;
     merged.gap = DEFAULT_SETTINGS.gap;
-    merged.v = 2;
   }
+  if (!s?.v || s.v < 3) merged.fillTouching = false; // v3: filling touching shapes is opt-in
+  merged.v = DEFAULT_SETTINGS.v;
   delete merged.fingerPans;
   delete merged.penPrompted;
   return merged;

@@ -6,6 +6,7 @@ import { neighbours } from './codes.js';
 const UNDO_BYTES = 220 * 1024 * 1024;
 const TAP_SLOP = 12;          // px a finger may move and still count as a tap
 const GESTURE_TAP_MS = 350;   // two/three-finger tap window
+const SPECK_MARGIN = 24;      // px around an edit where white specks are cleaned up
 
 function makeCanvas(w, h) {
   const c = document.createElement('canvas');
@@ -178,9 +179,14 @@ export class Painter {
 
   fillOpts() {
     const gap = this.gap();
+    const an = this.analysis;
     return {
       maxHole: this.settings.fillNumbers ? Math.round(this.W * this.H * 0.00006 * (1 + 0.5 * gap)) : 0,
       bleed: gap + 2,
+      sliverMax: Math.round(this.W * this.H * 0.00003),
+      sliverReach: gap * 2 + 4,
+      // never swallow a shape that has its own printed number
+      protect: an ? (x, y) => { const r = an.region[y * this.W + x]; return !!(r && an.regions[r]?.glyphs.length); } : null,
     };
   }
 
@@ -535,9 +541,75 @@ export class Painter {
       this.cb.onWrongPlace?.();
       return;
     }
-    const before = this.bctx.getImageData(r.x, r.y, r.w, r.h);
-    this.pushUndo({ ...r, before });
+    const M = SPECK_MARGIN;
+    const e = this.clampRect({ x0: r.x - M, y0: r.y - M, x1: r.x + r.w + M, y1: r.y + r.h + M });
+    const cur = this.cctx.getImageData(e.x, e.y, e.w, e.h);
+    if (this.patchSpecks(cur, e.x, e.y)) this.cctx.putImageData(cur, e.x, e.y);
+    const before = this.bctx.getImageData(e.x, e.y, e.w, e.h);
+    this.pushUndo({ ...e, before });
     this.cb.onChange?.();
+  }
+
+  /**
+   * Paint over tiny pockets of white paper that are now completely boxed in
+   * by color (they appear where several lines meet). Works on an ImageData
+   * of the paint layer at (ox, oy). Returns true if anything changed.
+   */
+  patchSpecks(img, ox, oy) {
+    const { width: bw, height: bh, data: d } = img;
+    const W = this.W, n = bw * bh, b = this.barrier;
+    const maxPx = Math.round(this.W * this.H * 0.00003);
+    const reach = this.gap() * 2 + 4;
+    const an = this.analysis;
+    const blk = new Uint8Array(n);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+      const i = y * bw + x;
+      blk[i] = b[(oy + y) * W + ox + x] || d[i * 4 + 3] ? 1 : 0;
+    }
+    const lab = new Int32Array(n);
+    let next = 1, changed = false;
+    for (let i = 0; i < n; i++) {
+      if (blk[i] || lab[i]) continue;
+      const sx = i % bw, sy = (i / bw) | 0;
+      const r = floodFill(blk, lab, bw, bh, sx, sy, next);
+      const id = next++;
+      if (r.count > maxPx || r.minX === 0 || r.minY === 0 || r.maxX === bw - 1 || r.maxY === bh - 1) continue;
+      if (an) { const reg = an.region[(oy + sy) * W + ox + sx]; if (reg && an.regions[reg]?.glyphs.length) continue; }
+      // Walk out through line pixels; every open pixel reached must be painted.
+      const pocket = [], seen = new Set(), queue = [], colors = new Map();
+      for (let y = r.minY; y <= r.maxY; y++) for (let x = r.minX; x <= r.maxX; x++) {
+        const k = y * bw + x;
+        if (lab[k] === id) { pocket.push(k); seen.add(k); queue.push(k, 0); }
+      }
+      let enclosed = true;
+      const lines = [];
+      for (let q = 0; q < queue.length && enclosed; q += 2) {
+        const k = queue[q], dist = queue[q + 1];
+        const kx = k % bw;
+        const nb = [kx > 0 ? k - 1 : -1, kx < bw - 1 ? k + 1 : -1, k >= bw ? k - bw : -1, k < n - bw ? k + bw : -1];
+        for (const j of nb) {
+          if (j < 0 || seen.has(j)) continue;
+          seen.add(j);
+          if (d[j * 4 + 3]) {
+            const key = (d[j * 4] << 16) | (d[j * 4 + 1] << 8) | d[j * 4 + 2];
+            colors.set(key, (colors.get(key) || 0) + 1);
+          } else if (b[(oy + ((j / bw) | 0)) * W + ox + (j % bw)]) {
+            if (dist < reach) { queue.push(j, dist + 1); lines.push(j); }
+          } else if (lab[j] !== id) { enclosed = false; break; }
+        }
+      }
+      if (!enclosed || !colors.size) continue;
+      let best = 0, bc = -1;
+      for (const [key, c] of colors) if (c > bc) { bc = c; best = key; }
+      const cr = (best >> 16) & 255, cg = (best >> 8) & 255, cb = best & 255;
+      for (const k of pocket.concat(lines)) {
+        const o = k * 4;
+        if (d[o + 3]) continue;
+        d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
+      }
+      changed = true;
+    }
+    return changed;
   }
 
   cancelStroke() {
@@ -615,6 +687,8 @@ export class Painter {
     }
     let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
     for (const m of masks) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
+    const M = SPECK_MARGIN;
+    x0 = Math.max(0, x0 - M); y0 = Math.max(0, y0 - M); x1 = Math.min(this.W, x1 + M); y1 = Math.min(this.H, y1 + M);
     const bw = x1 - x0, bh = y1 - y0;
     const before = this.cctx.getImageData(x0, y0, bw, bh);
     const after = new ImageData(new Uint8ClampedArray(before.data), bw, bh);
@@ -629,6 +703,7 @@ export class Painter {
         }
       }
     }
+    if (!erase) this.patchSpecks(after, x0, y0);
     this.cctx.putImageData(after, x0, y0);
     this.pushUndo({ x: x0, y: y0, w: bw, h: bh, before });
     this.cb.onChange?.();
