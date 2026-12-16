@@ -234,7 +234,7 @@ export default function Editor({ bookId, page }) {
         // Clean page: cropped to the picture (the key is read from the full
         // page first), lines redrawn as even strokes. Worked out once per page.
         const prepare = s.redraw !== false
-          ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Preparing a clean page (first time only)…'); })
+          ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); })
           : null;
         const ok = await p.setPage(canvas, s, { photo: b.kind === 'photos', prepare });
         canvas.width = canvas.height = 0;
