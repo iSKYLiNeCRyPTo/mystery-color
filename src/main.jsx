@@ -46,6 +46,8 @@ registerSW({
   },
 });
 
+try { sessionStorage.removeItem('mc-boot-retry'); } catch { /* ignore */ }
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <ErrorBoundary>
