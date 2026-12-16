@@ -496,6 +496,92 @@ export class Painter {
   }
 
   /**
+   * For the finished look only (the kid's paint is untouched): close gaps in
+   * colored outlines. A thin strip piece with no number that was left
+   * uncolored, sitting between pieces of the same color (or a stub at the
+   * end of one), takes that color, so outlines come out unbroken.
+   * Returns a canvas to use as the paint layer.
+   */
+  bridgeOutlines() {
+    const S = this.stripLinks;
+    if (!S) return this.colorCanvas;
+    const W = this.W, L = this.part.label;
+    const data = this.cctx.getImageData(0, 0, W, this.H).data;
+    const colorOf = new Map(); // region -> packed rgb, or -1 = uncolored
+    const regionColor = (r) => {
+      if (colorOf.has(r)) return colorOf.get(r);
+      const R = this.part.regions[r];
+      let col = -1;
+      if (R) {
+        const counts = new Map(); let n = 0;
+        const step = Math.max(1, Math.floor(Math.sqrt(R.area / 60)));
+        for (let y = R.y0; y <= R.y1; y += step) for (let x = R.x0; x <= R.x1; x += step) {
+          const i = y * W + x; if (L[i] !== r) continue;
+          n++;
+          const o = i * 4; if (data[o + 3] < 128) continue;
+          const k = (data[o] << 16) | (data[o + 1] << 8) | data[o + 2];
+          counts.set(k, (counts.get(k) || 0) + 1);
+        }
+        for (const [k, c] of counts) if (c > n * 0.6) col = k;
+      }
+      colorOf.set(r, col);
+      return col;
+    };
+    const give = new Map();
+    for (let pass = 0; pass < 3; pass++) {
+      let changed = false;
+      for (const [r, nbrs] of S.links) {
+        if (S.codeOf[r] !== null || give.has(r) || regionColor(r) !== -1) continue;
+        const cols = nbrs.map((n) => (give.has(n) ? give.get(n) : regionColor(n))).filter((c) => c !== -1);
+        if (!cols.length) continue;
+        const first = cols[0];
+        if (cols.some((c) => c !== first)) continue;
+        if (cols.length >= 2 || nbrs.length === 1) { give.set(r, first); changed = true; }
+      }
+      if (!changed) break;
+    }
+    // Thin number-less strips joined (through other such strips) to a
+    // colored outline are outline too: printed "1"s the reader missed.
+    // Draw them in that outline's color instead of leaving them white.
+    const outlineCode = (() => {
+      const n = new Map();
+      for (const r of S.links.keys()) { const c = S.codeOf[r]; if (c !== null) n.set(c, (n.get(c) || 0) + 1); }
+      let best = null, bn = 0; for (const [c, k] of n) if (k > bn) { best = c; bn = k; }
+      return best;
+    })();
+    if (outlineCode !== null) {
+      const queue = [];
+      for (const r of S.links.keys()) {
+        if (S.codeOf[r] !== outlineCode) continue;
+        const col = regionColor(r);
+        if (col !== -1) queue.push([r, col]);
+      }
+      const reached = new Set(queue.map(([r]) => r));
+      while (queue.length) {
+        const [r, col] = queue.shift();
+        for (const n of S.links.get(r) || []) {
+          if (reached.has(n) || S.codeOf[n] !== null) continue;
+          reached.add(n);
+          if (regionColor(n) !== -1) continue; // the kid colored it: keep theirs
+          if (!give.has(n)) give.set(n, col);
+          queue.push([n, col]);
+        }
+      }
+    }
+    if (!give.size) return this.colorCanvas;
+    const c = makeCanvas(W, this.H);
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(this.colorCanvas, 0, 0);
+    for (const [r, col] of give) {
+      const m = shapeMask(this.part, W, r); if (!m) continue;
+      const img = ctx.getImageData(m.x, m.y, m.w, m.h), d = img.data;
+      for (let i = 0; i < m.mask.length; i++) if (m.mask[i]) { d[i * 4] = col >> 16; d[i * 4 + 1] = (col >> 8) & 255; d[i * 4 + 2] = col & 255; d[i * 4 + 3] = 255; }
+      ctx.putImageData(img, m.x, m.y);
+    }
+    return c;
+  }
+
+  /**
    * Thin pieces the strip at shape `id` continues into (see
    * computeStripLinks). Deliberately short: only number-less pieces (the
    * bits a printed number or pinch cut off), at most two steps each way,
@@ -654,7 +740,9 @@ export class Painter {
   /** Show the finished look: dividers between colored shapes hidden (or go back). */
   setSmooth(on) {
     if (on) {
-      const c = finishedLook(this.colorCanvas, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask());
+      const paint = this.bridgeOutlines();
+      const c = finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask());
+      if (paint !== this.colorCanvas) { paint.width = paint.height = 0; }
       // Frame it: crop to the picture (no color key, page number or margins).
       const f = this.frame || { x: 0, y: 0, w: this.W, h: this.H };
       this.smoothCanvas.width = f.w;
