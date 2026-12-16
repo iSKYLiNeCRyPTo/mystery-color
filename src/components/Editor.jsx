@@ -5,21 +5,23 @@ import { loadPageCanvas, pageKey } from '../lib/pages.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
-import VSlider from './VSlider.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 
-const TOOLS = [
-  { id: 'fill', label: 'Fill (G)', icon: Icon.fill },
-  { id: 'brush', label: 'Marker (B)', icon: Icon.brush },
-  { id: 'eraser', label: 'Eraser (E)', icon: Icon.eraser },
-  { id: 'picker', label: 'Eyedropper (I) – tap paint or a key swatch', icon: Icon.picker },
-  { id: 'hand', label: 'Move (H, or hold Space)', icon: Icon.hand },
-];
+const DONE_AT = 0.97; // share of the page colored that counts as finished
+const HINT_KEY = 'mc-hint-v2';
 
 function textOn(hex) {
   const [r, g, b] = hexToRgb(hex);
   return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#111' : '#fff';
+}
+
+function seenHint() {
+  try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return true; }
+}
+
+function markHintSeen() {
+  try { localStorage.setItem(HINT_KEY, '1'); } catch { /* private mode */ }
 }
 
 export default function Editor({ bookId, page }) {
@@ -27,13 +29,15 @@ export default function Editor({ bookId, page }) {
   const stageRef = useRef(null);
   const colorRef = useRef(null);
   const lineRef = useRef(null);
+  const smoothRef = useRef(null);
   const painterRef = useRef(null);
   const keyRef = useRef(null);
   const dirtyRef = useRef(false);
   const saveTimer = useRef(0);
+  const progressTimer = useRef(0);
+  const pctRef = useRef(0);
   const paletteRef = useRef([]);
   const settingsRef = useRef(null);
-  const prevToolRef = useRef('fill');
   const colorInputRef = useRef(null);
   const editIndexRef = useRef(-1);
   const toastTimer = useRef(0);
@@ -41,11 +45,7 @@ export default function Editor({ bookId, page }) {
   const [book, setBook] = useState(null);
   const [loading, setLoading] = useState('Loading page…');
   const [error, setError] = useState(null);
-  const [tool, setTool] = useState('fill');
   const [color, setColor] = useState('#c0392b');
-  const [size, setSize] = useState(16);
-  const [opacity, setOpacity] = useState(1);
-  const [inside, setInside] = useState(true);
   const [palette, setPalette] = useState([]);
   const [paletteSource, setPaletteSource] = useState('');
   const [editPalette, setEditPalette] = useState(false);
@@ -55,12 +55,28 @@ export default function Editor({ bookId, page }) {
   const [saveState, setSaveState] = useState('saved');
   const [zoom, setZoom] = useState(1);
   const [toast, setToast] = useState(null);
+  const [pct, setPct] = useState(0);
+  const [smooth, setSmooth] = useState(false);
+  const [smoothing, setSmoothing] = useState(false);
+  const [celebrate, setCelebrate] = useState(false);
 
-  const showToast = (msg) => {
+  const showToast = (msg, ms = 3200) => {
     setToast(msg);
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 3200);
+    toastTimer.current = setTimeout(() => setToast(null), ms);
   };
+
+  // ------------------------------------------------------------- progress
+
+  const measure = useCallback((announce) => {
+    const p = painterRef.current;
+    if (!p?.W) return;
+    const v = p.progress();
+    const was = pctRef.current;
+    pctRef.current = v;
+    setPct(v);
+    if (announce && was < DONE_AT && v >= DONE_AT) setCelebrate(true);
+  }, []);
 
   // ------------------------------------------------------------- saving
 
@@ -71,7 +87,7 @@ export default function Editor({ bookId, page }) {
     if (!p || !key || !dirtyRef.current || !p.W) return;
     dirtyRef.current = false;
     setSaveState('saving');
-    const record = { w: p.W, h: p.H, palette: paletteRef.current, updatedAt: Date.now() };
+    const record = { w: p.W, h: p.H, palette: paletteRef.current, progress: pctRef.current, updatedAt: Date.now() };
     // toBlob snapshots the canvas immediately, so switching pages right after is safe.
     const paintP = p.paintBlob();
     const thumbP = p.thumbBlob();
@@ -91,34 +107,23 @@ export default function Editor({ bookId, page }) {
     setSaveState('unsaved');
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(saveNow, 1500);
-  }, [saveNow]);
+    clearTimeout(progressTimer.current);
+    progressTimer.current = setTimeout(() => measure(true), 400);
+  }, [saveNow, measure]);
 
   // ------------------------------------------------------------- painter
 
   useEffect(() => {
-    const painter = new Painter(viewportRef.current, stageRef.current, colorRef.current, lineRef.current, {
-      onChange: markDirty,
-      onHistory: setHist,
-      onZoom: setZoom,
-      onPick: (hex) => {
-        setColor(hex);
-        setTool(prevToolRef.current === 'picker' ? 'fill' : prevToolRef.current);
+    const painter = new Painter(
+      viewportRef.current, stageRef.current, colorRef.current, lineRef.current, smoothRef.current,
+      {
+        onChange: markDirty,
+        onHistory: setHist,
+        onZoom: setZoom,
+        onGestureTap: (kind) => showToast(kind === 'redo' ? 'Redo' : 'Undo', 900),
+        onLeak: () => showToast('That fill spread over a big area. If it leaked, tap Undo and raise "Close line gaps" in Settings.', 4500),
       },
-      onPen: () => {
-        const s = settingsRef.current;
-        if (s && !s.fingerPans && !s.penPrompted) {
-          const next = { ...s, fingerPans: true, penPrompted: true };
-          settingsRef.current = next;
-          setSettings(next);
-          saveSettings(next);
-          painter.setSettings(next);
-          showToast('Pencil detected: now fingers move and zoom, the Pencil colors. Change this in Settings.');
-        }
-      },
-      onLeak: () => showToast('That fill spread over a big area. If it leaked, tap Undo and raise "Close line gaps" in Settings.'),
-      onToolKey: (t) => setTool(t),
-      onSizeKey: (dir) => setSize((s) => Math.min(300, Math.max(1, s * (dir > 0 ? 1.2 : 1 / 1.2)))),
-    });
+    );
     painterRef.current = painter;
     const onResize = () => painter.fit();
     const onHide = () => { if (document.visibilityState === 'hidden') saveNow(); };
@@ -129,6 +134,7 @@ export default function Editor({ bookId, page }) {
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('pagehide', saveNow);
+      clearTimeout(progressTimer.current);
       saveNow();
       painter.destroy();
       painterRef.current = null;
@@ -142,6 +148,8 @@ export default function Editor({ bookId, page }) {
     (async () => {
       setLoading('Loading page…');
       setError(null);
+      setSmooth(false);
+      setCelebrate(false);
       try {
         const b = await dbGet('books', bookId);
         if (!b) throw new Error('Book not found on this device.');
@@ -172,6 +180,7 @@ export default function Editor({ bookId, page }) {
         keyRef.current = key;
         dirtyRef.current = false;
         setSaveState('saved');
+        measure(false);
 
         let pal = prog?.palette;
         let source = 'saved';
@@ -185,8 +194,11 @@ export default function Editor({ bookId, page }) {
         setPaletteSource(source);
         if (pal.length) setColor(pal[0].color);
         setLoading(null);
-        if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
-        if (source === 'default') showToast('No color key found on this page, using a starter palette.');
+        if (!seenHint()) {
+          showToast('Tap a shape to fill it. Drag to move, pinch to zoom. Two-finger tap = undo.', 6000);
+          markHintSeen();
+        } else if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
+        else if (source === 'default') showToast('No color key found on this page, using a starter palette.');
       } catch (e) {
         console.error(e);
         if (!cancelled) { setError(e.message || String(e)); setLoading(null); }
@@ -197,21 +209,11 @@ export default function Editor({ bookId, page }) {
       saveNow();
       keyRef.current = null;
     };
-  }, [bookId, page, saveNow]);
-
-  // ------------------------------------------------------------- sync tool state
+  }, [bookId, page, saveNow, measure]);
 
   useEffect(() => {
-    const p = painterRef.current;
-    if (!p) return;
-    Object.assign(p, { tool, color, size, opacity, inside });
-    p.viewport.dataset.tool = tool;
-  }, [tool, color, size, opacity, inside]);
-
-  const chooseTool = (t) => {
-    if (t === 'picker' && tool !== 'picker') prevToolRef.current = tool;
-    setTool(t);
-  };
+    if (painterRef.current) painterRef.current.color = color;
+  }, [color]);
 
   const updateSettings = (patch) => {
     const next = { ...settingsRef.current, ...patch };
@@ -219,6 +221,23 @@ export default function Editor({ bookId, page }) {
     setSettings(next);
     saveSettings(next);
     painterRef.current?.setSettings(next);
+    if ('threshold' in patch || 'gap' in patch) measure(false);
+  };
+
+  // ------------------------------------------------------------- smooth finish
+
+  const toggleSmooth = (on = !smooth) => {
+    const p = painterRef.current;
+    if (!p?.W) return;
+    setCelebrate(false);
+    if (!on) { p.setSmooth(false); setSmooth(false); return; }
+    setSmoothing(true);
+    // Let the "Smoothing…" overlay paint before the heavy work.
+    setTimeout(() => {
+      try { p.setSmooth(true); setSmooth(true); }
+      catch (e) { console.error(e); showToast('Could not make the smooth version.'); }
+      finally { setSmoothing(false); }
+    }, 30);
   };
 
   // ------------------------------------------------------------- palette
@@ -237,7 +256,6 @@ export default function Editor({ bookId, page }) {
       return;
     }
     setColor(palette[i].color);
-    if (tool === 'eraser' || tool === 'picker' || tool === 'hand') setTool(prevToolRef.current === 'brush' ? 'brush' : 'fill');
   };
 
   const onColorInput = (e) => {
@@ -264,8 +282,7 @@ export default function Editor({ bookId, page }) {
   };
 
   const removeSwatch = (i) => {
-    const next = palette.filter((_, j) => j !== i).map((s, j) => ({ ...s, code: CODES[j] ?? String(j + 1) }));
-    setPal(next);
+    setPal(palette.filter((_, j) => j !== i).map((s, j) => ({ ...s, code: CODES[j] ?? String(j + 1) })));
   };
 
   const relabel = (i) => {
@@ -291,9 +308,10 @@ export default function Editor({ bookId, page }) {
     const c = p.composite();
     const blob = await canvasToBlob(c, 'image/png');
     c.width = c.height = 0;
-    const name = `${(book?.name || 'page').replace(/[^\w\s.-]/g, '')} - page ${page}.png`;
+    const name = `${(book?.name || 'page').replace(/[^\w\s.-]/g, '')} - page ${page}${smooth ? ' smooth' : ''}.png`;
     const file = new File([blob], name, { type: 'image/png' });
-    if (navigator.canShare?.({ files: [file] }) && /iPad|iPhone|Android/i.test(navigator.userAgent)) {
+    const touch = navigator.maxTouchPoints > 1 || /iPad|iPhone|Android/i.test(navigator.userAgent);
+    if (touch && navigator.canShare?.({ files: [file] })) {
       try { await navigator.share({ files: [file], title: name }); return; }
       catch (e) { if (e.name === 'AbortError') return; }
     }
@@ -310,6 +328,8 @@ export default function Editor({ bookId, page }) {
 
   const p = painterRef.current;
   const saveLabel = { saved: 'Saved', saving: 'Saving…', unsaved: 'Edited', error: 'Save failed' }[saveState];
+  const pctLabel = pct > 0 && pct < 0.01 ? '<1%' : `${Math.min(100, Math.floor(pct * 100))}%`;
+  const done = pct >= DONE_AT;
 
   return (
     <div className="editor">
@@ -320,42 +340,58 @@ export default function Editor({ bookId, page }) {
           <span className="page-title">Page {page}<span className="of">{book ? ` / ${book.pageCount}` : ''}</span></span>
           <button className="icon-btn sm" disabled={!book || page >= book.pageCount} onClick={() => goPage(page + 1)} title="Next page"><Icon.next /></button>
         </div>
+        <div className="progress-chip" title="How much of the page is colored">
+          <div className="progress-bar"><div style={{ width: `${Math.min(100, pct * 100)}%` }} /></div>
+          <span>{pctLabel}</span>
+        </div>
         <span className={`save-state ${saveState}`}>{saveLabel}</span>
         <div className="spacer" />
-        <button className="icon-btn" disabled={!hist.canUndo} onClick={() => p?.undo()} title="Undo (Ctrl/Cmd+Z)"><Icon.undo /></button>
-        <button className="icon-btn" disabled={!hist.canRedo} onClick={() => p?.redo()} title="Redo (Shift+Ctrl/Cmd+Z)"><Icon.redo /></button>
+        <button
+          className={`pill smooth-btn ${smooth ? 'on' : ''} ${done && !smooth ? 'glow' : ''}`}
+          onClick={() => toggleSmooth()}
+          title="Hide the lines and numbers"
+        >
+          <Icon.sparkle /> {smooth ? 'Show lines' : 'Smooth'}
+        </button>
         <button className="zoom-chip" onClick={() => p?.fit()} title="Fit page (0)">{Math.round(zoom * 100)}%</button>
-        <button className="icon-btn" onClick={exportImage} title="Export image"><Icon.share /></button>
+        <button className="icon-btn" onClick={exportImage} title="Save image"><Icon.share /></button>
         <button className={`icon-btn ${showSettings ? 'on' : ''}`} onClick={() => setShowSettings((v) => !v)} title="Settings"><Icon.gear /></button>
       </header>
 
-      <div className="canvas-area" ref={viewportRef} data-tool={tool}>
+      <div className="canvas-area" ref={viewportRef}>
         <div className="stage" ref={stageRef}>
           <canvas ref={colorRef} className="layer paint" />
           <canvas ref={lineRef} className="layer lines" />
+          <canvas ref={smoothRef} className="layer smooth-layer" />
         </div>
         {loading && <div className="overlay"><span className="spinner" /> {loading}</div>}
+        {smoothing && <div className="overlay"><span className="spinner" /> Smoothing…</div>}
         {error && (
           <div className="overlay error">
             <p>{error}</p>
             <button className="pill" onClick={() => go(`/book/${bookId}`)}>Back to pages</button>
           </div>
         )}
+        {celebrate && (
+          <div className="celebrate">
+            <b>Page complete!</b>
+            <span>Hide the lines and numbers to see the finished picture.</span>
+            <div className="celebrate-actions">
+              <button className="pill" onClick={() => setCelebrate(false)}>Keep coloring</button>
+              <button className="pill primary" onClick={() => toggleSmooth(true)}><Icon.sparkle /> Smooth it out</button>
+            </div>
+          </div>
+        )}
       </div>
 
-      <aside className="toolrail">
-        {TOOLS.map((t) => (
-          <button key={t.id} className={`tool ${tool === t.id ? 'on' : ''}`} title={t.label} onClick={() => chooseTool(t.id)}>
-            <t.icon />
-          </button>
-        ))}
-        <button className={`tool ${inside ? 'on soft' : ''}`} title="Stay inside the lines (marker & eraser)" onClick={() => setInside((v) => !v)}>
-          <Icon.lines />
+      <div className="undo-dock">
+        <button className="undo-big" disabled={!hist.canUndo || smooth} onClick={() => p?.undo()} title="Undo (two-finger tap)" aria-label="Undo">
+          <Icon.undo width={30} height={30} />
         </button>
-        <div className="rail-sep" />
-        <VSlider label="Marker size" value={size} min={1} max={300} log onChange={setSize} />
-        <VSlider label="Opacity" value={opacity} min={0.05} max={1} onChange={setOpacity} format={(v) => `${Math.round(v * 100)}%`} />
-      </aside>
+        <button className="redo-small" disabled={!hist.canRedo || smooth} onClick={() => p?.redo()} title="Redo (three-finger tap)" aria-label="Redo">
+          <Icon.redo />
+        </button>
+      </div>
 
       <footer className="palette-bar">
         <button className="current" style={{ background: color }} onClick={customColor} title="Pick any color" />
@@ -388,19 +424,18 @@ export default function Editor({ bookId, page }) {
       {showSettings && settings && (
         <div className="settings-panel">
           <div className="settings-head"><b>Settings</b><button className="icon-btn sm" onClick={() => setShowSettings(false)}><Icon.close /></button></div>
+          <label>Close line gaps <span>{settings.gap}px</span>
+            <input type="range" min="0" max="4" step="1" value={settings.gap} onChange={(e) => updateSettings({ gap: +e.target.value })} />
+            <small>Raise it if a fill leaks into a neighboring shape.</small>
+          </label>
+          <label>Faint line detection <span>{settings.threshold}</span>
+            <input type="range" min="150" max="250" step="1" value={settings.threshold} onChange={(e) => updateSettings({ threshold: +e.target.value })} />
+            <small>Higher catches lighter lines. Lower it if fills stop at specks of dust.</small>
+          </label>
           <label>Line darkness <span>{settings.lineStrength.toFixed(1)}×</span>
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
-          <label>Fill edge sensitivity <span>{settings.threshold}</span>
-            <input type="range" min="150" max="250" step="1" value={settings.threshold} onChange={(e) => updateSettings({ threshold: +e.target.value })} />
-            <small>Higher = faint lines also stop fills. Lower it if fills stop at specks.</small>
-          </label>
-          <label>Close line gaps <span>{settings.gap}px</span>
-            <input type="range" min="0" max="3" step="1" value={settings.gap} onChange={(e) => updateSettings({ gap: +e.target.value })} />
-            <small>Raise it if a fill leaks into the next shape.</small>
-          </label>
           <label className="check"><input type="checkbox" checked={settings.fillNumbers} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Fill covers the printed codes</label>
-          <label className="check"><input type="checkbox" checked={settings.fingerPans} onChange={(e) => updateSettings({ fingerPans: e.target.checked, penPrompted: true })} /> Fingers move the page (Pencil colors)</label>
           <label>Detail
             <select value={settings.quality} onChange={(e) => updateSettings({ quality: +e.target.value })}>
               <option value={2000}>Standard (faster)</option>
@@ -412,8 +447,10 @@ export default function Editor({ bookId, page }) {
           <div className="settings-row">
             <button className="pill danger" onClick={() => { if (confirm('Erase all coloring on this page?')) p?.clearPaint(); }}><Icon.trash /> Clear page</button>
           </div>
-          <p className="muted small">Palette: {paletteSource === 'detected' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
-            Shortcuts: G fill, B marker, E eraser, I eyedropper, [ ] size, Space+drag move, 0 fit.</p>
+          <p className="muted small">
+            Tap a filled shape again with the same color to clear it. Two-finger tap undoes, three-finger tap redoes.
+            Palette: {paletteSource === 'detected' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
+          </p>
         </div>
       )}
 

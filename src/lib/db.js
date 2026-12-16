@@ -74,16 +74,25 @@ export async function requestPersistence() {
 
 export const DEFAULT_SETTINGS = {
   lineStrength: 2.2,   // how much darker the scanned lines are drawn
-  threshold: 232,      // brightness below which a pixel counts as a line for fills
-  gap: 1,              // closes small breaks in lines so fills don't leak
+  threshold: 240,      // brightness below which a pixel counts as a line for fills
+  gap: 2,              // closes small breaks in faint scanned lines so fills don't leak
   fillNumbers: true,   // fills also cover the little printed codes
-  fingerPans: false,   // finger = move/zoom, pencil = draw
   quality: 2800,       // working resolution (long edge in px)
+  v: 2,                // settings version
 };
 
 export async function loadSettings() {
   const s = await dbGet('settings', 'app');
-  return { ...DEFAULT_SETTINGS, ...(s || {}) };
+  const merged = { ...DEFAULT_SETTINGS, ...(s || {}) };
+  if (!s?.v || s.v < 2) {
+    // v2: stronger line detection (v1 let fills leak through faint lines).
+    merged.threshold = DEFAULT_SETTINGS.threshold;
+    merged.gap = DEFAULT_SETTINGS.gap;
+    merged.v = 2;
+  }
+  delete merged.fingerPans;
+  delete merged.penPrompted;
+  return merged;
 }
 
 export const saveSettings = (s) => dbPut('settings', 'app', s);

@@ -1,7 +1,10 @@
-import { regionAt } from './fill.js';
-import { makeLineImage, makeBarrier, toGray, hexToRgb, rgbToHex, canvasToBlob } from './imageproc.js';
+import { regionAt, floodFill } from './fill.js';
+import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob } from './imageproc.js';
+import { smoothPaint } from './smooth.js';
 
 const UNDO_BYTES = 220 * 1024 * 1024;
+const TAP_SLOP = 12;          // px a finger may move and still count as a tap
+const GESTURE_TAP_MS = 350;   // two/three-finger tap window
 
 function makeCanvas(w, h) {
   const c = document.createElement('canvas');
@@ -10,40 +13,31 @@ function makeCanvas(w, h) {
   return c;
 }
 
-function clampRect(r, W, H) {
-  if (!r) return null;
-  const x0 = Math.max(0, Math.floor(r.x0)), y0 = Math.max(0, Math.floor(r.y0));
-  const x1 = Math.min(W, Math.ceil(r.x1)), y1 = Math.min(H, Math.ceil(r.y1));
-  if (x1 <= x0 || y1 <= y0) return null;
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-
-function unionRect(a, b) {
-  if (!a) return { ...b };
-  return { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
-}
-
 /**
- * The drawing engine. Owns the paint layer, the line layer (drawn with
- * mix-blend-mode: multiply on top) and all pointer handling:
- *   pen / mouse / single finger  -> current tool
- *   two fingers                  -> pinch zoom + pan (cancels a started stroke)
- *   wheel / ctrl+wheel / space   -> pan & zoom on desktop
+ * The coloring engine, built for touch first.
+ *   tap (finger, Pencil or mouse) -> fill the shape (tap again with the same
+ *                                    color to clear it)
+ *   one-finger / mouse drag       -> move the page
+ *   two-finger pinch              -> zoom
+ *   two-finger tap                -> undo
+ *   three-finger tap              -> redo
+ *   wheel / ctrl+wheel            -> pan / zoom on desktop
+ *
+ * Layers: paint canvas, line canvas (mix-blend-mode multiply), and a smooth
+ * canvas that replaces both when "smooth finish" is on.
  */
 export class Painter {
-  constructor(viewport, stage, colorCanvas, lineCanvas, callbacks = {}) {
+  constructor(viewport, stage, colorCanvas, lineCanvas, smoothCanvas, callbacks = {}) {
     this.viewport = viewport;
     this.stage = stage;
     this.colorCanvas = colorCanvas;
     this.lineCanvas = lineCanvas;
+    this.smoothCanvas = smoothCanvas;
     this.cb = callbacks;
 
-    this.tool = 'fill';
     this.color = '#c0392b';
-    this.size = 16;
-    this.opacity = 1;
-    this.inside = true;
     this.settings = {};
+    this.locked = false; // true while the smooth finish is shown
 
     this.W = 0;
     this.H = 0;
@@ -52,9 +46,6 @@ export class Painter {
     this.pointers = new Map();
     this.action = null;
     this.gesture = null;
-    this.space = false;
-    this.dirty = null;
-    this.raf = 0;
     this.undoStack = [];
     this.redoStack = [];
     this.bind();
@@ -77,47 +68,35 @@ export class Painter {
     };
     for (const [k, fn] of Object.entries(this.handlers)) v.addEventListener(k, fn, { passive: false });
     this.keyDown = (e) => this.onKey(e);
-    this.keyUp = (e) => { if (e.code === 'Space') this.space = false; };
     window.addEventListener('keydown', this.keyDown);
-    window.addEventListener('keyup', this.keyUp);
   }
 
   destroy() {
     for (const [k, fn] of Object.entries(this.handlers)) this.viewport.removeEventListener(k, fn);
     window.removeEventListener('keydown', this.keyDown);
-    window.removeEventListener('keyup', this.keyUp);
-    cancelAnimationFrame(this.raf);
-    for (const c of [this.backup, this.strokeC, this.maskC]) if (c) { c.width = 0; c.height = 0; }
     this.undoStack = [];
     this.redoStack = [];
   }
 
-  /**
-   * pageOpts.photo: page came from a photo. Its lines were already deepened at
-   * import, so they are drawn lighter here and fills close one extra pixel of
-   * line gaps (photographed lines are rougher than scanned ones).
-   */
+  /** pageOpts.photo: the page came from a photo (lines pre-darkened, rougher). */
   setPage(pageCanvas, settings, pageOpts = {}) {
     const W = pageCanvas.width, H = pageCanvas.height;
-    this.photo = !!pageOpts.photo;
     this.W = W;
     this.H = H;
+    this.photo = !!pageOpts.photo;
     this.settings = { ...settings };
     this.pageData = pageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H);
     this.gray = toGray(this.pageData);
 
     for (const c of [this.colorCanvas, this.lineCanvas]) { c.width = W; c.height = H; }
+    this.smoothCanvas.width = 1;
+    this.smoothCanvas.height = 1;
     this.cctx = this.colorCanvas.getContext('2d', { willReadFrequently: true });
     this.lctx = this.lineCanvas.getContext('2d');
-    this.backup = makeCanvas(W, H);
-    this.bctx = this.backup.getContext('2d', { willReadFrequently: true });
-    this.strokeC = makeCanvas(W, H);
-    this.sctx = this.strokeC.getContext('2d');
-    this.maskC = makeCanvas(W, H);
-    this.mctx = this.maskC.getContext('2d');
 
     this.stage.style.width = W + 'px';
     this.stage.style.height = H + 'px';
+    this.setLocked(false);
     this.updateLines();
     this.updateBarrier();
     this.undoStack = [];
@@ -141,12 +120,40 @@ export class Painter {
     this.lctx.putImageData(out, 0, 0);
   }
 
-  updateBarrier() {
-    this.barrier = makeBarrier(this.gray, this.W, this.H, this.settings.threshold, this.gap());
-  }
-
   gap() {
     return (this.settings.gap ?? 1) + (this.photo ? 1 : 0);
+  }
+
+  updateBarrier() {
+    this.barrier = makeBarrier(this.gray, this.W, this.H, this.settings.threshold, this.gap());
+    this.computeColorable();
+  }
+
+  /**
+   * Which open pixels belong to shapes you're meant to color: everything
+   * except the blank margin around the drawing (the open area touching the
+   * page edge). Used for the progress percentage.
+   */
+  computeColorable() {
+    const W = this.W, H = this.H, b = this.barrier;
+    const margin = new Uint8Array(W * H);
+    const seed = (x, y) => { if (!b[y * W + x] && !margin[y * W + x]) floodFill(b, margin, W, H, x, y, 1); };
+    for (let x = 0; x < W; x += 8) { seed(x, 0); seed(x, H - 1); }
+    for (let y = 0; y < H; y += 8) { seed(0, y); seed(W - 1, y); }
+    let total = 0, open = 0;
+    for (let i = 0; i < margin.length; i++) {
+      if (!b[i]) open++;
+      if (!b[i] && !margin[i]) total++;
+      else margin[i] = 1; // 1 = not counted
+    }
+    if (total < open * 0.3) {
+      // The drawing's frame has a gap, so the "margin" swallowed the picture.
+      // Fall back to counting every open pixel.
+      for (let i = 0; i < margin.length; i++) margin[i] = b[i];
+      total = open;
+    }
+    this.skip = margin;
+    this.colorableTotal = total;
   }
 
   fillOpts() {
@@ -164,6 +171,38 @@ export class Painter {
     this.undoStack = [];
     this.redoStack = [];
     this.emitHistory();
+  }
+
+  /** Fraction (0..1) of the colorable area that has paint. */
+  progress() {
+    if (!this.W || !this.colorableTotal) return 0;
+    const d = this.cctx.getImageData(0, 0, this.W, this.H).data;
+    const skip = this.skip;
+    let painted = 0;
+    for (let i = 0, p = 3; i < skip.length; i++, p += 4) if (!skip[i] && d[p] > 0) painted++;
+    return painted / this.colorableTotal;
+  }
+
+  // ---------------------------------------------------------------- smooth finish
+
+  /** Show the finished picture without lines and codes (or go back). */
+  setSmooth(on) {
+    if (on) {
+      const c = smoothPaint(this.colorCanvas, this.gap() + 8);
+      this.smoothCanvas.width = this.W;
+      this.smoothCanvas.height = this.H;
+      this.smoothCanvas.getContext('2d').drawImage(c, 0, 0);
+      c.width = c.height = 0;
+    } else {
+      this.smoothCanvas.width = 1;
+      this.smoothCanvas.height = 1;
+    }
+    this.setLocked(on);
+  }
+
+  setLocked(on) {
+    this.locked = on;
+    this.stage.classList.toggle('smooth', on);
   }
 
   // ---------------------------------------------------------------- view
@@ -184,7 +223,7 @@ export class Painter {
   }
 
   clampScale(s) {
-    return Math.min(Math.max(s, this.fitS * 0.5), Math.max(8, this.fitS * 2));
+    return Math.min(Math.max(s, this.fitS * 0.5), Math.max(4, this.fitS * 2));
   }
 
   zoomAt(cx, cy, s) {
@@ -211,21 +250,12 @@ export class Painter {
 
   onKey(e) {
     const t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (e.code === 'Space') { this.space = true; e.preventDefault(); return; }
-    if (mod && e.key.toLowerCase() === 'z') {
-      e.preventDefault();
-      if (e.shiftKey) this.redo(); else this.undo();
-      return;
-    }
-    if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); this.redo(); return; }
-    if (mod) return;
-    const map = { g: 'fill', f: 'fill', b: 'brush', e: 'eraser', i: 'picker', h: 'hand' };
     const k = e.key.toLowerCase();
-    if (map[k]) this.cb.onToolKey?.(map[k]);
-    if (k === '[') this.cb.onSizeKey?.(-1);
-    if (k === ']') this.cb.onSizeKey?.(1);
+    if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); return; }
+    if (mod && k === 'y') { e.preventDefault(); this.redo(); return; }
+    if (mod) return;
     if (k === '0') this.fit();
     if (k === '=' || k === '+') this.zoomBy(1.25);
     if (k === '-') this.zoomBy(0.8);
@@ -249,30 +279,32 @@ export class Painter {
 
   onDown(e) {
     if (!this.W) return;
+    // Buttons and banners layered over the canvas handle their own taps.
+    if (e.target !== this.viewport && !this.stage.contains(e.target)) return;
     e.preventDefault();
     this.vrect = this.viewport.getBoundingClientRect();
     try { this.viewport.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
 
-    if (e.pointerType === 'pen') this.cb.onPen?.();
-
-    const touches = [...this.pointers.entries()].filter(([, p]) => p.type === 'touch');
-    if (e.pointerType === 'touch' && touches.length >= 2) {
-      this.cancelAction();
-      this.startPinch(touches[0][0], touches[1][0]);
-      return;
+    if (e.pointerType === 'touch') {
+      const touches = [...this.pointers.entries()].filter(([, p]) => p.type === 'touch');
+      if (this.gesture?.type === 'pinch') {
+        this.gesture.fingers = Math.max(this.gesture.fingers, touches.length);
+        return;
+      }
+      if (touches.length >= 2) {
+        this.action = null; // a pending tap becomes part of the gesture
+        this.startPinch(touches[0][0], touches[1][0]);
+        return;
+      }
     }
-    if (this.gesture) return;
-
-    const pan = this.tool === 'hand' || this.space || e.button === 1 || e.button === 2 ||
-      (e.pointerType === 'touch' && this.settings.fingerPans);
-    if (pan) {
+    if (this.gesture || this.action) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) {
       this.gesture = { type: 'pan', id: e.pointerId, sx: e.clientX, sy: e.clientY, v: { ...this.view } };
       return;
     }
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (this.action) return;
-    this.beginAction(e);
+    const [ix, iy] = this.toImage(e.clientX, e.clientY);
+    this.action = { id: e.pointerId, cx: e.clientX, cy: e.clientY, ix, iy, v: { ...this.view } };
   }
 
   onMove(e) {
@@ -291,20 +323,11 @@ export class Painter {
     }
     const a = this.action;
     if (!a || a.id !== e.pointerId) return;
-    if (a.type === 'tap') {
-      if (Math.hypot(e.clientX - a.cx, e.clientY - a.cy) > 12) a.moved = true;
-      return;
-    }
-    if (a.type === 'stroke') {
-      const list = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
-      const events = list.length ? list : [e];
-      for (const ev of events) {
-        const [ix, iy] = this.toImage(ev.clientX, ev.clientY);
-        const pr = ev.pressure || 0.5;
-        this.drawSeg(a.last.x, a.last.y, ix, iy, pr);
-        a.last = { x: ix, y: iy };
-      }
-      this.schedule();
+    if (Math.hypot(e.clientX - a.cx, e.clientY - a.cy) > TAP_SLOP) {
+      // It's a drag, not a tap: move the page from where the finger started.
+      this.action = null;
+      this.gesture = { type: 'pan', id: e.pointerId, sx: a.cx, sy: a.cy, v: a.v };
+      this.onMove(e);
     }
   }
 
@@ -312,27 +335,24 @@ export class Painter {
     this.pointers.delete(e.pointerId);
     const g = this.gesture;
     if (g) {
-      if ((g.type === 'pinch' && g.ids.includes(e.pointerId)) || (g.type === 'pan' && g.id === e.pointerId)) {
+      if (g.type === 'pinch' && g.ids.includes(e.pointerId)) {
         this.gesture = null;
-        // A finger left over from a pinch should not start drawing.
-        for (const [id] of this.pointers) this.pointers.delete(id);
+        if (!cancelled && !g.moved && performance.now() - g.t0 < GESTURE_TAP_MS) {
+          if (g.fingers >= 3) this.redo(); else this.undo();
+          this.cb.onGestureTap?.(g.fingers >= 3 ? 'redo' : 'undo');
+        }
+        // Fingers left over from a pinch must not turn into a tap.
+        this.pointers.clear();
+      } else if (g.type === 'pan' && g.id === e.pointerId) {
+        this.gesture = null;
       }
       return;
     }
     const a = this.action;
     if (!a || a.id !== e.pointerId) return;
-    if (a.type === 'tap') {
-      this.action = null;
-      if (cancelled || a.moved) return;
-      if (this.tool === 'fill') this.doFill(a.ix, a.iy);
-      else if (this.tool === 'picker') this.doPick(a.ix, a.iy);
-      return;
-    }
-    if (a.type === 'stroke') {
-      if (cancelled) { this.cancelAction(); return; }
-      this.flush();
-      this.commitStroke();
-    }
+    this.action = null;
+    if (cancelled || this.locked) return;
+    this.doFill(a.ix, a.iy);
   }
 
   startPinch(id1, id2) {
@@ -343,6 +363,9 @@ export class Painter {
       d0: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
       m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
       v: { ...this.view },
+      t0: performance.now(),
+      fingers: 2,
+      moved: false,
     };
   }
 
@@ -353,6 +376,8 @@ export class Painter {
     const r = this.vrect;
     const d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
     const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (Math.abs(d - g.d0) > TAP_SLOP || Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > TAP_SLOP) g.moved = true;
+    if (!g.moved) return; // don't jiggle the page during a two-finger tap
     const s = this.clampScale(g.v.s * (d / g.d0));
     const ix = (g.m0.x - r.left - g.v.x) / g.v.s;
     const iy = (g.m0.y - r.top - g.v.y) / g.v.s;
@@ -360,124 +385,12 @@ export class Painter {
     this.applyView();
   }
 
-  // ---------------------------------------------------------------- tools
+  // ---------------------------------------------------------------- fill
 
-  beginAction(e) {
-    const [ix, iy] = this.toImage(e.clientX, e.clientY);
-    if (this.tool === 'fill' || this.tool === 'picker') {
-      this.action = { type: 'tap', id: e.pointerId, cx: e.clientX, cy: e.clientY, ix, iy, moved: false };
-      return;
-    }
-    if (this.tool !== 'brush' && this.tool !== 'eraser') return;
-
-    this.bctx.globalCompositeOperation = 'copy';
-    this.bctx.drawImage(this.colorCanvas, 0, 0);
-    this.bctx.globalCompositeOperation = 'source-over';
-
-    let mask = null;
-    if (this.inside) {
-      const reg = regionAt(this.barrier, this.W, this.H, ix, iy, this.fillOpts());
-      if (reg) {
-        this.mctx.clearRect(0, 0, this.W, this.H);
-        const img = new ImageData(reg.w, reg.h);
-        for (let i = 0; i < reg.mask.length; i++) if (reg.mask[i]) img.data[i * 4 + 3] = 255;
-        this.mctx.putImageData(img, reg.x, reg.y);
-        mask = reg;
-      }
-    }
-    this.action = {
-      type: 'stroke',
-      id: e.pointerId,
-      erase: this.tool === 'eraser',
-      pen: e.pointerType === 'pen',
-      last: { x: ix, y: iy },
-      bbox: null,
-      mask,
-    };
-    this.drawSeg(ix, iy, ix, iy, e.pressure || 0.5);
-    this.schedule();
-  }
-
-  drawSeg(x0, y0, x1, y1, pressure) {
-    const a = this.action;
-    const w = Math.max(0.75, this.size * (a.pen ? 0.25 + 0.75 * Math.min(1, pressure) : 1));
-    const ctx = this.sctx;
-    ctx.fillStyle = ctx.strokeStyle = a.erase ? '#000' : this.color;
-    if (x0 === x1 && y0 === y1) {
-      ctx.beginPath();
-      ctx.arc(x0, y0, w / 2, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = w;
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.lineTo(x1, y1);
-      ctx.stroke();
-    }
-    const r = w / 2 + 2;
-    const rect = { x0: Math.min(x0, x1) - r, y0: Math.min(y0, y1) - r, x1: Math.max(x0, x1) + r, y1: Math.max(y0, y1) + r };
-    this.dirty = unionRect(this.dirty, rect);
-    a.bbox = unionRect(a.bbox, rect);
-  }
-
-  schedule() {
-    if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
-  }
-
-  /** Recompose the changed area: paint = backup (+/-) stroke * opacity. */
-  flush() {
-    cancelAnimationFrame(this.raf);
-    this.raf = 0;
-    const a = this.action;
-    if (!a || a.type !== 'stroke') return;
-    const r = clampRect(this.dirty, this.W, this.H);
-    this.dirty = null;
-    if (!r) return;
-    if (a.mask) {
-      this.sctx.globalCompositeOperation = 'destination-in';
-      this.sctx.drawImage(this.maskC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-      this.sctx.globalCompositeOperation = 'source-over';
-    }
-    const c = this.cctx;
-    c.clearRect(r.x, r.y, r.w, r.h);
-    c.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-    c.globalAlpha = this.opacity;
-    c.globalCompositeOperation = a.erase ? 'destination-out' : 'source-over';
-    c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-    c.globalAlpha = 1;
-    c.globalCompositeOperation = 'source-over';
-  }
-
-  commitStroke() {
-    const a = this.action;
-    this.action = null;
-    const r = clampRect(a.bbox, this.W, this.H);
-    if (!r) return;
-    const before = this.bctx.getImageData(r.x, r.y, r.w, r.h);
-    this.sctx.clearRect(r.x, r.y, r.w, r.h);
-    this.pushUndo({ ...r, before });
-    this.cb.onChange?.();
-  }
-
-  cancelAction() {
-    const a = this.action;
-    this.action = null;
-    cancelAnimationFrame(this.raf);
-    this.raf = 0;
-    this.dirty = null;
-    if (a && a.type === 'stroke') {
-      const r = clampRect(a.bbox, this.W, this.H);
-      if (r) {
-        this.cctx.clearRect(r.x, r.y, r.w, r.h);
-        this.cctx.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-        this.sctx.clearRect(r.x, r.y, r.w, r.h);
-      }
-    }
-  }
-
-  /** Tap-to-fill the region at image coords (x, y). Returns true if painted. */
+  /**
+   * Fill the shape at image coords (x, y) with the current color. Tapping a
+   * shape that already has the current color clears it instead.
+   */
   doFill(x, y) {
     const reg = regionAt(this.barrier, this.W, this.H, x, y, this.fillOpts());
     if (!reg) return false;
@@ -485,30 +398,23 @@ export class Painter {
     const after = new ImageData(new Uint8ClampedArray(before.data), reg.w, reg.h);
     const [r, g, b] = hexToRgb(this.color);
     const d = after.data;
+
+    const tx = Math.max(0, Math.min(reg.w - 1, Math.round(x) - reg.x));
+    const ty = Math.max(0, Math.min(reg.h - 1, Math.round(y) - reg.y));
+    const t = (ty * reg.w + tx) * 4;
+    const erase = reg.mask[ty * reg.w + tx] && d[t + 3] === 255 && d[t] === r && d[t + 1] === g && d[t + 2] === b;
+
     for (let i = 0; i < reg.mask.length; i++) {
       if (!reg.mask[i]) continue;
       const o = i * 4;
-      d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+      if (erase) { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; }
+      else { d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255; }
     }
     this.cctx.putImageData(after, reg.x, reg.y);
     this.pushUndo({ x: reg.x, y: reg.y, w: reg.w, h: reg.h, before });
     this.cb.onChange?.();
-    if (reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
+    if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
     return true;
-  }
-
-  /** Pick a color from the paint, or from the printed page (e.g. a key swatch). */
-  doPick(x, y) {
-    x = Math.max(0, Math.min(this.W - 1, Math.round(x)));
-    y = Math.max(0, Math.min(this.H - 1, Math.round(y)));
-    const p = this.cctx.getImageData(x, y, 1, 1).data;
-    let hex;
-    if (p[3] > 20) hex = rgbToHex(p[0], p[1], p[2]);
-    else {
-      const i = (y * this.W + x) * 4, d = this.pageData.data;
-      hex = rgbToHex(d[i], d[i + 1], d[i + 2]);
-    }
-    this.cb.onPick?.(hex);
   }
 
   clearPaint() {
@@ -520,37 +426,28 @@ export class Painter {
 
   // ---------------------------------------------------------------- history
 
-  entryBytes(e) { return e.before.data.length; }
-
   pushUndo(entry) {
     this.undoStack.push(entry);
     this.redoStack = [];
-    let total = this.undoStack.reduce((n, e) => n + this.entryBytes(e), 0);
-    while (total > UNDO_BYTES && this.undoStack.length > 1) total -= this.entryBytes(this.undoStack.shift());
+    let total = this.undoStack.reduce((n, e) => n + e.before.data.length, 0);
+    while (total > UNDO_BYTES && this.undoStack.length > 1) total -= this.undoStack.shift().before.data.length;
     this.emitHistory();
   }
 
-  undo() {
-    if (this.action) return;
-    const e = this.undoStack.pop();
-    if (!e) return;
+  swap(from, to) {
+    if (this.locked) return false;
+    const e = from.pop();
+    if (!e) return false;
     const cur = this.cctx.getImageData(e.x, e.y, e.w, e.h);
     this.cctx.putImageData(e.before, e.x, e.y);
-    this.redoStack.push({ ...e, before: cur });
+    to.push({ ...e, before: cur });
     this.emitHistory();
     this.cb.onChange?.();
+    return true;
   }
 
-  redo() {
-    if (this.action) return;
-    const e = this.redoStack.pop();
-    if (!e) return;
-    const cur = this.cctx.getImageData(e.x, e.y, e.w, e.h);
-    this.cctx.putImageData(e.before, e.x, e.y);
-    this.undoStack.push({ ...e, before: cur });
-    this.emitHistory();
-    this.cb.onChange?.();
-  }
+  undo() { return this.swap(this.undoStack, this.redoStack); }
+  redo() { return this.swap(this.redoStack, this.undoStack); }
 
   emitHistory() {
     this.cb.onHistory?.({ canUndo: this.undoStack.length > 0, canRedo: this.redoStack.length > 0 });
@@ -558,6 +455,7 @@ export class Painter {
 
   // ---------------------------------------------------------------- output
 
+  /** Full-size image: smooth finish if it's showing, otherwise paint + lines. */
   composite(width) {
     const s = width ? width / this.W : 1;
     const w = Math.round(this.W * s), h = Math.round(this.H * s);
@@ -566,6 +464,10 @@ export class Painter {
     ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, w, h);
+    if (this.locked && this.smoothCanvas.width === this.W) {
+      ctx.drawImage(this.smoothCanvas, 0, 0, w, h);
+      return c;
+    }
     ctx.drawImage(this.colorCanvas, 0, 0, w, h);
     ctx.globalCompositeOperation = 'multiply';
     ctx.drawImage(this.lineCanvas, 0, 0, w, h);
@@ -578,7 +480,14 @@ export class Painter {
   }
 
   thumbBlob() {
-    const c = this.composite(320);
+    const c = makeCanvas(320, Math.round((this.H * 320) / this.W));
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(this.colorCanvas, 0, 0, c.width, c.height);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.drawImage(this.lineCanvas, 0, 0, c.width, c.height);
     return canvasToBlob(c, 'image/jpeg', 0.8).finally(() => { c.width = 0; c.height = 0; });
   }
 }
