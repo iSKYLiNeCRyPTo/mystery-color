@@ -387,7 +387,12 @@ export default function Editor({ bookId, page }) {
       p.useAnalysis(an);
       const touched = p.useTouchMarks(an); // numbers the redraw had drawn as line
       if (window.__mc) window.__mc.lastTouched = touched;
-      if (p.trace) p.retype(confidentGlyphs(an, paletteRef.current)); // clearly read numbers, in a clean font
+      if (p.trace) {
+        // clearly read numbers, in a clean font; the rest as printed
+        const sure = confidentGlyphs(an, paletteRef.current);
+        p.retype(sure, sure.rest);
+        if (window.__mc) window.__mc.lastRetype = { sure: sure.length, rest: sure.rest.length };
+      }
       measure(false);
       if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known
     } catch (e) {

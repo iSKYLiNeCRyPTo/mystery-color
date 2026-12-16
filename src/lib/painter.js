@@ -150,6 +150,7 @@ export class Painter {
     this.hiddenPolys = null;
     this.retyped = null;
     this.retypeMask = null;
+    this.rawMarks = null;
     this.focusHide = null;
     this.focusHideRegion = null;
     this.focusSig = null;
@@ -273,6 +274,22 @@ export class Painter {
       const o = i * 4;
       d[o] = d[o + 1] = d[o + 2] = v;
     }
+    // Numbers left as printed: drawn from the page as printed (the cleaned
+    // page darkens faint print, which fills the holes of an 8 or a 6), each
+    // at its own ink level so every one comes out at the same stroke weight.
+    const raw = this.printGray || src;
+    for (const m of this.rawMarks || []) {
+      if (hideRegion && hideRegion[m.region]) continue;
+      const span = Math.max(1, m.hi - m.lo);
+      for (let y = m.y; y < m.y + m.h; y++) for (let x = m.x; x < m.x + m.w; x++) {
+        const i = y * this.W + x;
+        if (keep[i] !== 1 || (gone && gone[i]) || (hidden && hidden[i])) continue;
+        const s = raw[i] <= m.lo ? 0 : raw[i] >= m.hi ? 255 : ((raw[i] - m.lo) * 255) / span;
+        const v = Math.max(0, Math.min(255, Math.round(255 - (255 - s) * k)));
+        const o = i * 4;
+        d[o] = d[o + 1] = d[o + 2] = v;
+      }
+    }
     this.lctx.putImageData(out, 0, 0);
     const tone = Math.max(0, Math.min(200, Math.round(255 - 235 * k)));
     this.strokeTrace(this.lctx, `rgb(${tone},${tone},${tone})`);
@@ -299,7 +316,7 @@ export class Painter {
    * so a number that might be misread never looks confidently wrong.
    * glyphs: [{ x, y, w, h, code }] (box of the mark grown by 1px, as read).
    */
-  retype(glyphs) {
+  retype(glyphs, others = []) {
     if (!this.trace) return 0;
     // A new reading of the page: the focus is worked out again after it.
     this.focusHide = null;
@@ -342,6 +359,27 @@ export class Painter {
     }
     this.retyped = out.length ? out : null;
     this.retypeMask = out.length ? mask : null;
+    // The numbers left as printed, each with its own ink range (see
+    // updateLines): the edge of a printed stroke is halfway between its
+    // darkest ink and the paper, so a heavy print and a light one come out
+    // at their true shape and weight.
+    const src = this.printGray || this.cleanGray;
+    this.rawMarks = [];
+    for (const g of others) {
+      const x0 = Math.max(0, g.x - 1), y0 = Math.max(0, g.y - 1);
+      const x1 = Math.min(W, g.x + g.w + 1), y1 = Math.min(H, g.y + g.h + 1);
+      let lo0 = 255, paper = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const v = src[y * W + x];
+        if (v < lo0) lo0 = v;
+        if (v > paper) paper = v;
+      }
+      if (paper - lo0 < 25) continue;
+      const t = lo0 + (paper - lo0) * 0.5, band = (paper - lo0) * 0.12;
+      this.rawMarks.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, region: g.region,
+        lo: Math.round(t - band), hi: Math.round(t + band) });
+    }
+    if (!this.rawMarks.length) this.rawMarks = null;
     this.updateLines();
     return out.length;
   }

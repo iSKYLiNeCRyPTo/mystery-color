@@ -310,6 +310,7 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
       const scores = templates.map((vs) => vs.reduce((m, v) => Math.max(m, dot(v, desc.vec)), -1));
       let best = 0;
       for (let c = 1; c < scores.length; c++) if (scores[c] > scores[best]) best = c;
+      g.scores = scores;
       g.tpl = applyRules(best, desc, codes);
       g.ruled = g.tpl !== best; // a look-alike rule overrode the best match
       const sorted = [...scores].sort((a, b) => b - a);
@@ -523,15 +524,134 @@ export function confidentGlyphs(an, palette) {
   const inKey = new Set(palette.map((s) => s.code));
   const hs = an.glyphs.map((g) => g.h).sort((a, b) => a - b);
   const medH = hs.length ? hs[hs.length >> 1] : 0;
-  const out = [];
+  const read = pageReads(an);
+  an.pageRead = read;
+  const out = [], rest = [];
   for (const g of an.glyphs) {
-    if (!sureRead(g)) continue;
-    if (g.h < medH * 0.6 || g.h > medH * 1.6) continue;
     const code = an.codes[g.tpl];
-    if (!inKey.has(code)) continue;
     const reg = an.regions[g.region];
-    if (!reg || reg.glyphs.some((o) => o.tpl !== g.tpl)) continue;
-    out.push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region });
+    const ok = (sureRead(g) || read.sure.has(g)) && g.h >= medH * 0.6 && g.h <= medH * 1.6 &&
+      inKey.has(code) && reg && !reg.glyphs.some((o) => o.tpl !== g.tpl);
+    (ok ? out : rest).push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region });
   }
+  // The numbers that stay as printed (not read for sure)
+  out.rest = rest;
   return out;
+}
+
+/**
+ * The numbers on one page are all printed in the same font at the same
+ * size, so every code looks alike wherever it appears, even where the print
+ * is too heavy or too faint to look like a clean font. Learn each code's
+ * shape from the page itself (the average of the marks read as that code)
+ * and count a reading as sure when the mark looks clearly more like that
+ * page shape than like any other, and the page shape itself reads as that
+ * code. Returns { sure: Set(glyph), stats }.
+ */
+export function pageReads(an) {
+  const nC = an.codes.length;
+  const gs = an.glyphs.filter((g) => g.vec && g.tpl != null);
+  const sure = new Set();
+  if (gs.length < 12) return { sure, stats: null };
+  const D = gs[0].vec.length;
+  const templates = templatesFor(an.codes);
+  const unit = (v) => {
+    let n = 0;
+    for (let i = 0; i < v.length; i++) n += v[i] * v[i];
+    n = Math.sqrt(n) || 1;
+    const o = new Float32Array(v.length);
+    for (let i = 0; i < v.length; i++) o[i] = v[i] / n;
+    return o;
+  };
+  // Group the marks by their font reading; each group's average is the
+  // page's own shape for that code.
+  const label = gs.map((g) => g.tpl);
+  const sum = Array.from({ length: nC }, () => new Float64Array(D));
+  const count = new Int32Array(nC);
+  const desc = Array.from({ length: nC }, () => ({ aspect: 0, waist: 0, span: 0 }));
+  gs.forEach((g, k) => {
+    const c = label[k], s = sum[c];
+    for (let i = 0; i < D; i++) s[i] += g.vec[i];
+    count[c]++;
+    desc[c].aspect += g.aspect; desc[c].waist += g.waist; desc[c].span += g.span;
+  });
+  // Does each code's page shape read as that code? (the average is far
+  // cleaner than any one mark, so it reads well even on a rough page)
+  const valid = new Uint8Array(nC);
+  for (let c = 0; c < nC; c++) {
+    if (count[c] < 3) continue;
+    const p = unit(sum[c]);
+    const sc = templates.map((vs) => vs.reduce((m, v) => Math.max(m, dot(v, p)), -1));
+    let best = 0;
+    for (let k = 1; k < nC; k++) if (sc[k] > sc[best]) best = k;
+    const d = { aspect: desc[c].aspect / count[c], waist: desc[c].waist / count[c], span: desc[c].span / count[c] };
+    if (applyRules(best, d, an.codes) === c) valid[c] = 1;
+  }
+  // Each mark against every page shape (its own taken out of its group's
+  // average, so a mark never matches itself).
+  const cache = gs.map((g, k) => {
+    let best = -2, bestC = -1, second = -2;
+    for (let c = 0; c < nC; c++) {
+      if (!valid[c]) continue;
+      const own = c === label[k];
+      if (count[c] - (own ? 1 : 0) < 2) continue;
+      const s = sum[c];
+      let dd = 0, nn = 0;
+      for (let i = 0; i < D; i++) {
+        const v = own ? s[i] - g.vec[i] : s[i];
+        dd += v * g.vec[i];
+        nn += v * v;
+      }
+      const sim = dd / (Math.sqrt(nn) || 1);
+      if (sim > best) { second = best; best = sim; bestC = c; } else if (sim > second) second = sim;
+    }
+    return { best, bestC, second };
+  });
+  const sims = [];
+  gs.forEach((g, k) => {
+    const r = cache[k];
+    g.pageMatch = { sim: r.best, code: r.bestC, margin: r.best - r.second };
+    if (r.bestC === g.tpl) sims.push(r.best);
+  });
+  // Page-relative bar: well inside how alike this page's marks of one code
+  // usually are.
+  sims.sort((a, b) => a - b);
+  const typical = sims.length ? sims[sims.length >> 1] : 1;
+  const simBar = Math.max(0.6, typical - 0.12);
+  // A code in the key that (almost) never turned up has no page shape to
+  // compare with: its marks may all have been misread as a look-alike. So a
+  // mark that also reads a lot like such a code isn't sure.
+  const partner = (c) => {
+    const pairs = [['1', '4'], ['8', 'B']];
+    for (const [a, b] of pairs) {
+      if (an.codes[c] === a) return an.codes.indexOf(b);
+      if (an.codes[c] === b) return an.codes.indexOf(a);
+    }
+    return -1;
+  };
+  const looksAbsent = (g) => {
+    const top = Math.max(...g.scores);
+    for (let c = 0; c < nC; c++) {
+      if (c === g.tpl || count[c] >= 3) continue;
+      if (g.scores[c] >= top - 0.12 || c === partner(g.tpl)) return true;
+    }
+    return false;
+  };
+  // Same font, same size: each code's marks are all about as wide and tall.
+  const medOf = (c, f) => {
+    const v = gs.filter((g, k) => label[k] === c).map(f).sort((a, b) => a - b);
+    return v[v.length >> 1];
+  };
+  const sizeW = [], sizeH = [];
+  for (let c = 0; c < nC; c++) if (count[c]) { sizeW[c] = medOf(c, (g) => g.w); sizeH[c] = medOf(c, (g) => g.h); }
+  gs.forEach((g, k) => {
+    const r = cache[k];
+    if (!valid[g.tpl] || r.bestC !== g.tpl) return;
+    const mw = sizeW[g.tpl], mh = sizeH[g.tpl];
+    if (Math.abs(g.w - mw) > Math.max(2, mw * 0.25) || Math.abs(g.h - mh) > Math.max(2, mh * 0.2)) return;
+    if (g.scores && looksAbsent(g)) return;
+    if (r.best < simBar || r.best - r.second < 0.1) return;
+    sure.add(g);
+  });
+  return { sure, stats: { typical, simBar, valid: [...valid], count: [...count] } };
 }
