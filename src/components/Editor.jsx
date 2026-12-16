@@ -296,6 +296,8 @@ export default function Editor({ bookId, page }) {
         codes: paletteRef.current.map((s) => s.code), hiRes: sampler,
       });
       if (token !== analysisToken.current || painterRef.current !== p) return;
+      const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
+      if (window.__mc) window.__mc.lastSplits = split;
       p.useAnalysis(an);
       measure(false);
       if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known

@@ -1,6 +1,6 @@
 import { floodFill } from './fill.js';
 import { buildPartition, shapeMask } from './partition.js';
-import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob } from './imageproc.js';
+import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob, dilate } from './imageproc.js';
 import { finishedLook } from './smooth.js';
 import { neighbours } from './codes.js';
 
@@ -225,6 +225,104 @@ export class Painter {
       if (!skip[i]) total++;
     }
     if (total > this.colorableTotal * 0.2) { this.skip = skip; this.colorableTotal = total; }
+  }
+
+  /**
+   * Scans sometimes have a break in a dividing line, which joins two shapes
+   * into one. Each shape carries one printed number, so a "shape" holding
+   * different numbers (say a 1 and a C) is really two. Split it by closing
+   * line gaps harder inside just that shape until each number ends up in
+   * its own part. Returns how many shapes were split.
+   */
+  splitMergedShapes(an) {
+    const W = this.W, L = this.part.label, bar = this.barrier;
+    let splits = 0;
+    const count = an.regions.length;
+    for (let r = 1; r < count; r++) {
+      const R = an.regions[r];
+      if (!R || R.glyphs.length < 2) continue;
+      if (new Set(R.glyphs.map((g) => g.tpl)).size < 2) continue;
+      const x0 = R.x0, y0 = R.y0, bw = R.x1 - x0 + 1, bh = R.y1 - y0 + 1, n = bw * bh;
+      const inR = new Uint8Array(n);
+      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (L[(y0 + y) * W + x0 + x] === r) inR[y * bw + x] = 1;
+
+      for (let extra = 1; extra <= 6; extra++) {
+        const local = new Uint8Array(n);
+        for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) local[y * bw + x] = bar[(y0 + y) * W + x0 + x];
+        dilate(local, bw, bh, extra);
+        const blk = new Uint8Array(n);
+        for (let i = 0; i < n; i++) blk[i] = !inR[i] || local[i] ? 1 : 0;
+        const comp = new Int32Array(n);
+        let next = 1;
+        for (let i = 0; i < n; i++) if (!blk[i] && !comp[i]) floodFill(blk, comp, bw, bh, i % bw, (i / bw) | 0, next++);
+        // which part each printed number sits in (nearest open pixel to its center)
+        const gcomp = R.glyphs.map((g) => {
+          const cx = Math.round(g.x + g.w / 2) - x0, cy = Math.round(g.y + g.h / 2) - y0;
+          for (let rad = 0; rad <= 14 + extra * 2; rad++) {
+            for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+              if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
+              const x = cx + dx, y = cy + dy;
+              if (x < 0 || y < 0 || x >= bw || y >= bh) continue;
+              const c = comp[y * bw + x];
+              if (c) return c;
+            }
+          }
+          return 0;
+        });
+        if (gcomp.some((c) => !c)) continue;
+        const codesIn = new Map();
+        R.glyphs.forEach((g, k) => { const s = codesIn.get(gcomp[k]) || new Set(); s.add(g.tpl); codesIn.set(gcomp[k], s); });
+        if (codesIn.size < 2 || [...codesIn.values()].some((s) => s.size > 1)) continue;
+
+        // Accept: each part with numbers becomes a shape; the rest is shared out.
+        const ids = new Map();
+        let firstDone = false;
+        for (const c of codesIn.keys()) {
+          if (!firstDone) { ids.set(c, r); firstDone = true; }
+          else {
+            const id = this.part.regions.length;
+            ids.set(c, id);
+            this.part.regions.push({ id, area: 0, x0: W, y0: this.H, x1: -1, y1: -1, seed: 0 });
+            an.regions.push({ id, area: 0, x0: W, y0: this.H, x1: -1, y1: -1, seed: 0, glyphs: [] });
+          }
+        }
+        const lab = new Int32Array(n);
+        const queue = new Int32Array(n);
+        let qh = 0, qt = 0;
+        for (let i = 0; i < n; i++) if (inR[i] && comp[i] && ids.has(comp[i])) { lab[i] = ids.get(comp[i]); queue[qt++] = i; }
+        while (qh < qt) {
+          const i = queue[qh++], l = lab[i], x = i % bw;
+          const nb = [x > 0 ? i - 1 : -1, x < bw - 1 ? i + 1 : -1, i >= bw ? i - bw : -1, i < n - bw ? i + bw : -1];
+          for (const j of nb) if (j >= 0 && inR[j] && !lab[j]) { lab[j] = l; queue[qt++] = j; }
+        }
+        // write back and recompute sizes/bounds
+        const touched = new Set(ids.values());
+        for (const id of touched) {
+          for (const list of [this.part.regions, an.regions]) Object.assign(list[id], { area: 0, x0: W, y0: this.H, x1: -1, y1: -1 });
+        }
+        for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+          const i = y * bw + x;
+          if (!inR[i] || !lab[i]) continue;
+          const gi = (y0 + y) * W + x0 + x, id = lab[i];
+          L[gi] = id;
+          for (const list of [this.part.regions, an.regions]) {
+            const Q = list[id];
+            if (!Q.area) Q.seed = gi;
+            Q.area++;
+            if (x0 + x < Q.x0) Q.x0 = x0 + x;
+            if (x0 + x > Q.x1) Q.x1 = x0 + x;
+            if (y0 + y < Q.y0) Q.y0 = y0 + y;
+            if (y0 + y > Q.y1) Q.y1 = y0 + y;
+          }
+        }
+        const glyphs = R.glyphs;
+        an.regions[r].glyphs = [];
+        glyphs.forEach((g, k) => { const id = ids.get(gcomp[k]); g.region = id; an.regions[id].glyphs.push(g); });
+        splits++;
+        break;
+      }
+    }
+    return splits;
   }
 
   /** Per-pixel 1 for shapes meant to stay white (no printed number). */
