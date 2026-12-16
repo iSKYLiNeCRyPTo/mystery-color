@@ -280,11 +280,18 @@ export class Painter {
     const raw = this.printGray || src;
     for (const m of this.rawMarks || []) {
       if (hideRegion && hideRegion[m.region]) continue;
-      const span = Math.max(1, m.hi - m.lo);
+      const span = Math.max(1, m.hi - m.lo), W = this.W;
       for (let y = m.y; y < m.y + m.h; y++) for (let x = m.x; x < m.x + m.w; x++) {
-        const i = y * this.W + x;
+        const i = y * W + x;
         if (keep[i] !== 1 || (gone && gone[i]) || (hidden && hidden[i])) continue;
-        const s = raw[i] <= m.lo ? 0 : raw[i] >= m.hi ? 255 : ((raw[i] - m.lo) * 255) / span;
+        let r = raw[i];
+        if (m.grow) {
+          if (x > 0 && raw[i - 1] < r) r = raw[i - 1];
+          if (x < W - 1 && raw[i + 1] < r) r = raw[i + 1];
+          if (y > 0 && raw[i - W] < r) r = raw[i - W];
+          if (y < this.H - 1 && raw[i + W] < r) r = raw[i + W];
+        }
+        const s = r <= m.lo ? 0 : r >= m.hi ? 255 : ((r - m.lo) * 255) / span;
         const v = Math.max(0, Math.min(255, Math.round(255 - (255 - s) * k)));
         const o = i * 4;
         d[o] = d[o + 1] = d[o + 2] = v;
@@ -360,24 +367,57 @@ export class Painter {
     this.retyped = out.length ? out : null;
     this.retypeMask = out.length ? mask : null;
     // The numbers left as printed, each with its own ink range (see
-    // updateLines): the edge of a printed stroke is halfway between its
-    // darkest ink and the paper, so a heavy print and a light one come out
-    // at their true shape and weight.
+    // updateLines). The edge of a printed stroke is about halfway between its
+    // darkest ink and the paper; from there the edge is moved out a little,
+    // up to the ink the clean font has at that size, so these read about as
+    // heavy as the retyped ones without closing up their holes.
     const src = this.printGray || this.cleanGray;
     this.rawMarks = [];
+    const inkCache = new Map();
+    const fontInk = (code, size) => {
+      const key = code + '|' + Math.round(size);
+      if (inkCache.has(key)) return inkCache.get(key);
+      const cw = Math.ceil(size * 1.6) + 4;
+      const cx = makeCanvas(cw, cw).getContext('2d', { willReadFrequently: true });
+      cx.font = `bold ${size}px ${RETYPE_FONT}`;
+      cx.textBaseline = 'middle';
+      cx.fillText(code, 2, cw / 2);
+      const dd = cx.getImageData(0, 0, cw, cw).data;
+      let n = 0;
+      for (let i = 3; i < dd.length; i += 4) n += dd[i] / 255;
+      inkCache.set(key, n);
+      return n;
+    };
     for (const g of others) {
       const x0 = Math.max(0, g.x - 1), y0 = Math.max(0, g.y - 1);
       const x1 = Math.min(W, g.x + g.w + 1), y1 = Math.min(H, g.y + g.h + 1);
       let lo0 = 255, paper = 0;
+      const vals = [];
       for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const v = src[y * W + x];
+        const i = y * W + x, v = src[i];
         if (v < lo0) lo0 = v;
         if (v > paper) paper = v;
+        if (keep[i] === 1) vals.push(v);
       }
-      if (paper - lo0 < 25) continue;
-      const t = lo0 + (paper - lo0) * 0.5, band = (paper - lo0) * 0.12;
+      if (paper - lo0 < 25 || !vals.length) continue;
+      c.font = `bold 100px ${RETYPE_FONT}`;
+      const m = c.measureText(g.code || '8');
+      const inkH = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+      const gh = Math.abs(g.h - medH) <= medH * 0.25 ? medH : g.h;
+      const want = inkH > 0 ? fontInk(g.code || '8', (100 * Math.max(4, gh - 2)) / inkH) : 0;
+      let f = 0.5, ink = 0;
+      for (const ff of [0.5, 0.55, 0.6, 0.65, 0.7]) {
+        const t = lo0 + (paper - lo0) * ff;
+        let n = 0;
+        for (const v of vals) if (v < t) n++;
+        if (n > want && ff > 0.5) break;
+        f = ff;
+        ink = n;
+      }
+      const t = lo0 + (paper - lo0) * f, band = (paper - lo0) * 0.1;
+      // A thin print (sharp, light strokes) is thickened by a pixel instead.
       this.rawMarks.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, region: g.region,
-        lo: Math.round(t - band), hi: Math.round(t + band) });
+        lo: Math.round(t - band), hi: Math.round(t + band), grow: ink < want * 0.9 });
     }
     if (!this.rawMarks.length) this.rawMarks = null;
     this.updateLines();

@@ -311,7 +311,7 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
       let best = 0;
       for (let c = 1; c < scores.length; c++) if (scores[c] > scores[best]) best = c;
       g.scores = scores;
-      g.tpl = applyRules(best, desc, codes);
+      g.tpl = applyRules(best, desc, codes, scores);
       g.ruled = g.tpl !== best; // a look-alike rule overrode the best match
       const sorted = [...scores].sort((a, b) => b - a);
       g.tplScore = sorted[0];
@@ -351,14 +351,19 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
   return { W, H, region, regions, glyphs: kept, codes: [...codes] };
 }
 
-function applyRules(ci, d, codes) {
+function applyRules(ci, d, codes, scores = null) {
   const code = codes[ci];
   const i1 = codes.indexOf('1'), i4 = codes.indexOf('4'), i8 = codes.indexOf('8'), iB = codes.indexOf('B');
   // This font's 1 has a flag that looks a bit like a 4; a real 4 is wider
   // and has a full-width crossbar.
   if ((code === '1' || code === '4') && i1 >= 0 && i4 >= 0) return d.aspect > 0.55 && d.span > 0.75 ? i4 : i1;
   // 8 pinches in on its left side; B has a straight stem.
-  if ((code === '8' || code === 'B') && i8 >= 0 && iB >= 0) return d.waist > 0.23 ? i8 : iB;
+  // (Only when the shapes alone don't settle it: a clear 8 can measure a
+  // small waist in a heavy print.)
+  if ((code === '8' || code === 'B') && i8 >= 0 && iB >= 0) {
+    if (scores && Math.abs(scores[i8] - scores[iB]) >= 0.1) return scores[i8] > scores[iB] ? i8 : iB;
+    return d.waist > 0.23 ? i8 : iB;
+  }
   return ci;
 }
 
