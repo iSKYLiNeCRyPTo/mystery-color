@@ -82,6 +82,7 @@ export const DEFAULT_SETTINGS = {
   brush: 'm',          // brush size: s / m / l
   quality: 2800,       // working resolution (long edge in px)
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
+  focus: true,         // the picked color's numbers and shapes only (others hidden)
   v: 5,                // settings version
 };
 

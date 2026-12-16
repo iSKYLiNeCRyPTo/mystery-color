@@ -431,7 +431,7 @@ export function confidentGlyphs(an, palette) {
     if (!inKey.has(code)) continue;
     const reg = an.regions[g.region];
     if (!reg || reg.glyphs.some((o) => o.tpl !== g.tpl)) continue;
-    out.push({ x: g.x, y: g.y, w: g.w, h: g.h, code });
+    out.push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region });
   }
   return out;
 }

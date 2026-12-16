@@ -80,6 +80,16 @@ export default function Editor({ bookId, page }) {
 
   // ------------------------------------------------------------- progress
 
+  // Focus on the color in use: only its numbers show, its shapes left to color
+  // are washed with it. A color that isn't in the key shows the whole page.
+  const applyFocus = useCallback(() => {
+    const p = painterRef.current;
+    if (!p?.W) return;
+    const pal = paletteRef.current || [];
+    const i = pal.findIndex((s) => s.color.toLowerCase() === colorRef2.current.toLowerCase());
+    p.setFocus(i >= 0 ? pal[i].code : null, i >= 0 ? pal[i].color : null, statusRef.current, pal);
+  }, []);
+
   const measure = useCallback((announce) => {
     const p = painterRef.current;
     if (!p?.W) return;
@@ -95,6 +105,7 @@ export default function Editor({ bookId, page }) {
       const prev = statusRef.current;
       const st = codeStatus(p.analysis, data, pal);
       statusRef.current = st;
+      applyFocus();
       const remaining = {};
       for (const [code, list] of st.remaining) remaining[code] = list.length;
       setCodeInfo({ remaining, done: st.done });
@@ -117,7 +128,7 @@ export default function Editor({ bookId, page }) {
         }
       }
     }
-  }, []);
+  }, [applyFocus]);
 
   // ------------------------------------------------------------- saving
 
@@ -283,11 +294,13 @@ export default function Editor({ bookId, page }) {
   useEffect(() => {
     colorRef2.current = color;
     if (painterRef.current) painterRef.current.color = color;
-  }, [color]);
+    applyFocus();
+  }, [color, applyFocus]);
 
   useEffect(() => {
     if (painterRef.current) painterRef.current.palette = palette;
-  }, [palette]);
+    applyFocus();
+  }, [palette, applyFocus]);
 
   const BRUSH = { s: 1 / 90, m: 1 / 45, l: 1 / 22 };
   useEffect(() => {
@@ -351,6 +364,7 @@ export default function Editor({ bookId, page }) {
       clearTimeout(reloadTimer.current);
       reloadTimer.current = setTimeout(() => setReload((n) => n + 1), 'redraw' in patch ? 0 : 700);
     } else if ('threshold' in patch || 'gap' in patch) { measure(false); runAnalysis(); }
+    if ('focus' in patch) applyFocus();
   };
 
   // ------------------------------------------------------------- smooth finish
@@ -438,7 +452,7 @@ export default function Editor({ bookId, page }) {
   const exportImage = async () => {
     const p = painterRef.current;
     if (!p?.W) return;
-    const c = p.composite();
+    const c = p.composite(0, true);
     const blob = await canvasToBlob(c, 'image/png');
     c.width = c.height = 0;
     const name = `${(book?.name || 'page').replace(/[^\w\s.-]/g, '')} - page ${page}${smooth ? ' finished' : ''}.png`;
@@ -495,6 +509,7 @@ export default function Editor({ bookId, page }) {
       <div className="canvas-area" ref={viewportRef}>
         <div className="stage" ref={stageRef}>
           <canvas ref={colorRef} className="layer paint" />
+          <canvas className="layer focus-layer" width="1" height="1" />
           <canvas ref={lineRef} className="layer lines" />
           <canvas ref={smoothRef} className="layer smooth-layer" />
           <canvas className="layer hint-layer" width="1" height="1" />
@@ -594,6 +609,7 @@ export default function Editor({ bookId, page }) {
           </label>
           <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>
           <label className="check"><input type="checkbox" checked={settings.fillNumbers} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Fill covers the printed codes</label>
+          <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Show only the picked color's numbers and spots</label>
           <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
           <label>Detail
             <select value={settings.quality} onChange={(e) => updateSettings({ quality: +e.target.value })}>

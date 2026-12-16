@@ -116,6 +116,8 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .layer.lines { mix-blend-mode: multiply; pointer-events: none; }
 .layer.smooth-layer { display: none; pointer-events: none; }
 .layer.hint-layer { pointer-events: none; opacity: 0; }
+.layer.focus-layer { pointer-events: none; }
+.stage.smooth .layer.focus-layer { display: none; }
 .stage.hinting .layer.hint-layer { animation: hintPulse 1.1s ease-in-out infinite; }
 @keyframes hintPulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 .stage.smooth .layer.hint-layer { display: none; }

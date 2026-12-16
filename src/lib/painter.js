@@ -148,6 +148,11 @@ export class Painter {
     this.keepMap = null;
     this.retyped = null;
     this.retypeMask = null;
+    this.focusHide = null;
+    this.focusHideRegion = null;
+    this.focusSig = null;
+    const fc = this.focusCanvas || (this.focusCanvas = this.stage.querySelector('.focus-layer'));
+    if (fc) { fc.width = 1; fc.height = 1; }
     // Fills stop at the redrawn lines (and at the printed marks, as before).
     this.gray = this.trace ? this.traceGray() : this.cleanGray;
     this.basePaint = null;
@@ -253,12 +258,13 @@ export class Painter {
     // solid black areas) as cleaned pixels, then the lines as even strokes,
     // then the retyped numbers.
     const d = out.data, keep = this.keepKinds(), src = this.cleanGray, gone = this.retypeMask;
+    const hidden = this.focusHide, hideRegion = this.focusHideRegion;
     d.fill(255);
     // Printed like a published page: ink is solid black with soft edges, so
     // gray or dotted print comes out crisp (the scan's own grays are dropped).
     const lo = 110, hi = 225;
     for (let i = 0; i < keep.length; i++) {
-      if (!keep[i] || (gone && gone[i])) continue;
+      if (!keep[i] || (gone && gone[i]) || (hidden && hidden[i])) continue;
       const s = src[i] <= lo ? 0 : src[i] >= hi ? 255 : ((src[i] - lo) * 255) / (hi - lo);
       const v = Math.max(0, Math.min(255, Math.round(255 - (255 - s) * k)));
       const o = i * 4;
@@ -273,6 +279,7 @@ export class Painter {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
       for (const t of this.retyped) {
+        if (hideRegion && hideRegion[t.region]) continue;
         const v = Math.max(0, Math.min(200, Math.round(255 - 225 * k)));
         ctx.fillStyle = `rgb(${v},${v},${v})`;
         ctx.font = `${t.size}px ${RETYPE_FONT}`;
@@ -290,6 +297,10 @@ export class Painter {
    */
   retype(glyphs) {
     if (!this.trace) return 0;
+    // A new reading of the page: the focus is worked out again after it.
+    this.focusHide = null;
+    this.focusHideRegion = null;
+    this.focusSig = null;
     const W = this.W, H = this.H, keep = this.keepKinds();
     const mask = new Uint8Array(W * H);
     const c = makeCanvas(1, 1).getContext('2d');
@@ -317,7 +328,7 @@ export class Painter {
       const r = size / 100;
       const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
       out.push({
-        code: g.code, size,
+        code: g.code, size, region: g.region,
         x: cx - ((m.actualBoundingBoxRight - m.actualBoundingBoxLeft) * r) / 2,
         y: cy + ((m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) * r) / 2,
       });
@@ -943,7 +954,8 @@ export class Painter {
   setSmooth(on) {
     if (on) {
       const paint = this.bridgeOutlines();
-      const c = finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask());
+      // A clean page's finished look is the picture alone: no numbers.
+      const c = this.withNumbers('none', () => finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask()));
       if (paint !== this.colorCanvas) { paint.width = paint.height = 0; }
       // Frame it: crop to the picture (no color key, page number or margins).
       const f = this.frame || { x: 0, y: 0, w: this.W, h: this.H };
@@ -1451,6 +1463,106 @@ export class Painter {
     return out;
   }
 
+  // ---------------------------------------------------------------- focus
+
+  /**
+   * Focus on the color in use: the shapes still to color with it get a light
+   * wash of that color, and on a clean page every other number is hidden, so
+   * only what to color now is on the page. status: codeStatus() result.
+   */
+  setFocus(code, color, status, pal = this.palette || []) {
+    const an = this.analysis;
+    const ci = code == null ? -1 : pal.findIndex((s) => s.code === code);
+    const on = !!(an && status && ci >= 0 && this.settings.focus !== false && status.regionCode.length === an.regions.length);
+    const c = this.focusCanvas || (this.focusCanvas = this.stage.querySelector('.focus-layer'));
+    const W = this.W, H = this.H;
+    const hadHide = !!this.focusHideRegion;
+    if (!on) {
+      this.focusSig = null;
+      this.focusHide = null;
+      this.focusHideRegion = null;
+      if (c) { c.width = 1; c.height = 1; }
+      if (hadHide) this.updateLines();
+      return;
+    }
+    const nR = an.regions.length, rc = status.regionCode, filled = status.filled;
+    const left = status.remaining.get(code) || [];
+    // Numbers of other colors, and of shapes already colored, are hidden.
+    const hideRegion = new Uint8Array(nR);
+    let any = false, h = 2166136261;
+    for (let r = 1; r < nR; r++) {
+      if (!an.regions[r]) continue;
+      if (filled[r] || (rc[r] >= 0 && rc[r] !== ci)) { hideRegion[r] = 1; any = true; h = Math.imul(h ^ r, 16777619); }
+    }
+    // Nothing changed since last time (most fills): keep what's shown.
+    const sig = `${an.regions.length}|${code}|${color}|${left.join(',')}|${h}|${!!this.trace}`;
+    if (sig === this.focusSig && an === this.focusAn) return;
+    this.focusSig = sig;
+    this.focusAn = an;
+    this.focusHide = null;
+    this.focusHideRegion = null;
+    // Wash over the shapes left to color with this color.
+    if (c) {
+      const tint = new Uint8Array(nR);
+      for (const id of left) tint[id] = 1;
+      c.width = W;
+      c.height = H;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(W, H);
+      const [r, g, b] = hexToRgb(color);
+      const d = img.data, reg = an.region;
+      for (let i = 0; i < W * H; i++) {
+        if (!tint[reg[i]]) continue;
+        const o = i * 4;
+        d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 105;
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+    if (!this.trace) return;
+    if (any) {
+      const keep = this.keepKinds(), hide = new Uint8Array(W * H);
+      for (let r = 1; r < nR; r++) {
+        if (!hideRegion[r]) continue;
+        for (const gl of an.regions[r].glyphs) {
+          for (let y = Math.max(0, gl.y - 1); y < Math.min(H, gl.y + gl.h + 1); y++) {
+            for (let x = Math.max(0, gl.x - 1); x < Math.min(W, gl.x + gl.w + 1); x++) if (keep[y * W + x] === 1) hide[y * W + x] = 1;
+          }
+        }
+      }
+      this.focusHide = hide;
+      this.focusHideRegion = hideRegion;
+    }
+    if (any || hadHide) this.updateLines();
+  }
+
+  /**
+   * Run fn with the lines drawn showing all numbers ('all') or none ('none'),
+   * then put back what the focus shows. Clean pages only.
+   */
+  withNumbers(which, fn) {
+    const an = this.analysis;
+    if (!this.trace || !an) return fn();
+    const saved = [this.focusHide, this.focusHideRegion];
+    if (which === 'all') {
+      this.focusHide = null;
+      this.focusHideRegion = null;
+    } else {
+      const W = this.W, H = this.H, keep = this.keepKinds(), hide = new Uint8Array(W * H);
+      for (const gl of an.glyphs) {
+        for (let y = Math.max(0, gl.y - 1); y < Math.min(H, gl.y + gl.h + 1); y++) {
+          for (let x = Math.max(0, gl.x - 1); x < Math.min(W, gl.x + gl.w + 1); x++) if (keep[y * W + x] === 1) hide[y * W + x] = 1;
+        }
+      }
+      this.focusHide = hide;
+      this.focusHideRegion = new Uint8Array(an.regions.length).fill(1);
+    }
+    this.updateLines();
+    try { return fn(); } finally {
+      [this.focusHide, this.focusHideRegion] = saved;
+      this.updateLines();
+    }
+  }
+
   // ---------------------------------------------------------------- hints
 
   /** Highlight shapes (region ids) so they're easy to find. */
@@ -1561,7 +1673,8 @@ export class Painter {
   // ---------------------------------------------------------------- output
 
   /** Full-size image: smooth finish if it's showing, otherwise paint + lines. */
-  composite(width) {
+  composite(width, allNumbers = false) {
+    if (allNumbers && this.focusHideRegion) return this.withNumbers('all', () => this.composite(width));
     const finished = this.locked && this.smoothCanvas.width > 1;
     const srcW = finished ? this.smoothCanvas.width : this.W, srcH = finished ? this.smoothCanvas.height : this.H;
     const s = width ? width / srcW : 1;
