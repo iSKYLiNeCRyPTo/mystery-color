@@ -91,8 +91,9 @@ export function makeBarrier(gray, w, h, threshold, gap) {
  * the row whose solid, evenly sized blocks cover the most width (rows that
  * cut through the white numbers inside the swatches score lower).
  */
-export function detectLegend(img, tolerant = false, frame = null) {
+export function detectLegend(img, tolerant = false, frame = null, info = null) {
   // frame: { top, height } when img is only a strip of a taller page
+  // info: optional object that receives { y, med, runs } of the key row found
   const { width: W, data } = img;
   const top = frame ? frame.top : 0;
   const H = frame ? frame.height : img.height;
@@ -159,6 +160,7 @@ export function detectLegend(img, tolerant = false, frame = null) {
     relaxed.push({ s, e, color: st.mean });
   }
   const runs = relaxed.length >= best.runs.length ? relaxed : best.runs;
+  if (info) Object.assign(info, { y: y + top, med, runs });
   return runs.map((g) => rgbToHex(...g.color));
 }
 

@@ -3,8 +3,10 @@ import { buildPartition, shapeMask } from './partition.js';
 import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob, dilate, cleanScan } from './imageproc.js';
 import { finishedLook } from './smooth.js';
 import { neighbours } from './codes.js';
+import { keyTop } from './key.js';
 
 const UNDO_BYTES = 220 * 1024 * 1024;
+const RETYPE_FONT = 'Arial, Helvetica, "Liberation Sans", sans-serif';
 const TAP_SLOP = 12;          // px a finger may move and still count as a tap
 const GESTURE_TAP_MS = 350;   // two/three-finger tap window
 
@@ -87,26 +89,76 @@ export class Painter {
     this.redoStack = [];
   }
 
-  /** pageOpts.photo: the page came from a photo (lines pre-darkened, rougher). */
-  setPage(pageCanvas, settings, pageOpts = {}) {
-    const W = pageCanvas.width, H = pageCanvas.height;
+  /**
+   * pageOpts.photo: the page came from a photo (lines pre-darkened, rougher).
+   * pageOpts.prepare(job): optional async; returns { crop, trace } for a clean
+   *   page (cropped to the picture, lines redrawn), or null for the page as
+   *   scanned. Resolves false if another page was opened meanwhile.
+   */
+  async setPage(pageCanvas, settings, pageOpts = {}) {
+    const token = (this.pageToken = (this.pageToken || 0) + 1);
+    const FW = pageCanvas.width, FH = pageCanvas.height;
+    const photo = !!pageOpts.photo;
+    // The full page as printed: the color key is read from this (before any
+    // crop), so every code keeps its color.
+    const pageData = pageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, FW, FH);
+    // Lines and numbers come from a cleaned copy (solid instead of dotted).
+    const fullLine = photo ? pageData : cleanScan(pageData);
+    const fullGray = toGray(fullLine);
+    const fullPrint = photo ? fullGray : toGray(pageData); // for reading the numbers
+    const gap = (settings.gap ?? 1) + (photo ? 1 : 0);
+    let clean = null;
+    if (pageOpts.prepare) {
+      try {
+        clean = await pageOpts.prepare({
+          gray: fullGray, print: fullPrint === fullGray ? null : fullPrint, W: FW, H: FH,
+          threshold: settings.threshold, gap, legendTop: keyTop(pageData, photo),
+          scale: Math.max(FW, FH) / 2800,
+        });
+      } catch (e) {
+        console.error('Preparing a clean page failed; using the page as scanned', e);
+      }
+      if (token !== this.pageToken) return false;
+    }
+
+    this.photo = photo;
+    this.settings = { ...settings };
+    this.pageData = pageData;
+    this.fullW = FW;
+    this.fullH = FH;
+    this.crop = clean?.crop || null;
+    this.trace = clean?.trace || null;
+    const c = this.crop || { x: 0, y: 0, w: FW, h: FH };
+    const W = c.w, H = c.h;
     this.W = W;
     this.H = H;
-    this.photo = !!pageOpts.photo;
-    this.settings = { ...settings };
-    this.pageData = pageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H);
-    // Lines and numbers come from a cleaned copy (solid instead of dotted);
-    // pageData stays as printed for reading the color key.
-    this.lineData = this.photo ? this.pageData : cleanScan(this.pageData);
-    this.gray = toGray(this.lineData);
-    this.printGray = this.photo ? this.gray : toGray(this.pageData); // for reading the numbers
+    const cut = (g) => {
+      if (!this.crop) return g;
+      const out = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) out.set(g.subarray((y + c.y) * FW + c.x, (y + c.y) * FW + c.x + W), y * W);
+      return out;
+    };
+    if (this.crop) {
+      const ld = new ImageData(W, H);
+      for (let y = 0; y < H; y++) ld.data.set(fullLine.data.subarray(((y + c.y) * FW + c.x) * 4, ((y + c.y) * FW + c.x + W) * 4), y * W * 4);
+      this.lineData = ld;
+    } else this.lineData = fullLine;
+    this.cleanGray = cut(fullGray);
+    this.printGray = fullPrint === fullGray ? this.cleanGray : cut(fullPrint);
+    this.keepMap = null;
+    this.retyped = null;
+    this.retypeMask = null;
+    // Fills stop at the redrawn lines (and at the printed marks, as before).
+    this.gray = this.trace ? this.traceGray() : this.cleanGray;
+    this.basePaint = null;
 
-    for (const c of [this.colorCanvas, this.lineCanvas]) { c.width = W; c.height = H; }
+    for (const cv of [this.colorCanvas, this.lineCanvas]) { cv.width = W; cv.height = H; }
     this.smoothCanvas.width = 1;
     this.smoothCanvas.height = 1;
     this.cctx = this.colorCanvas.getContext('2d', { willReadFrequently: true });
     this.lctx = this.lineCanvas.getContext('2d');
     // Brush helpers: a copy of the paint taken at stroke start, and the stroke.
+    for (const cv of [this.backup, this.strokeC]) if (cv) { cv.width = 0; cv.height = 0; }
     this.backup = makeCanvas(W, H);
     this.bctx = this.backup.getContext('2d', { willReadFrequently: true });
     this.strokeC = makeCanvas(W, H);
@@ -126,6 +178,57 @@ export class Painter {
     this.redoStack = [];
     this.emitHistory();
     this.fit();
+    return true;
+  }
+
+  /** Long edge and area of the full page: sizes below scale with these. */
+  pageEdge() { return Math.max(this.fullW || this.W, this.fullH || this.H); }
+  pageArea() { return (this.fullW || this.W) * (this.fullH || this.H); }
+
+  /** Per-pixel kind of the kept print: 1 = mark (numbers, small details), 2 = solid black. */
+  keepKinds() {
+    if (this.keepMap) return this.keepMap;
+    const m = new Uint8Array(this.W * this.H), k = this.trace.keep;
+    for (let i = 0; i < k.length; i += 3) m.fill(k[i + 2], k[i], k[i] + k[i + 1]);
+    this.keepMap = m;
+    return m;
+  }
+
+  /** Draw the redrawn lines on a canvas (for the barrier or for the screen). */
+  strokeTrace(ctx, style) {
+    const { coords: p, starts, width } = this.trace;
+    ctx.save();
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = style;
+    ctx.beginPath();
+    for (let k = 0; k < starts.length - 1; k++) {
+      const a = starts[k], b = starts[k + 1];
+      if (b - a < 2) continue;
+      ctx.moveTo(p[a * 2], p[a * 2 + 1]);
+      for (let j = a + 1; j < b; j++) ctx.lineTo(p[j * 2], p[j * 2 + 1]);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Gray image of the clean page that fills stop at: redrawn lines plus kept print. */
+  traceGray() {
+    const W = this.W, H = this.H;
+    const c = makeCanvas(W, H);
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, H);
+    this.strokeTrace(ctx, '#000');
+    const d = ctx.getImageData(0, 0, W, H).data;
+    c.width = c.height = 0;
+    const g = new Uint8Array(W * H), keep = this.keepKinds(), src = this.cleanGray;
+    for (let i = 0; i < g.length; i++) {
+      const v = d[i * 4];
+      g[i] = keep[i] && src[i] < v ? src[i] : v;
+    }
+    return g;
   }
 
   setSettings(next) {
@@ -141,8 +244,85 @@ export class Painter {
     // Photo pages were darkened at import (that keeps fills inside the
     // lines), so on screen their lines are drawn softer: dark gray, not black.
     const k = this.photo ? this.settings.lineStrength * 0.3 : this.settings.lineStrength / 2.2;
-    makeLineImage(this.lineData, k, out);
+    if (!this.trace) {
+      makeLineImage(this.lineData, k, out);
+      this.lctx.putImageData(out, 0, 0);
+      return;
+    }
+    // Clean page: white, the kept print (numbers not retyped, small details,
+    // solid black areas) as cleaned pixels, then the lines as even strokes,
+    // then the retyped numbers.
+    const d = out.data, keep = this.keepKinds(), src = this.cleanGray, gone = this.retypeMask;
+    d.fill(255);
+    for (let i = 0; i < keep.length; i++) {
+      if (!keep[i] || (gone && gone[i])) continue;
+      const v = Math.max(0, Math.min(255, Math.round(255 - (255 - src[i]) * k)));
+      const o = i * 4;
+      d[o] = d[o + 1] = d[o + 2] = v;
+    }
     this.lctx.putImageData(out, 0, 0);
+    const tone = Math.max(0, Math.min(200, Math.round(255 - 195 * k)));
+    this.strokeTrace(this.lctx, `rgb(${tone},${tone},${tone})`);
+    if (this.retyped) {
+      const ctx = this.lctx;
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      for (const t of this.retyped) {
+        const v = Math.max(0, Math.min(200, Math.round(255 - (255 - t.tone) * k)));
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
+        ctx.font = `${t.size}px ${RETYPE_FONT}`;
+        ctx.fillText(t.code, t.x, t.y);
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Retype the printed numbers that were read with confidence, in a clean
+   * font at the same size and place. Anything else stays as printed (cleaned),
+   * so a number that might be misread never looks confidently wrong.
+   * glyphs: [{ x, y, w, h, code }] (box of the mark grown by 1px, as read).
+   */
+  retype(glyphs) {
+    if (!this.trace) return 0;
+    const W = this.W, H = this.H, keep = this.keepKinds(), src = this.cleanGray;
+    const mask = new Uint8Array(W * H);
+    const c = makeCanvas(1, 1).getContext('2d');
+    const out = [];
+    for (const g of glyphs) {
+      // the printed mark's pixels, and how dark it was printed
+      let sum = 0, n = 0, any = 0;
+      for (let y = Math.max(0, g.y - 1); y < Math.min(H, g.y + g.h + 1); y++) {
+        for (let x = Math.max(0, g.x - 1); x < Math.min(W, g.x + g.w + 1); x++) {
+          const i = y * W + x;
+          if (keep[i] !== 1) continue;
+          any++;
+          if (src[i] < 200) { sum += src[i]; n++; }
+        }
+      }
+      if (!any) continue;
+      c.font = `100px ${RETYPE_FONT}`;
+      const m = c.measureText(g.code);
+      const inkH = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+      if (!(inkH > 0)) continue;
+      const size = (100 * Math.max(4, g.h - 2)) / inkH;
+      const r = size / 100;
+      const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+      out.push({
+        code: g.code, size,
+        x: cx - ((m.actualBoundingBoxRight - m.actualBoundingBoxLeft) * r) / 2,
+        y: cy + ((m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) * r) / 2,
+        tone: n ? sum / n : 90,
+      });
+      for (let y = Math.max(0, g.y - 1); y < Math.min(H, g.y + g.h + 1); y++) {
+        for (let x = Math.max(0, g.x - 1); x < Math.min(W, g.x + g.w + 1); x++) if (keep[y * W + x] === 1) mask[y * W + x] = 1;
+      }
+    }
+    this.retyped = out.length ? out : null;
+    this.retypeMask = out.length ? mask : null;
+    this.updateLines();
+    return out.length;
   }
 
   gap() {
@@ -158,11 +338,11 @@ export class Painter {
    * can keep their own identity. This rebuilds the shapes at that finer level.
    */
   refinePartition() {
-    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.W * this.H * 0.000008));
+    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.pageArea() * 0.000008));
   }
 
   coarseTiny() {
-    return this.photo ? Math.round(this.W * this.H * 0.000008) : Math.round(this.W * this.H * 0.00003);
+    return this.photo ? Math.round(this.pageArea() * 0.000008) : Math.round(this.pageArea() * 0.00003);
   }
 
   updateBarrier() {
@@ -462,7 +642,7 @@ export class Painter {
       dist[i] = d;
       if (d < 65535 && d > half[L[i]]) half[L[i]] = d;
     }
-    const maxHalf = Math.max(4, Math.round(Math.max(W, H) * 0.0035));
+    const maxHalf = Math.max(4, Math.round(this.pageEdge() * 0.0035));
     const thin = (r) => r && this.part.regions[r] && half[r] > 0 && half[r] <= maxHalf;
     // shared border length between thin neighbours
     const wall = new Map();
@@ -715,7 +895,23 @@ export class Painter {
   /** Replace the paint layer with an image (saved progress). */
   loadPaint(source) {
     this.cctx.clearRect(0, 0, this.W, this.H);
-    if (source) this.cctx.drawImage(source, 0, 0, this.W, this.H);
+    if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
+    if (source && !this.crop) this.cctx.drawImage(source, 0, 0, this.W, this.H);
+    else if (source) {
+      // Saved paint covers the full page; show the picture's part of it, and
+      // keep any paint outside the crop so saving never loses it.
+      const c = this.crop, FW = this.fullW, FH = this.fullH;
+      this.cctx.drawImage(source, -c.x, -c.y, FW, FH);
+      const full = makeCanvas(FW, FH);
+      const fctx = full.getContext('2d', { willReadFrequently: true });
+      fctx.drawImage(source, 0, 0, FW, FH);
+      fctx.clearRect(c.x, c.y, c.w, c.h);
+      const d = fctx.getImageData(0, 0, FW, FH).data;
+      let outside = false;
+      for (let i = 3; i < d.length; i += 4) if (d[i]) { outside = true; break; }
+      if (outside) this.basePaint = full;
+      else full.width = full.height = 0;
+    }
     this.undoStack = [];
     this.redoStack = [];
     this.emitHistory();
@@ -1264,7 +1460,7 @@ export class Painter {
     const [r, g, b] = hexToRgb(color);
     const tmp = document.createElement('canvas');
     const tctx = tmp.getContext('2d');
-    const ringR = Math.max(this.W, this.H) / 70;
+    const ringR = this.pageEdge() / 70;
     for (const id of ids) {
       const R = an.regions[id];
       const bw = R.x1 - R.x0 + 1, bh = R.y1 - R.y0 + 1;
@@ -1320,6 +1516,7 @@ export class Painter {
   }
 
   clearPaint() {
+    if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     const before = this.cctx.getImageData(0, 0, this.W, this.H);
     this.cctx.clearRect(0, 0, this.W, this.H);
     this.pushUndo({ x: 0, y: 0, w: this.W, h: this.H, before });
@@ -1379,8 +1576,14 @@ export class Painter {
     return c;
   }
 
+  /** The paint as a PNG of the full page (same size as before any crop). */
   paintBlob() {
-    return canvasToBlob(this.colorCanvas, 'image/png');
+    if (!this.crop) return canvasToBlob(this.colorCanvas, 'image/png');
+    const c = makeCanvas(this.fullW, this.fullH);
+    const ctx = c.getContext('2d');
+    if (this.basePaint) ctx.drawImage(this.basePaint, 0, 0);
+    ctx.drawImage(this.colorCanvas, this.crop.x, this.crop.y);
+    return canvasToBlob(c, 'image/png').finally(() => { c.width = 0; c.height = 0; });
   }
 
   thumbBlob() {

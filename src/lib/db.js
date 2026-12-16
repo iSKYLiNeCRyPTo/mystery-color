@@ -81,7 +81,8 @@ export const DEFAULT_SETTINGS = {
   mode: 'fill',        // 'fill' = tap a shape, 'brush' = drag to color
   brush: 'm',          // brush size: s / m / l
   quality: 2800,       // working resolution (long edge in px)
-  v: 4,                // settings version
+  redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
+  v: 5,                // settings version
 };
 
 export async function loadSettings() {

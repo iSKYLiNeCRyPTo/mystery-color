@@ -175,10 +175,13 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
  *   codes        palette codes in order, e.g. ['1', ..., 'C']
  *   hiRes        optional async (x, y, w, h) => { data: Uint8 gray, w, h }
  *                giving a sharper crop of that working-res rectangle
+ *   scale        long edge of the full page (when gray is a crop of it)
+ *   keyCut       marks starting below this share of H are ignored (the
+ *                color key); 1 when the page is already cropped above it
  */
-export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgress }) {
+export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgress, scale, keyCut = 0.94 }) {
   const N = W * H;
-  const f = Math.max(W, H) / BASE;
+  const f = (scale || Math.max(W, H)) / BASE;
 
   // 1. Shapes: the page's traced shapes (every pixel belongs to one).
   const region = partition.label;
@@ -193,7 +196,7 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
   for (let i = 0; i < N; i++) open[i] = dark[i] ? 0 : 1; // floodFill fills where block == 0
   const comp = new Int32Array(N);
   const glyphs = [];
-  const minH = 9 * f, maxH = 34 * f, minW = 4 * f, maxW = 34 * f, maxY = H * 0.94;
+  const minH = 9 * f, maxH = 34 * f, minW = 4 * f, maxW = 34 * f, maxY = H * keyCut;
   let next = 1;
   for (let i = 0; i < N; i++) {
     if (!dark[i] || comp[i]) continue;
@@ -257,7 +260,9 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
       let best = 0;
       for (let c = 1; c < scores.length; c++) if (scores[c] > scores[best]) best = c;
       g.tpl = applyRules(best, desc, codes);
+      g.ruled = g.tpl !== best; // a look-alike rule overrode the best match
       const sorted = [...scores].sort((a, b) => b - a);
+      g.tplScore = sorted[0];
       g.tplMargin = sorted[0] - (sorted[1] ?? 0);
     }
     if (++done % 40 === 0) { onProgress?.(done / glyphs.length); await tick(); }
@@ -402,6 +407,31 @@ export function neighbours(an, barrier, r, reach) {
       look(i, 1, reach, x, y, 0, 1);
       look(i, 1, reach, x, y, 0, -1);
     }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ retyping
+
+/**
+ * Printed numbers read with confidence, to retype in a clean font:
+ * a clear best match that no look-alike rule had to correct, every number in
+ * the same shape agreeing, a usual size, and a code in the page's key.
+ * Returns [{ x, y, w, h, code }].
+ */
+export function confidentGlyphs(an, palette) {
+  const inKey = new Set(palette.map((s) => s.code));
+  const hs = an.glyphs.map((g) => g.h).sort((a, b) => a - b);
+  const medH = hs.length ? hs[hs.length >> 1] : 0;
+  const out = [];
+  for (const g of an.glyphs) {
+    if (g.tpl == null || g.ruled || !(g.tplScore >= 0.8) || !(g.tplMargin >= 0.06)) continue;
+    if (g.h < medH * 0.6 || g.h > medH * 1.6) continue;
+    const code = an.codes[g.tpl];
+    if (!inKey.has(code)) continue;
+    const reg = an.regions[g.region];
+    if (!reg || reg.glyphs.some((o) => o.tpl !== g.tpl)) continue;
+    out.push({ x: g.x, y: g.y, w: g.w, h: g.h, code });
   }
   return out;
 }

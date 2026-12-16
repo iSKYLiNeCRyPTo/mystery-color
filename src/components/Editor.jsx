@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
 import { loadPageCanvas, pageKey, hiResSampler, stepPage } from '../lib/pages.js';
-import { analyzePage, codeStatus } from '../lib/codes.js';
+import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
+import { preparePage } from '../lib/trace.js';
 import { detectKeyPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -47,6 +48,8 @@ export default function Editor({ bookId, page }) {
   const statusRef = useRef(null);
   const colorRef2 = useRef('#c0392b');
   const analysisToken = useRef(0);
+  const savingRef = useRef(null);
+  const reloadTimer = useRef(0);
 
   const [book, setBook] = useState(null);
   const [loading, setLoading] = useState('Loading page…');
@@ -67,6 +70,7 @@ export default function Editor({ bookId, page }) {
   const [celebrate, setCelebrate] = useState(false);
   const [reading, setReading] = useState(false);   // reading the printed numbers
   const [codeInfo, setCodeInfo] = useState(null);  // { remaining: {code: n}, done: Set }
+  const [reload, setReload] = useState(0);         // bumped to open the page again (clean-page settings)
 
   const showToast = (msg, ms = 3200) => {
     setToast(msg);
@@ -124,19 +128,24 @@ export default function Editor({ bookId, page }) {
     if (!p || !key || !dirtyRef.current || !p.W) return;
     dirtyRef.current = false;
     setSaveState('saving');
-    const record = { w: p.W, h: p.H, palette: paletteRef.current, progress: pctRef.current, finished: p.locked, updatedAt: Date.now() };
+    // Paint is always saved at the full page's size (a clean page is a crop of it).
+    const record = { w: p.fullW || p.W, h: p.fullH || p.H, palette: paletteRef.current, progress: pctRef.current, finished: p.locked, updatedAt: Date.now() };
     // toBlob snapshots the canvas immediately, so switching pages right after is safe.
     const paintP = p.paintBlob();
     const thumbP = p.thumbBlob();
-    try {
-      const [blob, thumb] = await Promise.all([paintP, thumbP]);
-      await dbPut('progress', key, { ...record, blob, thumb });
-      setSaveState(dirtyRef.current ? 'unsaved' : 'saved');
-    } catch (e) {
-      console.error(e);
-      dirtyRef.current = true;
-      setSaveState('error');
-    }
+    const done = (async () => {
+      try {
+        const [blob, thumb] = await Promise.all([paintP, thumbP]);
+        await dbPut('progress', key, { ...record, blob, thumb });
+        setSaveState(dirtyRef.current ? 'unsaved' : 'saved');
+      } catch (e) {
+        console.error(e);
+        dirtyRef.current = true;
+        setSaveState('error');
+      }
+    })();
+    savingRef.current = done;
+    await done;
   }, []);
 
   const markDirty = useCallback(() => {
@@ -211,10 +220,18 @@ export default function Editor({ bookId, page }) {
         const canvas = await loadPageCanvas(b, page, s.quality);
         if (cancelled) { canvas.width = canvas.height = 0; return; }
         const p = painterRef.current;
-        p.setPage(canvas, s, { photo: b.kind === 'photos' });
+        // Clean page: cropped to the picture (the key is read from the full
+        // page first), lines redrawn as even strokes. Worked out once per page.
+        const prepare = s.redraw !== false
+          ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Preparing a clean page (first time only)…'); })
+          : null;
+        const ok = await p.setPage(canvas, s, { photo: b.kind === 'photos', prepare });
         canvas.width = canvas.height = 0;
+        if (!ok || cancelled) return;
 
         const key = pageKey(bookId, page);
+        await savingRef.current; // a save of this page may still be finishing
+        if (cancelled) return;
         const prog = await dbGet('progress', key);
         if (cancelled) return;
         if (prog?.blob) {
@@ -261,7 +278,7 @@ export default function Editor({ bookId, page }) {
       saveNow();
       keyRef.current = null;
     };
-  }, [bookId, page, saveNow, measure]);
+  }, [bookId, page, reload, saveNow, measure]);
 
   useEffect(() => {
     colorRef2.current = color;
@@ -277,7 +294,7 @@ export default function Editor({ bookId, page }) {
     const p = painterRef.current;
     if (!p || !settings) return;
     p.mode = settings.mode === 'brush' ? 'brush' : 'fill';
-    p.brushSize = Math.round(Math.max(p.W || 2000, 1) * (BRUSH[settings.brush] || BRUSH.m));
+    p.brushSize = Math.round(Math.max(p.fullW || p.W || 2000, 1) * (BRUSH[settings.brush] || BRUSH.m));
   }, [settings, loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Read the printed numbers in the background (shapes + codes).
@@ -292,13 +309,17 @@ export default function Editor({ bookId, page }) {
     let sampler = null;
     try {
       const pageNo = Number(keyRef.current?.split(':')[1]);
-      sampler = await hiResSampler(b, pageNo, p.W, p.H).catch(() => null);
+      sampler = await hiResSampler(b, pageNo, p.fullW || p.W, p.fullH || p.H).catch(() => null);
       if (token !== analysisToken.current) return;
+      // On a cropped page, sharper crops are asked for in full-page coordinates.
+      const crop = p.crop;
+      const hiRes = sampler && crop ? (x, y, w, h) => sampler(x + crop.x, y + crop.y, w, h) : sampler;
       let an;
       try {
         an = await analyzePage({
         gray: p.printGray, W: p.W, H: p.H, partition: p.part,
-        codes: paletteRef.current.map((s) => s.code), hiRes: sampler,
+        codes: paletteRef.current.map((s) => s.code), hiRes,
+        scale: Math.max(p.fullW || p.W, p.fullH || p.H), keyCut: crop ? 1 : 0.94,
         });
       } catch (e) { p.updateBarrier(); throw e; }
       if (token !== analysisToken.current || painterRef.current !== p) return;
@@ -307,6 +328,7 @@ export default function Editor({ bookId, page }) {
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
       if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
       p.useAnalysis(an);
+      if (p.trace) p.retype(confidentGlyphs(an, paletteRef.current)); // clearly read numbers, in a clean font
       measure(false);
       if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known
     } catch (e) {
@@ -323,7 +345,12 @@ export default function Editor({ bookId, page }) {
     setSettings(next);
     saveSettings(next);
     painterRef.current?.setSettings(next);
-    if ('threshold' in patch || 'gap' in patch) { measure(false); runAnalysis(); }
+    const clean = next.redraw !== false;
+    if ('redraw' in patch || (clean && ('threshold' in patch || 'gap' in patch))) {
+      // The clean page depends on these: open the page again once the slider settles.
+      clearTimeout(reloadTimer.current);
+      reloadTimer.current = setTimeout(() => setReload((n) => n + 1), 'redraw' in patch ? 0 : 700);
+    } else if ('threshold' in patch || 'gap' in patch) { measure(false); runAnalysis(); }
   };
 
   // ------------------------------------------------------------- smooth finish
@@ -567,6 +594,7 @@ export default function Editor({ bookId, page }) {
           </label>
           <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>
           <label className="check"><input type="checkbox" checked={settings.fillNumbers} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Fill covers the printed codes</label>
+          <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
           <label>Detail
             <select value={settings.quality} onChange={(e) => updateSettings({ quality: +e.target.value })}>
               <option value={2000}>Standard (faster)</option>

@@ -8,7 +8,7 @@
 
 import { floodFill } from './fill.js';
 import { describeGlyph, templatesFor, dot } from './codes.js';
-import { rgbToHex, CODES } from './imageproc.js';
+import { rgbToHex, CODES, detectLegend } from './imageproc.js';
 
 const DIGITS = '1234567890'.split('');
 const LOWER = 'abcdefghijklmnopqrstuvwxyz'.split('');
@@ -234,3 +234,32 @@ export function detectKeyPalette(img) {
   return boxes.map((b, i) => ({ code: codes[i] ?? CODES[i], color: rgbToHex(...b.color) }));
 }
 
+
+/**
+ * Where the color key starts (the y of the top of its swatches), so a page
+ * can be cropped above it. null if no key was found. This only locates the
+ * key; its colors are read from the full page by detectKeyPalette /
+ * detectLegend, before any crop.
+ */
+export function keyTop(img, photo = false) {
+  if (photo) {
+    const boxes = findKeySwatches(img);
+    return boxes.length >= 3 ? Math.min(...boxes.map((b) => b.y)) : null;
+  }
+  const info = {};
+  if (!detectLegend(img, false, null, info).length || info.y == null) return null;
+  const { width: W, data } = img;
+  let top = info.y;
+  for (const r of info.runs) {
+    const x = (r.s + r.e) >> 1;
+    let y = info.y;
+    while (y > 0) {
+      const i = ((y - 1) * W + x) * 4;
+      if (data[i] + data[i + 1] + data[i + 2] >= 236 * 3) break;
+      y--;
+      if (info.y - y > info.med * 3) break; // not a swatch (ran into the drawing)
+    }
+    if (info.y - y <= info.med * 3) top = Math.min(top, y);
+  }
+  return top;
+}
