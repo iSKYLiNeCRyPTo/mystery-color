@@ -338,7 +338,20 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
     const a = g.w / g.h;
     return a <= 0.95 && (codes[g.tpl] === '1' || a >= 0.45);
   };
-  const kept = glyphs.filter((g) => g.vec && g.region && (!g.touch || (plain.length >= 20 && clear(g))));
+  // A shape that otherwise has no number takes a slightly less certain find
+  // (a missing number leaves a shape nobody knows to color), but never a
+  // bare bar: a bit of line reads a lot like a 1 or an I.
+  const numbered = new Set(plain.filter((g) => g.region).map((g) => g.region));
+  const fallback = (g) => {
+    if (numbered.has(g.region)) return false;
+    const c = codes[g.tpl];
+    if (c === '1' || c === 'I') return g.tplScore >= bar && g.tplMargin >= 0.1 && g.aspect >= 0.3 && g.h >= medH * 0.8 && g.h <= medH * 1.25;
+    if (g.tplScore < Math.max(0.55, bar - 0.1) || g.tplMargin < 0.05) return false;
+    if (g.h < medH * 0.7 || g.h > medH * 1.35) return false;
+    const a = g.w / g.h;
+    return a >= 0.45 && a <= 1.05;
+  };
+  const kept = glyphs.filter((g) => g.vec && g.region && (!g.touch || (plain.length >= 20 && (clear(g) || fallback(g)))));
   // The redraw's knots under each number found against a line
   for (const g of kept) {
     if (!g.touch) continue;
@@ -353,8 +366,16 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
 }
 
 function applyRules(ci, d, codes, scores = null) {
-  const code = codes[ci];
+  let code = codes[ci];
   const i1 = codes.indexOf('1'), i4 = codes.indexOf('4'), i8 = codes.indexOf('8'), iB = codes.indexOf('B');
+  // A key with both 1 and I: the 1 has a flag at the top, so it is clearly
+  // wider than the bare bar of an I (in faint print the flag reads weakly
+  // and the font match alone tips over to I).
+  const iI = codes.indexOf('I');
+  if ((code === '1' || code === 'I') && i1 >= 0 && iI >= 0) {
+    if (d.aspect < 0.27) return iI;
+    ci = i1; code = '1';
+  }
   // This font's 1 has a flag that looks a bit like a 4; a real 4 is wider
   // and has a full-width crossbar.
   if ((code === '1' || code === '4') && i1 >= 0 && i4 >= 0) return d.aspect > 0.55 && d.span > 0.75 ? i4 : i1;
@@ -628,7 +649,7 @@ export function pageReads(an) {
   // compare with: its marks may all have been misread as a look-alike. So a
   // mark that also reads a lot like such a code isn't sure.
   const partner = (c) => {
-    const pairs = [['1', '4'], ['8', 'B']];
+    const pairs = [['1', '4'], ['8', 'B'], ['1', 'I']];
     for (const [a, b] of pairs) {
       if (an.codes[c] === a) return an.codes.indexOf(b);
       if (an.codes[c] === b) return an.codes.indexOf(a);
