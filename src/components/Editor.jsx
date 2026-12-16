@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
-import { loadPageCanvas, pageKey } from '../lib/pages.js';
+import { loadPageCanvas, pageKey, hiResSampler } from '../lib/pages.js';
+import { analyzePage, codeStatus } from '../lib/codes.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
@@ -41,6 +42,11 @@ export default function Editor({ bookId, page }) {
   const colorInputRef = useRef(null);
   const editIndexRef = useRef(-1);
   const toastTimer = useRef(0);
+  const bookRef = useRef(null);
+  const statusRef = useRef(null);
+  const colorRef2 = useRef('#c0392b');
+  const hintCycle = useRef(null);
+  const analysisToken = useRef(0);
 
   const [book, setBook] = useState(null);
   const [loading, setLoading] = useState('Loading page…');
@@ -59,6 +65,8 @@ export default function Editor({ bookId, page }) {
   const [smooth, setSmooth] = useState(false);
   const [smoothing, setSmoothing] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
+  const [reading, setReading] = useState(false);   // reading the printed numbers
+  const [codeInfo, setCodeInfo] = useState(null);  // { remaining: {code: n}, done: Set }
 
   const showToast = (msg, ms = 3200) => {
     setToast(msg);
@@ -71,11 +79,40 @@ export default function Editor({ bookId, page }) {
   const measure = useCallback((announce) => {
     const p = painterRef.current;
     if (!p?.W) return;
-    const v = p.progress();
+    const data = p.paintData();
+    const v = p.progress(data);
     const was = pctRef.current;
     pctRef.current = v;
     setPct(v);
     if (announce && was < DONE_AT && v >= DONE_AT) setCelebrate(true);
+
+    if (p.analysis) {
+      const pal = paletteRef.current;
+      const prev = statusRef.current;
+      const st = codeStatus(p.analysis, data, pal);
+      statusRef.current = st;
+      const remaining = {};
+      for (const [code, list] of st.remaining) remaining[code] = list.length;
+      setCodeInfo({ remaining, done: st.done });
+      // When the color in use is finished, move on to the next one.
+      if (announce && prev) {
+        const cur = pal.findIndex((s) => s.color.toLowerCase() === colorRef2.current.toLowerCase());
+        const code = cur >= 0 ? pal[cur].code : null;
+        if (code && st.done.has(code) && !prev.done.has(code)) {
+          let next = -1;
+          for (let k = 1; k <= pal.length; k++) {
+            const j = (cur + k) % pal.length;
+            if (!st.done.has(pal[j].code)) { next = j; break; }
+          }
+          if (next >= 0) {
+            setColor(pal[next].color);
+            showToast(`All the ${code}s are colored! Switched to ${pal[next].code}.`, 3500);
+          } else {
+            showToast(`All the ${code}s are colored!`, 3000);
+          }
+        }
+      }
+    }
   }, []);
 
   // ------------------------------------------------------------- saving
@@ -121,10 +158,18 @@ export default function Editor({ bookId, page }) {
         onHistory: setHist,
         onZoom: setZoom,
         onGestureTap: (kind) => showToast(kind === 'redo' ? 'Redo' : 'Undo', 900),
+        onWrongPlace: () => {
+          const pal = paletteRef.current;
+          const i = pal.findIndex((x) => x.color.toLowerCase() === colorRef2.current.toLowerCase());
+          showToast(i >= 0 ? `The brush only colors the ${pal[i].code}s. Tap Hint to find them!` : 'Pick a number from the bottom row first.', 2600);
+        },
+        onSpread: (n) => showToast(`Also filled ${n} touching shape${n === 1 ? '' : 's'} with the same number.`, 2200),
         onLeak: () => showToast('That fill spread over a big area. If it leaked, tap Undo and raise "Close line gaps" in Settings.', 4500),
       },
     );
+    painter.getStatus = () => statusRef.current;
     painterRef.current = painter;
+    if (window.location.search.includes('debug')) window.__mc = painter; // for testing
     const onResize = () => painter.fit();
     const onHide = () => { if (document.visibilityState === 'hidden') saveNow(); };
     window.addEventListener('resize', onResize);
@@ -150,12 +195,16 @@ export default function Editor({ bookId, page }) {
       setError(null);
       setSmooth(false);
       setCelebrate(false);
+      setCodeInfo(null);
+      statusRef.current = null;
+      hintCycle.current = null;
       try {
         const b = await dbGet('books', bookId);
         if (!b) throw new Error('Book not found on this device.');
         if (page < 1 || page > b.pageCount) throw new Error('That page does not exist.');
         if (cancelled) return;
         setBook(b);
+        bookRef.current = b;
         const s = settingsRef.current || await loadSettings();
         settingsRef.current = s;
         setSettings(s);
@@ -194,8 +243,9 @@ export default function Editor({ bookId, page }) {
         setPaletteSource(source);
         if (pal.length) setColor(pal[0].color);
         setLoading(null);
+        runAnalysis();
         if (!seenHint()) {
-          showToast('Tap a shape to fill it. Drag to move, pinch to zoom. Two-finger tap = undo.', 6000);
+          showToast('Tap a shape to fill it, or switch to Brush to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
           markHintSeen();
         } else if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
         else if (source === 'default') showToast('No color key found on this page, using a starter palette.');
@@ -212,8 +262,79 @@ export default function Editor({ bookId, page }) {
   }, [bookId, page, saveNow, measure]);
 
   useEffect(() => {
+    colorRef2.current = color;
     if (painterRef.current) painterRef.current.color = color;
   }, [color]);
+
+  useEffect(() => {
+    if (painterRef.current) painterRef.current.palette = palette;
+  }, [palette]);
+
+  const BRUSH = { s: 1 / 90, m: 1 / 45, l: 1 / 22 };
+  useEffect(() => {
+    const p = painterRef.current;
+    if (!p || !settings) return;
+    p.mode = settings.mode === 'brush' ? 'brush' : 'fill';
+    p.brushSize = Math.round(Math.max(p.W || 2000, 1) * (BRUSH[settings.brush] || BRUSH.m));
+  }, [settings, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Read the printed numbers in the background (shapes + codes).
+  const runAnalysis = useCallback(async () => {
+    const p = painterRef.current, b = bookRef.current;
+    if (!p?.W || !b) return;
+    const token = ++analysisToken.current;
+    p.analysis = null;
+    statusRef.current = null;
+    setCodeInfo(null);
+    setReading(true);
+    let sampler = null;
+    try {
+      const pageNo = Number(keyRef.current?.split(':')[1]);
+      sampler = await hiResSampler(b, pageNo, p.W, p.H).catch(() => null);
+      if (token !== analysisToken.current) return;
+      const an = await analyzePage({
+        gray: p.gray, W: p.W, H: p.H, barrier: p.barrier, gap: p.gap(),
+        codes: paletteRef.current.map((s) => s.code), hiRes: sampler,
+      });
+      if (token !== analysisToken.current || painterRef.current !== p) return;
+      p.analysis = an;
+      measure(false);
+    } catch (e) {
+      console.error('Reading numbers failed', e);
+    } finally {
+      sampler?.release?.();
+      if (token === analysisToken.current) setReading(false);
+    }
+  }, [measure]);
+
+  // ------------------------------------------------------------- hints
+
+  const hint = () => {
+    const p = painterRef.current, st = statusRef.current;
+    const ci = palette.findIndex((s) => s.color.toLowerCase() === color.toLowerCase());
+    if (ci < 0) { showToast('Pick a number from the bottom row first.'); return; }
+    const code = palette[ci].code;
+    if (!p?.analysis || !st) { showToast('Still reading the numbers on this page. Try again in a moment.'); return; }
+    const list = st.remaining.get(code) || [];
+    if (!list.length) { showToast(`No ${code}s left to color on this page.`); return; }
+    // Closest first, then step through them on each tap.
+    let cyc = hintCycle.current;
+    if (!cyc || cyc.code !== code || Date.now() - cyc.t > 20000 || cyc.n !== list.length) {
+      const [vx, vy] = p.viewCenter();
+      const an = p.analysis;
+      const order = [...list].sort((a, b) => {
+        const A = an.regions[a], B = an.regions[b];
+        return Math.hypot((A.x0 + A.x1) / 2 - vx, (A.y0 + A.y1) / 2 - vy) - Math.hypot((B.x0 + B.x1) / 2 - vx, (B.y0 + B.y1) / 2 - vy);
+      });
+      cyc = { code, order, i: -1, n: list.length };
+    }
+    cyc.i = (cyc.i + 1) % cyc.order.length;
+    cyc.t = Date.now();
+    hintCycle.current = cyc;
+    p.showHint(list, palette[ci].color);
+    p.focusRegion(cyc.order[cyc.i]);
+    showToast(list.length === 1 ? `1 ${code} left. Here it is!` : `${list.length} ${code}s left. Showing ${cyc.i + 1} of ${list.length}, tap Hint for the next.`, 3500);
+  };
 
   const updateSettings = (patch) => {
     const next = { ...settingsRef.current, ...patch };
@@ -221,7 +342,7 @@ export default function Editor({ bookId, page }) {
     setSettings(next);
     saveSettings(next);
     painterRef.current?.setSettings(next);
-    if ('threshold' in patch || 'gap' in patch) measure(false);
+    if ('threshold' in patch || 'gap' in patch) { measure(false); runAnalysis(); }
   };
 
   // ------------------------------------------------------------- smooth finish
@@ -243,9 +364,12 @@ export default function Editor({ bookId, page }) {
   // ------------------------------------------------------------- palette
 
   const setPal = (next) => {
+    const codesChanged = next.map((s) => s.code).join() !== paletteRef.current.map((s) => s.code).join();
     paletteRef.current = next;
     setPalette(next);
     markDirty();
+    if (codesChanged) runAnalysis();
+    else setTimeout(() => measure(false), 0);
   };
 
   const pickSwatch = (i) => {
@@ -345,6 +469,7 @@ export default function Editor({ bookId, page }) {
           <span>{pctLabel}</span>
         </div>
         <span className={`save-state ${saveState}`}>{saveLabel}</span>
+        {reading && <span className="reading-chip"><span className="spinner sm" /> Reading numbers…</span>}
         <div className="spacer" />
         <button
           className={`pill smooth-btn ${smooth ? 'on' : ''} ${done && !smooth ? 'glow' : ''}`}
@@ -363,6 +488,7 @@ export default function Editor({ bookId, page }) {
           <canvas ref={colorRef} className="layer paint" />
           <canvas ref={lineRef} className="layer lines" />
           <canvas ref={smoothRef} className="layer smooth-layer" />
+          <canvas className="layer hint-layer" width="1" height="1" />
         </div>
         {loading && <div className="overlay"><span className="spinner" /> {loading}</div>}
         {smoothing && <div className="overlay"><span className="spinner" /> Finishing…</div>}
@@ -385,6 +511,10 @@ export default function Editor({ bookId, page }) {
       </div>
 
       <div className="undo-dock">
+        <button className="hint-btn" disabled={smooth} onClick={hint} title="Show where the selected number still needs color" aria-label="Hint">
+          <Icon.bulb width={26} height={26} />
+          <span>Hint</span>
+        </button>
         <button className="undo-big" disabled={!hist.canUndo || smooth} onClick={() => p?.undo()} title="Undo (two-finger tap)" aria-label="Undo">
           <Icon.undo width={30} height={30} />
         </button>
@@ -394,18 +524,42 @@ export default function Editor({ bookId, page }) {
       </div>
 
       <footer className="palette-bar">
+        {settings && (
+          <div className="mode-box">
+            <div className="mode-toggle" role="radiogroup" aria-label="Coloring mode">
+              <button className={settings.mode !== 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'fill' })} title="Tap a shape to fill it" aria-pressed={settings.mode !== 'brush'}>
+                <Icon.fill width={20} height={20} /><span>Fill</span>
+              </button>
+              <button className={settings.mode === 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'brush' })} title="Color by dragging. Only paints shapes with the selected number" aria-pressed={settings.mode === 'brush'}>
+                <Icon.brush width={20} height={20} /><span>Brush</span>
+              </button>
+            </div>
+            {settings.mode === 'brush' && (
+              <div className="brush-sizes" aria-label="Brush size">
+                {['s', 'm', 'l'].map((k) => (
+                  <button key={k} className={(settings.brush || 'm') === k ? 'on' : ''} onClick={() => updateSettings({ brush: k })} title={{ s: 'Small brush', m: 'Medium brush', l: 'Big brush' }[k]}>
+                    <span style={{ width: { s: 6, m: 11, l: 17 }[k], height: { s: 6, m: 11, l: 17 }[k] }} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <button className="current" style={{ background: color }} onClick={customColor} title="Pick any color" />
         <div className="swatches">
           {palette.map((s, i) => (
             <div key={i} className={`swatch-wrap ${editPalette ? 'editing' : ''}`}>
               <button
-                className={`swatch ${!editPalette && s.color.toLowerCase() === color.toLowerCase() ? 'on' : ''}`}
+                className={`swatch ${!editPalette && s.color.toLowerCase() === color.toLowerCase() ? 'on' : ''} ${!editPalette && codeInfo?.done.has(s.code) ? 'done' : ''}`}
                 style={{ background: s.color, color: textOn(s.color) }}
                 onClick={() => pickSwatch(i)}
                 onDoubleClick={() => editPalette && relabel(i)}
-                title={editPalette ? 'Tap to change color, double-tap to change code' : `Code ${s.code}`}
+                title={editPalette ? 'Tap to change color, double-tap to change code' : codeInfo?.done.has(s.code) ? `${s.code}: all done` : `Code ${s.code}`}
               >
                 {s.code}
+                {!editPalette && codeInfo && (codeInfo.done.has(s.code)
+                  ? <span className="swatch-badge done">✓</span>
+                  : codeInfo.remaining[s.code] > 0 && <span className="swatch-badge">{codeInfo.remaining[s.code]}</span>)}
               </button>
               {editPalette && <button className="swatch-x" onClick={() => removeSwatch(i)} title="Remove"><Icon.close width={12} height={12} /></button>}
             </div>
@@ -435,6 +589,7 @@ export default function Editor({ bookId, page }) {
           <label>Line darkness <span>{settings.lineStrength.toFixed(1)}×</span>
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
+          <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>
           <label className="check"><input type="checkbox" checked={settings.fillNumbers} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Fill covers the printed codes</label>
           <label>Detail
             <select value={settings.quality} onChange={(e) => updateSettings({ quality: +e.target.value })}>
@@ -448,7 +603,8 @@ export default function Editor({ bookId, page }) {
             <button className="pill danger" onClick={() => { if (confirm('Erase all coloring on this page?')) p?.clearPaint(); }}><Icon.trash /> Clear page</button>
           </div>
           <p className="muted small">
-            Tap a filled shape again with the same color to clear it. Two-finger tap undoes, three-finger tap redoes.
+            Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. It only paints shapes with the selected number; two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            Numbers on the swatches count the shapes left for that color (the app reads the printed numbers, and gets more accurate as you color).
             Palette: {paletteSource === 'detected' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
           </p>
         </div>

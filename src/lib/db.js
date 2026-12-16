@@ -77,6 +77,9 @@ export const DEFAULT_SETTINGS = {
   threshold: 240,      // brightness below which a pixel counts as a line for fills
   gap: 2,              // closes small breaks in faint scanned lines so fills don't leak
   fillNumbers: true,   // fills also cover the little printed codes
+  fillTouching: true,  // a fill also colors touching shapes that have the same number
+  mode: 'fill',        // 'fill' = tap a shape, 'brush' = drag to color
+  brush: 'm',          // brush size: s / m / l
   quality: 2800,       // working resolution (long edge in px)
   v: 2,                // settings version
 };

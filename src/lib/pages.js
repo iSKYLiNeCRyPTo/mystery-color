@@ -1,5 +1,5 @@
 import { dbGet, dbPut, dbAll, dbKeys, newId, requestPersistence } from './db.js';
-import { openPdf, renderPdfPage } from './pdf.js';
+import { openPdf, renderPdfPage, makeHiResSampler } from './pdf.js';
 import { blobToCanvas, makeThumb } from './imageproc.js';
 
 export const pageKey = (bookId, n) => `${bookId}:${n}`;
@@ -94,4 +94,12 @@ export function getThumb(book, n) {
       pump();
     });
   });
+}
+
+/** Sharper crop provider for code reading (PDF books only). */
+export async function hiResSampler(book, n, workW, workH) {
+  if (book.kind !== 'pdf') return null;
+  const blob = await dbGet('files', book.id);
+  const doc = await openPdf(book.id, blob);
+  return makeHiResSampler(doc, n, workW, workH);
 }

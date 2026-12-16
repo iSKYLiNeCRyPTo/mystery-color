@@ -1,0 +1,414 @@
+// Reading the printed codes (1-9, 0, A, B, ...) inside each shape.
+//
+// 1. Shapes: every open area between the lines gets a region id.
+// 2. Codes: small marks that don't touch the line network. Each one is
+//    cropped from a sharper render of the page when available, normalized
+//    to a 20x28 grid and compared with font-drawn reference characters.
+// 3. Two shape checks fix this font's look-alikes (1 vs 4, 8 vs B).
+// 4. Shapes you've already filled with a swatch's color become confirmed
+//    examples of what that code looks like on this page; remaining codes are
+//    matched against them first. Recognition gets better as you color.
+
+import { floodFill } from './fill.js';
+import { dilate } from './imageproc.js';
+
+const GW = 20, GH = 28;              // normalized glyph grid
+const BASE = 2800;                   // sizes below were measured at this long edge
+
+// ------------------------------------------------------------------ helpers
+
+function resizeArea(src, sw, sh, dw, dh) {
+  const out = new Float32Array(dw * dh);
+  const fx = sw / dw, fy = sh / dh;
+  for (let y = 0; y < dh; y++) {
+    const y0 = y * fy, y1 = y0 + fy;
+    for (let x = 0; x < dw; x++) {
+      const x0 = x * fx, x1 = x0 + fx;
+      let acc = 0, wsum = 0;
+      for (let sy = Math.floor(y0); sy < Math.min(sh, Math.ceil(y1)); sy++) {
+        const wy = Math.min(y1, sy + 1) - Math.max(y0, sy);
+        if (wy <= 0) continue;
+        for (let sx = Math.floor(x0); sx < Math.min(sw, Math.ceil(x1)); sx++) {
+          const wx = Math.min(x1, sx + 1) - Math.max(x0, sx);
+          if (wx <= 0) continue;
+          acc += src[sy * sw + sx] * wx * wy;
+          wsum += wx * wy;
+        }
+      }
+      out[y * dw + x] = wsum ? acc / wsum : 0;
+    }
+  }
+  return out;
+}
+
+const GK = (() => {
+  const s = 1.2, k = [];
+  let sum = 0;
+  for (let i = -2; i <= 2; i++) { const v = Math.exp(-(i * i) / (2 * s * s)); k.push(v); sum += v; }
+  return k.map((v) => v / sum);
+})();
+
+function blur(g, w, h) {
+  const t = new Float32Array(w * h), o = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let a = 0;
+    for (let k = -2; k <= 2; k++) { const xx = Math.min(w - 1, Math.max(0, x + k)); a += g[y * w + xx] * GK[k + 2]; }
+    t[y * w + x] = a;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let a = 0;
+    for (let k = -2; k <= 2; k++) { const yy = Math.min(h - 1, Math.max(0, y + k)); a += t[yy * w + x] * GK[k + 2]; }
+    o[y * w + x] = a;
+  }
+  return o;
+}
+
+/**
+ * ink: Float32Array (w*h), bigger = darker. Returns { vec, aspect, waist, span }
+ * or null. vec is a unit vector (zero mean) of the blurred 20x28 grid.
+ */
+export function describeGlyph(ink, w, h) {
+  const pos = [];
+  for (let i = 0; i < ink.length; i++) if (ink[i] > 0) pos.push(ink[i]);
+  if (pos.length < 6) return null;
+  pos.sort((a, b) => a - b);
+  const p95 = Math.max(1e-6, pos[Math.floor(pos.length * 0.95)]);
+  const n = new Float32Array(ink.length);
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = Math.min(1, ink[y * w + x] / p95);
+    n[y * w + x] = v;
+    if (v > 0.3) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) return null;
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  if (bh < 4) return null;
+  const crop = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) crop[y * bw + x] = n[(y + y0) * w + x + x0];
+
+  // Shape checks on the binary glyph.
+  let lw = 0, span = 0;
+  {
+    const L = new Array(bh).fill(NaN);
+    for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (crop[y * bw + x] > 0.35) { L[y] = x; break; }
+    const rng = (a, b, fn) => { let r = fn === 'min' ? Infinity : -Infinity; for (let y = a; y < b; y++) if (!Number.isNaN(L[y])) r = fn === 'min' ? Math.min(r, L[y]) : Math.max(r, L[y]); return r; };
+    const a = Math.floor(bh * 0.15), b = Math.floor(bh * 0.4), c = Math.floor(bh * 0.6), d = Math.floor(bh * 0.85);
+    const mid = rng(b, c, 'max'), edge = Math.min(rng(a, b, 'min'), rng(c, d, 'min'));
+    lw = Number.isFinite(mid) && Number.isFinite(edge) ? (mid - edge) / bw : 0;
+    for (let y = Math.floor(bh * 0.55); y < Math.floor(bh * 0.85); y++) {
+      let f = -1, l = -1;
+      for (let x = 0; x < bw; x++) if (crop[y * bw + x] > 0.35) { if (f < 0) f = x; l = x; }
+      if (f >= 0) span = Math.max(span, (l - f + 1) / bw);
+    }
+  }
+
+  const s = Math.min(GW / bw, GH / bh);
+  const nw = Math.max(1, Math.round(bw * s)), nh = Math.max(1, Math.round(bh * s));
+  const small = resizeArea(crop, bw, bh, nw, nh);
+  const grid = new Float32Array(GW * GH);
+  const ox = (GW - nw) >> 1, oy = (GH - nh) >> 1;
+  for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) grid[(y + oy) * GW + x + ox] = small[y * nw + x];
+  const g = blur(grid, GW, GH);
+  let mean = 0;
+  for (const v of g) mean += v;
+  mean /= g.length;
+  let norm = 0;
+  for (let i = 0; i < g.length; i++) { g[i] -= mean; norm += g[i] * g[i]; }
+  norm = Math.sqrt(norm);
+  if (!norm) return null;
+  for (let i = 0; i < g.length; i++) g[i] /= norm;
+  return { vec: g, aspect: bw / bh, waist: lw, span };
+}
+
+function dot(a, b) {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s;
+}
+
+// Font-drawn reference characters (computed once per set of codes).
+const templateCache = new Map();
+function templatesFor(codes) {
+  const key = codes.join('');
+  if (templateCache.has(key)) return templateCache.get(key);
+  const fonts = ['Arial', 'Helvetica', 'sans-serif'];
+  const out = codes.map(() => []);
+  for (const font of fonts) {
+    for (const size of [16, 22]) {
+      const big = document.createElement('canvas');
+      big.width = big.height = size * 4;
+      const bctx = big.getContext('2d', { willReadFrequently: true });
+      const small = document.createElement('canvas');
+      small.width = small.height = Math.round((size * 4) / 3);
+      const sctx = small.getContext('2d', { willReadFrequently: true });
+      codes.forEach((ch, ci) => {
+        bctx.fillStyle = '#000';
+        bctx.fillRect(0, 0, big.width, big.height);
+        bctx.fillStyle = '#fff';
+        bctx.textBaseline = 'top';
+        bctx.font = `${size * 3}px ${font}`;
+        bctx.fillText(ch, size / 2, size / 4);
+        sctx.clearRect(0, 0, small.width, small.height);
+        sctx.imageSmoothingQuality = 'high';
+        sctx.drawImage(big, 0, 0, small.width, small.height);
+        const d = sctx.getImageData(0, 0, small.width, small.height).data;
+        const ink = new Float32Array(small.width * small.height);
+        for (let i = 0; i < ink.length; i++) ink[i] = d[i * 4];
+        const g = describeGlyph(ink, small.width, small.height);
+        if (g) out[ci].push(g.vec);
+      });
+    }
+  }
+  templateCache.set(key, out);
+  return out;
+}
+
+// ------------------------------------------------------------------ analysis
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/**
+ * Find shapes and the codes printed in them.
+ *   gray, W, H   working-resolution page
+ *   barrier      the fill barrier (1 = line)
+ *   gap          the line-gap setting used for the barrier
+ *   codes        palette codes in order, e.g. ['1', ..., 'C']
+ *   hiRes        optional async (x, y, w, h) => { data: Uint8 gray, w, h }
+ *                giving a sharper crop of that working-res rectangle
+ */
+export async function analyzePage({ gray, W, H, barrier, gap, codes, hiRes, onProgress }) {
+  const N = W * H;
+  const f = Math.max(W, H) / BASE;
+
+  // 1. Regions.
+  const region = new Int32Array(N);
+  const regions = [null];
+  for (let i = 0; i < N; i++) {
+    if (barrier[i] || region[i]) continue;
+    const id = regions.length;
+    const r = floodFill(barrier, region, W, H, i % W, (i / W) | 0, id);
+    regions.push({ id, area: r.count, x0: r.minX, y0: r.minY, x1: r.maxX, y1: r.maxY, seed: i, glyphs: [] });
+  }
+  await tick();
+
+  // 2. Code marks: small dark components that don't touch the line network.
+  const dark = new Uint8Array(N);
+  for (let i = 0; i < N; i++) dark[i] = gray[i] < 240 ? 1 : 0;
+  dilate(dark, W, H, 1);
+  const open = new Uint8Array(N);
+  for (let i = 0; i < N; i++) open[i] = dark[i] ? 0 : 1; // floodFill fills where block == 0
+  const comp = new Int32Array(N);
+  const glyphs = [];
+  const minH = 9 * f, maxH = 34 * f, minW = 4 * f, maxW = 34 * f, maxY = H * 0.94;
+  let next = 1;
+  for (let i = 0; i < N; i++) {
+    if (!dark[i] || comp[i]) continue;
+    const r = floodFill(open, comp, W, H, i % W, (i / W) | 0, next);
+    const w = r.maxX - r.minX + 1, h = r.maxY - r.minY + 1;
+    if (h >= minH && h <= maxH && w >= minW && w <= maxW && r.minY < maxY) {
+      glyphs.push({ id: next, x: r.minX, y: r.minY, w, h, region: 0 });
+    }
+    next++;
+  }
+  await tick();
+
+  // Which shape each mark sits in: most common region id in a ring around it.
+  const ring = gap + 3;
+  for (const g of glyphs) {
+    const counts = new Map();
+    const add = (x, y) => {
+      if (x < 0 || y < 0 || x >= W || y >= H) return;
+      const id = region[y * W + x];
+      if (id) counts.set(id, (counts.get(id) || 0) + 1);
+    };
+    const xa = g.x - ring, xb = g.x + g.w + ring, ya = g.y - ring, yb = g.y + g.h + ring;
+    for (let x = xa; x <= xb; x += 2) { add(x, ya); add(x, yb); }
+    for (let y = ya; y <= yb; y += 2) { add(xa, y); add(xb, y); }
+    let best = 0, bc = 0;
+    for (const [id, c] of counts) if (c > bc) { bc = c; best = id; }
+    g.region = best;
+  }
+
+  // 3. Describe each mark (sharper crop if we can get one).
+  const templates = templatesFor(codes);
+  let done = 0;
+  for (const g of glyphs) {
+    let ink, w, h;
+    if (hiRes) {
+      const c = await hiRes(g.x - 1, g.y - 1, g.w + 2, g.h + 2);
+      w = c.w; h = c.h;
+      ink = new Float32Array(w * h);
+      const sx = (g.w + 2) / w, sy = (g.h + 2) / h;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        // keep only pixels of this mark (its low-res mask, grown by one pixel)
+        const lx = Math.min(W - 1, Math.max(0, Math.floor(g.x - 1 + x * sx)));
+        const ly = Math.min(H - 1, Math.max(0, Math.floor(g.y - 1 + y * sy)));
+        let inMark = false;
+        for (let dy = -1; dy <= 1 && !inMark; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = lx + dx, yy = ly + dy;
+          if (xx >= 0 && yy >= 0 && xx < W && yy < H && comp[yy * W + xx] === g.id) { inMark = true; break; }
+        }
+        ink[y * w + x] = inMark ? Math.max(0, 250 - c.data[y * w + x]) : 0;
+      }
+    } else {
+      w = g.w; h = g.h;
+      ink = new Float32Array(w * h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = (g.y + y) * W + g.x + x;
+        ink[y * w + x] = comp[i] === g.id ? Math.max(0, 250 - gray[i]) : 0;
+      }
+    }
+    const desc = describeGlyph(ink, w, h);
+    if (desc) {
+      Object.assign(g, desc);
+      // template match: best variant per code
+      const scores = templates.map((vs) => vs.reduce((m, v) => Math.max(m, dot(v, desc.vec)), -1));
+      let best = 0;
+      for (let c = 1; c < scores.length; c++) if (scores[c] > scores[best]) best = c;
+      g.tpl = applyRules(best, desc, codes);
+      const sorted = [...scores].sort((a, b) => b - a);
+      g.tplMargin = sorted[0] - (sorted[1] ?? 0);
+    }
+    if (++done % 40 === 0) { onProgress?.(done / glyphs.length); await tick(); }
+  }
+
+  const kept = glyphs.filter((g) => g.vec && g.region);
+  for (const g of kept) regions[g.region].glyphs.push(g);
+  return { W, H, region, regions, glyphs: kept, codes: [...codes] };
+}
+
+function applyRules(ci, d, codes) {
+  const code = codes[ci];
+  const i1 = codes.indexOf('1'), i4 = codes.indexOf('4'), i8 = codes.indexOf('8'), iB = codes.indexOf('B');
+  // This font's 1 has a flag that looks a bit like a 4; a real 4 is wider
+  // and has a full-width crossbar.
+  if ((code === '1' || code === '4') && i1 >= 0 && i4 >= 0) return d.aspect > 0.55 && d.span > 0.75 ? i4 : i1;
+  // 8 pinches in on its left side; B has a straight stem.
+  if ((code === '8' || code === 'B') && i8 >= 0 && iB >= 0) return d.waist > 0.23 ? i8 : iB;
+  return ci;
+}
+
+// ------------------------------------------------------------------ status
+
+/**
+ * Work out each shape's code and which shapes still need color.
+ * paint: RGBA of the paint layer; palette: [{code, color}].
+ * Returns { regionCode: Int16Array(per region, -1 unknown), filled: Uint8Array,
+ *           remaining: Map(code -> [region ids]), done: Set(code) }.
+ */
+export function codeStatus(an, paint, palette) {
+  const { regions, W } = an;
+  const nR = regions.length;
+  const filled = new Uint8Array(nR);
+  const paintedCode = new Int16Array(nR).fill(-1);
+  const hexOf = (p) => '#' + [paint[p], paint[p + 1], paint[p + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+  const colorIndex = new Map(palette.map((s, i) => [s.color.toLowerCase(), i]));
+
+  // Is each shape painted, and with which swatch? (sample a grid of pixels)
+  for (let r = 1; r < nR; r++) {
+    const R = regions[r];
+    const stepX = Math.max(1, Math.floor((R.x1 - R.x0 + 1) / 8)), stepY = Math.max(1, Math.floor((R.y1 - R.y0 + 1) / 8));
+    let inside = 0, painted = 0;
+    const votes = new Map();
+    for (let y = R.y0; y <= R.y1; y += stepY) for (let x = R.x0; x <= R.x1; x += stepX) {
+      const i = y * W + x;
+      if (an.region[i] !== r) continue;
+      inside++;
+      const p = i * 4;
+      if (paint[p + 3] > 0) {
+        painted++;
+        const ci = colorIndex.get(hexOf(p));
+        if (ci !== undefined) votes.set(ci, (votes.get(ci) || 0) + 1);
+      }
+    }
+    if (!inside) {
+      // tiny shape: check its seed pixel
+      const p = R.seed * 4;
+      inside = 1;
+      if (paint[p + 3] > 0) { painted = 1; const ci = colorIndex.get(hexOf(p)); if (ci !== undefined) votes.set(ci, 1); }
+    }
+    filled[r] = painted / inside >= 0.5 ? 1 : 0;
+    let best = -1, bc = 0;
+    for (const [ci, c] of votes) if (c > bc) { bc = c; best = ci; }
+    if (filled[r] && best >= 0) paintedCode[r] = best;
+  }
+
+  // Confirmed examples: marks inside shapes painted with a swatch color.
+  const examples = [];
+  for (let r = 1; r < nR; r++) {
+    if (paintedCode[r] < 0) continue;
+    for (const g of regions[r].glyphs) examples.push({ vec: g.vec, code: paintedCode[r] });
+  }
+
+  const glyphCode = (g) => {
+    if (examples.length) {
+      let best = -1, bestS = -1, other = -1;
+      for (const e of examples) {
+        const s = dot(e.vec, g.vec);
+        if (s > bestS) {
+          if (best >= 0 && e.code !== best) other = Math.max(other, bestS);
+          bestS = s; best = e.code;
+        } else if (e.code !== best && s > other) other = s;
+      }
+      if (bestS >= 0.82 && bestS - other >= 0.02) return best;
+    }
+    return g.tpl ?? -1;
+  };
+
+  const regionCode = new Int16Array(nR).fill(-1);
+  for (let r = 1; r < nR; r++) {
+    if (paintedCode[r] >= 0) { regionCode[r] = paintedCode[r]; continue; }
+    const gs = regions[r].glyphs;
+    if (!gs.length) continue;
+    const votes = new Map();
+    for (const g of gs) { const c = glyphCode(g); if (c >= 0) votes.set(c, (votes.get(c) || 0) + 1); }
+    let best = -1, bc = 0;
+    for (const [c, n] of votes) if (n > bc) { bc = n; best = c; }
+    regionCode[r] = best;
+  }
+
+  const remaining = new Map(palette.map((s) => [s.code, []]));
+  const anyFilled = new Set();
+  for (let r = 1; r < nR; r++) {
+    const c = regionCode[r];
+    if (c < 0 || c >= palette.length) continue;
+    if (filled[r]) anyFilled.add(palette[c].code);
+    else remaining.get(palette[c].code).push(r);
+  }
+  const done = new Set();
+  for (const [code, list] of remaining) if (!list.length && anyFilled.has(code)) done.add(code);
+  return { regionCode, filled, remaining, done, examples: examples.length };
+}
+
+/** Region ids that touch region r across a line (within `reach` px). */
+export function neighbours(an, barrier, r, reach) {
+  const { region, W, H } = an;
+  const R = an.regions[r];
+  const out = new Set();
+  const look = (i, step, maxSteps, x0, y0, dx, dy) => {
+    let x = x0, y = y0;
+    for (let s = 1; s <= maxSteps; s++) {
+      x += dx; y += dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) return;
+      const j = y * W + x;
+      if (barrier[j]) continue;
+      const id = region[j];
+      if (id && id !== r) out.add(id);
+      return;
+    }
+  };
+  for (let y = R.y0; y <= R.y1; y++) {
+    for (let x = R.x0; x <= R.x1; x++) {
+      const i = y * W + x;
+      if (region[i] !== r) continue;
+      // only edge pixels
+      if (x > 0 && x < W - 1 && y > 0 && y < H - 1 &&
+          region[i - 1] === r && region[i + 1] === r && region[i - W] === r && region[i + W] === r) continue;
+      look(i, 1, reach, x, y, 1, 0);
+      look(i, 1, reach, x, y, -1, 0);
+      look(i, 1, reach, x, y, 0, 1);
+      look(i, 1, reach, x, y, 0, -1);
+    }
+  }
+  return out;
+}

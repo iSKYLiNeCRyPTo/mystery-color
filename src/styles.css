@@ -115,6 +115,30 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .layer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .layer.lines { mix-blend-mode: multiply; pointer-events: none; }
 .layer.smooth-layer { display: none; pointer-events: none; }
+.layer.hint-layer { pointer-events: none; opacity: 0; }
+.stage.hinting .layer.hint-layer { animation: hintPulse 1.1s ease-in-out infinite; }
+@keyframes hintPulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.stage.smooth .layer.hint-layer { display: none; }
+.stage.glide { transition: transform .4s cubic-bezier(.2, .8, .2, 1); }
+.reading-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-left: 8px; white-space: nowrap; }
+.spinner.sm { width: 12px; height: 12px; border-width: 2px; }
+.hint-btn { position: absolute; left: 6px; bottom: 84px; width: 56px; height: 64px; border-radius: 18px; border: 0; background: rgba(44, 44, 46, .94); color: #ffd93d; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; font-weight: 600; box-shadow: 0 4px 16px rgba(0, 0, 0, .45); }
+.hint-btn span { color: var(--text); }
+.hint-btn:disabled { opacity: .35; }
+.swatch { position: relative; }
+.swatch.done { opacity: .45; }
+.swatch-badge { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #fff; color: #111; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; box-shadow: 0 1px 3px rgba(0, 0, 0, .5); pointer-events: none; }
+.swatch-badge.done { background: #34c759; color: #fff; }
+.swatches { padding-top: 8px; }
+.mode-box { display: flex; align-items: center; gap: 6px; flex: none; }
+.mode-toggle { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 3px; }
+.mode-toggle button { display: flex; flex-direction: column; align-items: center; gap: 1px; border: 0; background: transparent; border-radius: 11px; padding: 4px 10px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.mode-toggle button.on { background: var(--accent); color: #fff; }
+.brush-sizes { display: flex; flex-direction: column; gap: 2px; }
+.brush-sizes button { width: 26px; height: 20px; border: 0; border-radius: 6px; background: transparent; display: grid; place-items: center; }
+.brush-sizes button span { border-radius: 50%; background: var(--muted); display: block; }
+.brush-sizes button.on span { background: #fff; box-shadow: 0 0 0 2px var(--accent); }
+.canvas-area.brush { cursor: cell; }
 .stage.smooth .layer.paint, .stage.smooth .layer.lines { visibility: hidden; }
 .stage.smooth .layer.smooth-layer { display: block; }
 
@@ -127,7 +151,7 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .smooth-btn.glow { border-color: #ffd93d; box-shadow: 0 0 0 3px rgba(255, 217, 61, .25); animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 7px rgba(255, 217, 61, .08); } }
 
-.undo-dock { position: absolute; left: 16px; bottom: calc(var(--safe-b) + 92px); display: flex; align-items: flex-end; gap: 10px; z-index: 4; }
+.undo-dock { position: absolute; left: 16px; z-index: 4; bottom: calc(var(--safe-b) + 92px); display: flex; align-items: flex-end; gap: 10px; z-index: 4; }
 .undo-big { width: 68px; height: 68px; border-radius: 50%; border: 0; background: rgba(44, 44, 46, .94); color: #fff; display: grid; place-items: center; box-shadow: 0 6px 22px rgba(0, 0, 0, .5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .undo-big:active:not(:disabled) { transform: scale(.94); background: var(--accent); }
 .redo-small { width: 46px; height: 46px; border-radius: 50%; border: 0; background: rgba(44, 44, 46, .94); display: grid; place-items: center; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); }
@@ -176,7 +200,8 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 }
 
 @media (max-width: 640px) {
-  .save-state, .zoom-chip, .progress-bar { display: none; }
+  .save-state, .zoom-chip, .progress-bar, .reading-chip { display: none; }
+  .mode-toggle button span { display: none; }
   .smooth-btn { padding: 0 10px; }
   .undo-big { width: 58px; height: 58px; }
   .palette-actions .pill { padding: 0 10px; }
