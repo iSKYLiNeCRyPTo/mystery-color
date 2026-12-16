@@ -100,16 +100,19 @@ export class Painter {
     const token = (this.pageToken = (this.pageToken || 0) + 1);
     const FW = pageCanvas.width, FH = pageCanvas.height;
     const photo = !!pageOpts.photo;
+    // An extra page (cover, intro, answers): shown exactly as uploaded, no
+    // cleanup, crop or redraw.
+    const asIs = !!pageOpts.asIs;
     // The full page as printed: the color key is read from this (before any
     // crop), so every code keeps its color.
     const pageData = pageCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, FW, FH);
     // Lines and numbers come from a cleaned copy (solid instead of dotted).
-    const fullLine = photo ? pageData : cleanScan(pageData);
+    const fullLine = photo || asIs ? pageData : cleanScan(pageData);
     const fullGray = toGray(fullLine);
     const fullPrint = photo ? fullGray : toGray(pageData); // for reading the numbers
     const gap = (settings.gap ?? 1) + (photo ? 1 : 0);
     let clean = null;
-    if (pageOpts.prepare) {
+    if (pageOpts.prepare && !asIs) {
       try {
         clean = await pageOpts.prepare({
           gray: fullGray, print: fullPrint === fullGray ? null : fullPrint, W: FW, H: FH,
@@ -123,6 +126,7 @@ export class Painter {
     }
 
     this.photo = photo;
+    this.asIs = asIs;
     this.settings = { ...settings };
     this.pageData = pageData;
     this.fullW = FW;
@@ -253,6 +257,7 @@ export class Painter {
     // Photo pages were darkened at import (that keeps fills inside the
     // lines), so on screen their lines are drawn softer: dark gray, not black.
     const k = this.photo ? this.settings.lineStrength * 0.3 : this.settings.lineStrength / 2.2;
+    if (this.asIs) { this.lctx.putImageData(this.lineData, 0, 0); return; } // exactly as uploaded
     if (!this.trace) {
       makeLineImage(this.lineData, k, out);
       this.lctx.putImageData(out, 0, 0);

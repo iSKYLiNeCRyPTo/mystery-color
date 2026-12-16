@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
-import { loadPageCanvas, pageKey, hiResSampler, stepPage } from '../lib/pages.js';
+import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from '../lib/pages.js';
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { detectKeyPalette } from '../lib/key.js';
@@ -233,13 +233,15 @@ export default function Editor({ bookId, page }) {
         const p = painterRef.current;
         // Clean page: cropped to the picture (the key is read from the full
         // page first), lines redrawn as even strokes. Worked out once per page.
-        const prepare = s.redraw !== false
+        // Cover, intro and answer pages are shown exactly as uploaded.
+        const asIs = b.kind === 'pdf' && !isColoringPage(b, page);
+        const prepare = s.redraw !== false && !asIs
           ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); })
           : null;
         // A saved image of a page (not a camera photo) is cleaned like a
         // scanned book page.
         const photo = b.kind === 'photos' && !b.photoInfo?.[page]?.digital;
-        const ok = await p.setPage(canvas, s, { photo, prepare });
+        const ok = await p.setPage(canvas, s, { photo, prepare, asIs });
         canvas.width = canvas.height = 0;
         if (!ok || cancelled) return;
 
@@ -276,6 +278,7 @@ export default function Editor({ bookId, page }) {
         setPaletteSource(source);
         if (pal.length) setColor(pal[0].color);
         setLoading(null);
+        if (asIs) return; // nothing to read on an extra page
         runAnalysis();
         if (!seenHint()) {
           showToast('Tap a shape to fill it, or switch to Brush to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
