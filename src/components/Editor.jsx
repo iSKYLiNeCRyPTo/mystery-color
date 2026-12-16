@@ -677,7 +677,7 @@ export default function Editor({ bookId, page }) {
             <small>Applies when a page is opened.</small>
           </label>
           <div className="settings-row">
-            <button className="pill danger" onClick={() => { if (confirm('Erase all coloring on this page?')) p?.clearPaint(); }}><Icon.trash /> Clear page</button>
+            <button className="pill danger" onClick={() => { if (confirm('Erase all coloring on this page?')) { if (smooth) toggleSmooth(false); p?.clearPaint(); measure(false); } }}><Icon.trash /> Clear page</button>
           </div>
           <p className="muted small">
             Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
