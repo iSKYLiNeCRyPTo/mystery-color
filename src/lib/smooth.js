@@ -21,10 +21,15 @@ export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, whit
   const paint = paintCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
   // Shapes without a printed number are meant to stay white: treat them as
   // painted white, so their dividers disappear too.
+  // Only their open paper counts: the lines around them are settled below, so
+  // a shape that still waits for its color keeps its whole outline next to them.
+  const plain = white ? new Uint8Array(N) : null;
   if (white) {
     for (let i = 0; i < N; i++) {
       const p = i * 4;
-      if (white[i] && paint[p + 3] < 128) { paint[p] = paint[p + 1] = paint[p + 2] = 255; paint[p + 3] = 255; }
+      if (white[i] && !barrier[i] && paint[p + 3] < 128) {
+        paint[p] = paint[p + 1] = paint[p + 2] = 255; paint[p + 3] = 255; plain[i] = 1;
+      }
     }
   }
   const line = lineCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
@@ -82,7 +87,9 @@ export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, whit
     const p = i * 4;
     let src = -1;
     if (paint[p + 3] >= 128) src = i;
-    else if (barrier[i] && distP[i] !== INF && distP[i] <= distU[i]) { src = owner[i]; seam[i] = 1; }
+    else if (barrier[i] && distP[i] !== INF
+      // Plain white yields the line to an uncolored shape; real paint takes its side.
+      && (plain && plain[owner[i]] ? distU[i] === INF : distP[i] <= distU[i])) { src = owner[i]; seam[i] = 1; }
 
     if (src >= 0) {
       const s = src * 4, a = paint[s + 3] / 255;
