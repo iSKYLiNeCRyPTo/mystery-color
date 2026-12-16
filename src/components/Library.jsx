@@ -193,9 +193,10 @@ export default function Library() {
         </>
       )}
 
-      {usage && tab === 'books' && (
+      {tab === 'books' && (
         <p className="muted footnote">
-          Using {formatSize(usage.usage)} of storage on this device.
+          {usage && <>Using {formatSize(usage.usage)} of storage on this device. </>}
+          Version {__BUILD__}
         </p>
       )}
     </div>
