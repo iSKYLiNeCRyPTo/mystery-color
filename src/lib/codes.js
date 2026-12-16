@@ -295,6 +295,7 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
         }
         ink[y * w + x] = inMark ? Math.max(0, 250 - c.data[y * w + x]) : 0;
       }
+      g.hi = { ink, w, h }; // the sharp print of this mark, for drawing it as printed
     } else {
       w = g.w; h = g.h;
       ink = new Float32Array(w * h);
@@ -537,7 +538,7 @@ export function confidentGlyphs(an, palette) {
     const reg = an.regions[g.region];
     const ok = (sureRead(g) || read.sure.has(g)) && g.h >= medH * 0.6 && g.h <= medH * 1.6 &&
       inKey.has(code) && reg && !reg.glyphs.some((o) => o.tpl !== g.tpl);
-    (ok ? out : rest).push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region });
+    (ok ? out : rest).push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region, hi: g.hi || null });
   }
   // The numbers that stay as printed (not read for sure)
   out.rest = rest;
@@ -655,7 +656,10 @@ export function pageReads(an) {
     const mw = sizeW[g.tpl], mh = sizeH[g.tpl];
     if (Math.abs(g.w - mw) > Math.max(2, mw * 0.25) || Math.abs(g.h - mh) > Math.max(2, mh * 0.2)) return;
     if (g.scores && looksAbsent(g)) return;
-    if (r.best < simBar || r.best - r.second < 0.1) return;
+    if (r.best < simBar) return;
+    // a narrower lead is enough when the font reading agrees well too
+    const lead = r.best - r.second;
+    if (lead < 0.1 && !(lead >= 0.05 && g.tplScore >= 0.7 && r.best >= typical - 0.06)) return;
     sure.add(g);
   });
   return { sure, stats: { typical, simBar, valid: [...valid], count: [...count] } };

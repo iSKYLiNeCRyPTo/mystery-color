@@ -665,6 +665,9 @@ export default function Editor({ bookId, page }) {
           <label className="check"><input type="checkbox" checked={settings.fillNumbers} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Fill covers the printed codes</label>
           <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Highlight the spots left for the picked color</label>
           <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
+          {settings.redraw !== false && (
+            <label className="check"><input type="checkbox" checked={!!settings.showOriginal} onChange={(e) => updateSettings({ showOriginal: e.target.checked })} /> Show the original lines and numbers (fills still follow the clean lines)</label>
+          )}
           <label>Detail
             <select value={settings.quality} onChange={(e) => updateSettings({ quality: +e.target.value })}>
               <option value={2000}>Standard (faster)</option>

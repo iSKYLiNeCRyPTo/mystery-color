@@ -155,6 +155,7 @@ export class Painter {
     this.retyped = null;
     this.retypeMask = null;
     this.rawMarks = null;
+    this.sharpMarks = null;
     this.focusHide = null;
     this.focusHideRegion = null;
     this.focusSig = null;
@@ -248,7 +249,10 @@ export class Painter {
     const prev = this.settings;
     this.settings = { ...next };
     if (!this.W) return;
-    if (prev.lineStrength !== next.lineStrength) this.updateLines();
+    if (prev.lineStrength !== next.lineStrength || !!prev.showOriginal !== !!next.showOriginal) {
+      this.updateLines();
+      if (this.locked) this.setSmooth(true);
+    }
     if (prev.threshold !== next.threshold || prev.gap !== next.gap) this.updateBarrier();
   }
 
@@ -258,7 +262,9 @@ export class Painter {
     // lines), so on screen their lines are drawn softer: dark gray, not black.
     const k = this.photo ? this.settings.lineStrength * 0.3 : this.settings.lineStrength / 2.2;
     if (this.asIs) { this.lctx.putImageData(this.lineData, 0, 0); return; } // exactly as uploaded
-    if (!this.trace) {
+    // "Show the original page": the printed lines and numbers (made solid)
+    // are what you see, while fills still stop at the clean redrawn lines.
+    if (!this.trace || this.settings.showOriginal) {
       makeLineImage(this.lineData, k, out);
       this.lctx.putImageData(out, 0, 0);
       return;
@@ -305,6 +311,26 @@ export class Painter {
     this.lctx.putImageData(out, 0, 0);
     const tone = Math.max(0, Math.min(200, Math.round(255 - 235 * k)));
     this.strokeTrace(this.lctx, `rgb(${tone},${tone},${tone})`);
+    if (this.sharpMarks) {
+      // the unsure numbers, from their sharp print, in the same ink tone
+      const v = Math.max(0, Math.min(200, Math.round(255 - 245 * k)));
+      const tmp = this._tint || (this._tint = makeCanvas(1, 1));
+      const ctx = this.lctx;
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      for (const m of this.sharpMarks) {
+        if (hideRegion && hideRegion[m.region]) continue;
+        tmp.width = m.canvas.width; tmp.height = m.canvas.height;
+        const tc = tmp.getContext('2d');
+        tc.drawImage(m.canvas, 0, 0);
+        tc.globalCompositeOperation = 'source-in';
+        tc.fillStyle = `rgb(${v},${v},${v})`;
+        tc.fillRect(0, 0, tmp.width, tmp.height);
+        ctx.drawImage(tmp, m.x, m.y, m.w, m.h);
+      }
+      ctx.restore();
+    }
     if (this.retyped) {
       const ctx = this.lctx;
       ctx.save();
@@ -393,7 +419,47 @@ export class Painter {
       inkCache.set(key, n);
       return n;
     };
+    // Numbers not read for sure but with a sharp print (PDF pages): drawn
+    // from that sharp print, scaled down smoothly, so they read like the
+    // book's own numbers instead of a smudge of the faint scan.
+    this.sharpMarks = [];
+    let sharpMask = this.retypeMask;
     for (const g of others) {
+      if (!g.hi) continue;
+      const { ink, w, h } = g.hi;
+      let peak = 0;
+      for (let i = 0; i < ink.length; i++) if (ink[i] > peak) peak = ink[i];
+      if (peak < 20) continue;
+      const cv = makeCanvas(w, h), cx = cv.getContext('2d');
+      const img = cx.createImageData(w, h);
+      // thicken the strokes by about one page pixel (the sharp print is
+      // finer than the clean font), then make the ink solid
+      const r = Math.max(1, Math.round(w / (g.w + 2) * 0.6));
+      const grown = new Float32Array(ink.length);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let m = 0;
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && dx * dx + dy * dy <= r * r && ink[yy * w + xx] > m) m = ink[yy * w + xx];
+        }
+        grown[y * w + x] = m;
+      }
+      for (let i = 0; i < ink.length; i++) {
+        const t = grown[i] / peak;
+        const a = t <= 0.15 ? 0 : t >= 0.4 ? 1 : (t - 0.15) / 0.25;
+        img.data[i * 4 + 3] = Math.round(a * 255);
+      }
+      cx.putImageData(img, 0, 0);
+      this.sharpMarks.push({ x: g.x - 1, y: g.y - 1, w: g.w + 2, h: g.h + 2, canvas: cv, region: g.region });
+      if (!sharpMask) sharpMask = this.retypeMask = new Uint8Array(W * H);
+      for (let y = Math.max(0, g.y - 1); y < Math.min(H, g.y + g.h + 1); y++) {
+        for (let x = Math.max(0, g.x - 1); x < Math.min(W, g.x + g.w + 1); x++) if (keep[y * W + x] === 1) sharpMask[y * W + x] = 1;
+      }
+      g.drawn = true;
+    }
+    if (!this.sharpMarks.length) this.sharpMarks = null;
+    for (const g of others) {
+      if (g.drawn) continue;
       const x0 = Math.max(0, g.x - 1), y0 = Math.max(0, g.y - 1);
       const x1 = Math.min(W, g.x + g.w + 1), y1 = Math.min(H, g.y + g.h + 1);
       let lo0 = 255, paper = 0;
