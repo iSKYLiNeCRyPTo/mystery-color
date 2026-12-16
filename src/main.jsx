@@ -7,8 +7,8 @@ import { registerSW } from 'virtual:pwa-register';
 
 // Pick up new versions automatically (the page reloads once a new version
 // is ready; coloring is saved continuously, so nothing is lost).
-// An installed app is rarely reloaded, so also look for a new version when it
-// comes back to the screen and every half hour while it stays open.
+// Look for a new version on start, when the app comes back to the screen and
+// every half hour while it stays open (an installed app is rarely reloaded).
 registerSW({
   immediate: true,
   onRegisteredSW(swUrl, reg) {
@@ -17,6 +17,7 @@ registerSW({
       if (!navigator.onLine || reg.installing) return;
       reg.update().catch(() => {});
     };
+    check();
     setInterval(check, 30 * 60 * 1000);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') check();
