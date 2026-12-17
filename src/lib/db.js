@@ -84,6 +84,7 @@ export const DEFAULT_SETTINGS = {
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
   brushClip: true,     // the brush only colors inside the shape a stroke starts in
   showAnswer: false,
+  useAnswer: true,     // read each shape's code from the book's answer picture too
   answerWidth: null,   // size of the answer picture beside the page (null = default)   // show the book's answer picture beside the page
   showOriginal: false, // on a clean page, show the printed lines and numbers (fills still use the clean ones)
   focus: true,         // the picked color's numbers and shapes only (others hidden)

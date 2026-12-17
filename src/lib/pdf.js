@@ -78,6 +78,30 @@ export async function renderPdfPage(doc, n, longEdge) {
 }
 
 /**
+ * Render part of a page: the rectangle (shares of the page) at the given
+ * long edge for the whole page, without drawing the rest.
+ */
+export async function renderPdfRegion(doc, n, rect, longEdge) {
+  const page = await doc.getPage(n);
+  try {
+    const vp1 = page.getViewport({ scale: 1 });
+    const scale = longEdge / Math.max(vp1.width, vp1.height);
+    const vp = page.getViewport({ scale });
+    const x = Math.floor(rect.x * vp.width), y = Math.floor(rect.y * vp.height);
+    const w = Math.ceil(rect.w * vp.width), h = Math.ceil(rect.h * vp.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, h);
+    await page.render({ canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, -x, -y] }).promise;
+    return canvas;
+  } finally {
+    page.cleanup();
+  }
+}
+
+/**
  * Sharper crops for reading the small printed codes. Renders the page at a
  * higher scale one horizontal strip at a time (keeps each canvas well under
  * iPad's size limit) and returns grayscale crops of working-res rectangles.

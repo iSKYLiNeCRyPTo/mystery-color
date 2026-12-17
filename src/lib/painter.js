@@ -392,7 +392,7 @@ export class Painter {
           if (keep[i] === 1) any++;
         }
       }
-      if (!any) continue;
+      if (!any && !g.synthetic) continue; // (a number typed in from the answer has no print)
       c.font = `bold 100px ${RETYPE_FONT}`;
       const m = c.measureText(g.code);
       const inkH = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;

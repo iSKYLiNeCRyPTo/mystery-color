@@ -6,6 +6,7 @@
 
 import { dbGet, dbPut, dbDel } from './db.js';
 import { loadPageCanvas, isColoringPage } from './pages.js';
+import { openPdf, renderPdfRegion } from './pdf.js';
 import { canvasToBlob, fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper } from './imageproc.js';
 
 const ANSWERS_VERSION = 3;
@@ -60,10 +61,19 @@ export async function answerTile(book, n) {
   return k >= 0 && k < a.tiles.length ? a.tiles[k] : null;
 }
 
-/** The answer picture for coloring page n as a canvas (or null). */
-export async function answerCanvas(book, n) {
+/**
+ * The answer picture for coloring page n as a canvas (or null). With
+ * `edge`, only the picture is drawn, as sharp as the page drawn at that long
+ * edge (for reading its colors closely).
+ */
+export async function answerCanvas(book, n, edge = 0) {
   const t = await answerTile(book, n);
   if (!t) return null;
+  if (edge) {
+    const blob = await dbGet('files', book.id);
+    const doc = await openPdf(book.id, blob);
+    return renderPdfRegion(doc, t.page, t, edge);
+  }
   const page = await loadPageCanvas(book, t.page, SHOW_EDGE);
   const W = page.width, H = page.height;
   const x = Math.round(t.x * W), y = Math.round(t.y * H), w = Math.round(t.w * W), h = Math.round(t.h * H);

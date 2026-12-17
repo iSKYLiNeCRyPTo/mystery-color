@@ -5,7 +5,8 @@ import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from 
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
-import { answerUrl, answerChoices, saveAnswer, removeAnswer } from '../lib/answers.js';
+import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas } from '../lib/answers.js';
+import { readAnswer, settleWithAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -548,6 +549,24 @@ export default function Editor({ bookId, page }) {
       const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
       if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
+      // The book's answer picture settles the numbers (8 or B...) and gives
+      // a number to shapes that had none.
+      if (b.kind === 'pdf' && settingsRef.current?.useAnswer !== false && !an.tooSmall) {
+        try {
+          const tile = await answerCanvas(b, pageNo, 7000);
+          if (tile && token === analysisToken.current) {
+            let lm = null;
+            try { lm = p.numberLines()?.mask; } catch { /* use the barrier */ }
+            const res = readAnswer(tile, { W: p.W, H: p.H, label: p.part.label, regions: p.part.regions, lineMask: lm || p.barrier }, paletteRef.current);
+            tile.width = tile.height = 0;
+            if (res && !res.fail) {
+              const st = settleWithAnswer(an, res, p.part, p.barrier, p.W, p.H);
+              if (window.__mc) window.__mc.lastAnswer = { ...st, read: res.read };
+            } else if (window.__mc) window.__mc.lastAnswer = { fail: res?.fail || 'none' };
+          }
+        } catch (e) { console.warn('Reading the answer failed', e); }
+        if (token !== analysisToken.current || painterRef.current !== p) return;
+      }
       p.useAnalysis(an);
       const touched = p.useTouchMarks(an); // numbers the redraw had drawn as line
       if (window.__mc) window.__mc.lastTouched = touched;
@@ -835,6 +854,9 @@ export default function Editor({ bookId, page }) {
                 <>
                   <img src={answer.src} alt="The finished picture for this page" />
                   <label className="check"><input type="checkbox" checked={!!settings.showAnswer} onChange={(e) => updateSettings({ showAnswer: e.target.checked })} /> Show it beside the page</label>
+                  {book.kind === 'pdf' && !answer.mine && (
+                    <label className="check"><input type="checkbox" checked={settings.useAnswer !== false} onChange={(e) => { updateSettings({ useAnswer: e.target.checked }); runAnalysis(); }} /> Use it to read the numbers (settles look-alikes like 8 and B)</label>
+                  )}
                   {answer.mine && (
                     <div className="settings-row">
                       <label className="pill file-pill">Replace<input type="file" accept="image/*" onChange={onAnswerFile} hidden /></label>

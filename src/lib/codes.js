@@ -576,9 +576,10 @@ export function confidentGlyphs(an, palette) {
   for (const g of an.glyphs) {
     const code = an.codes[g.tpl];
     const reg = an.regions[g.region];
-    const ok = (sureRead(g) || read.sure.has(g)) && g.h >= medH * 0.6 && g.h <= medH * 1.6 &&
+    // settled by the book's answer picture (see answercodes.js): sure
+    const ok = (g.byAnswer || sureRead(g) || read.sure.has(g)) && (g.synthetic || (g.h >= medH * 0.6 && g.h <= medH * 1.6)) &&
       inKey.has(code) && reg && !reg.glyphs.some((o) => o.tpl !== g.tpl);
-    (ok ? out : rest).push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region, hi: g.hi || null });
+    (ok ? out : rest).push({ x: g.x, y: g.y, w: g.w, h: g.h, code, region: g.region, hi: g.hi || null, synthetic: !!g.synthetic });
   }
   // Numbers in a cluster usually share a code (a grid of B's, a field of
   // 4s). An unsure number whose two best readings include the code most of
