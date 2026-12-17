@@ -7,10 +7,13 @@ import { go } from '../lib/router.js';
 
 const TABS = [
   { id: 'books', label: 'Books' },
+  { id: 'gallery', label: 'Gallery' },
   { id: 'easy', label: 'Easy' },
   { id: 'medium', label: 'Medium' },
   { id: 'hard', label: 'Hard' },
 ];
+
+const LEVELS = ['easy', 'medium', 'hard'];
 
 function formatSize(bytes) {
   if (!bytes) return '';
@@ -28,6 +31,42 @@ export default function Library() {
   const [scanning, setScanning] = useState(null); // { name, done, total }
   const fileRef = useRef(null);
   const alive = useRef(true);
+  const [viewing, setViewing] = useState(null); // a gallery picture shown big
+
+  // Finished pages, newest first, with a picture each.
+  const gallery = useMemo(() => {
+    if (!books) return [];
+    const byId = new Map(books.map((b) => [b.id, b]));
+    const out = [];
+    for (const [k, pr] of progress) {
+      if (!pr.done && !pr.finished) continue;
+      const i = k.lastIndexOf(':');
+      const book = byId.get(k.slice(0, i)), page = Number(k.slice(i + 1));
+      const pic = pr.art || pr.thumb;
+      if (!book || !pic) continue;
+      out.push({ key: k, book, page, pic, when: pr.updatedAt });
+    }
+    return out.sort((a, b) => b.when - a.when);
+  }, [books, progress]);
+  const galleryUrls = useMemo(() => new Map(tab === 'gallery' ? gallery.map((g) => [g.key, URL.createObjectURL(g.pic)]) : []), [gallery, tab]);
+  useEffect(() => () => { for (const u of galleryUrls.values()) URL.revokeObjectURL(u); }, [galleryUrls]);
+
+  const sharePicture = async (g) => {
+    const name = `${g.book.name.replace(/[^\w\s.-]/g, '')} - page ${g.page}.jpg`;
+    const file = new File([g.pic], name, { type: g.pic.type || 'image/jpeg' });
+    const touch = navigator.maxTouchPoints > 1 || /iPad|iPhone|Android/i.test(navigator.userAgent);
+    if (touch && navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(g.pic);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  };
 
   const refresh = async () => {
     const list = await listBooks();
@@ -36,7 +75,10 @@ export default function Library() {
     const recs = await dbAll('progress');
     const keys = (await dbKeys('progress')).map(String);
     const map = new Map();
-    keys.forEach((k, i) => map.set(k, { thumb: recs[i]?.thumb || null, done: (recs[i]?.progress || 0) >= 0.97, started: !!recs[i]?.blob }));
+    keys.forEach((k, i) => map.set(k, {
+      thumb: recs[i]?.thumb || null, art: recs[i]?.art || null, done: (recs[i]?.progress || 0) >= 0.97,
+      started: !!recs[i]?.blob, finished: !!recs[i]?.finished, updatedAt: recs[i]?.updatedAt || 0,
+    }));
     if (alive.current) setProgress(map);
     try {
       const est = await navigator.storage?.estimate?.();
@@ -88,7 +130,7 @@ export default function Library() {
 
   // Pages for the difficulty tabs, easiest first.
   const levelPages = useMemo(() => {
-    if (!books || tab === 'books') return [];
+    if (!books || !LEVELS.includes(tab)) return [];
     const out = [];
     for (const b of books) {
       const d = difficultyOf(b);
@@ -118,7 +160,7 @@ export default function Library() {
         ))}
       </div>
 
-      {scanning && tab !== 'books' && (
+      {scanning && LEVELS.includes(tab) && (
         <div className="notice"><span className="spinner" /> Sorting pages of {scanning.name} by difficulty… {scanning.done} of {scanning.total}</div>
       )}
 
@@ -168,7 +210,33 @@ export default function Library() {
         </>
       )}
 
-      {tab !== 'books' && (
+      {tab === 'gallery' && (
+        <>
+          <p className="muted level-note">Every finished picture, newest first. Tap one to see it big.</p>
+          {books && !gallery.length && <p className="empty">No finished pictures yet. They show up here when a page is all colored in.</p>}
+          <div className="gallery-grid">
+            {gallery.map((g) => (
+              <button key={g.key} className="gallery-tile" onClick={() => setViewing(g)}>
+                <img src={galleryUrls.get(g.key)} alt={`${g.book.name}, page ${g.page}`} loading="lazy" />
+                <span className="gallery-cap">{books.length > 1 ? `${g.book.name} · ` : ''}Page {g.page}</span>
+              </button>
+            ))}
+          </div>
+          {viewing && (
+            <div className="viewer" onClick={() => setViewing(null)}>
+              <img src={galleryUrls.get(viewing.key)} alt={`${viewing.book.name}, page ${viewing.page}`} onClick={(e) => e.stopPropagation()} />
+              <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
+                <span>{viewing.book.name} · Page {viewing.page}</span>
+                <button className="pill" onClick={() => go(`/book/${viewing.book.id}/page/${viewing.page}`)}>Open the page</button>
+                <button className="pill" onClick={() => sharePicture(viewing)}><Icon.share /> Save</button>
+                <button className="pill" onClick={() => setViewing(null)}>Close</button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {LEVELS.includes(tab) && (
         <>
           <p className="muted level-note">
             {tab === 'easy' && 'Pages with the fewest colors to match. Good for younger kids.'}

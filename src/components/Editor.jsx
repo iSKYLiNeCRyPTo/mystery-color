@@ -161,10 +161,12 @@ export default function Editor({ bookId, page }) {
     // toBlob snapshots the canvas immediately, so switching pages right after is safe.
     const paintP = p.paintBlob();
     const thumbP = p.thumbBlob();
+    // a finished page also keeps a bigger picture, for the gallery
+    const artP = pctRef.current >= DONE_AT || p.locked ? p.artBlob() : Promise.resolve(null);
     const done = (async () => {
       try {
-        const [blob, thumb] = await Promise.all([paintP, thumbP]);
-        await dbPut('progress', key, { ...record, blob, thumb });
+        const [blob, thumb, art] = await Promise.all([paintP, thumbP, artP]);
+        await dbPut('progress', key, { ...record, blob, thumb, art });
         setSaveState(dirtyRef.current ? 'unsaved' : 'saved');
       } catch (e) {
         console.error(e);

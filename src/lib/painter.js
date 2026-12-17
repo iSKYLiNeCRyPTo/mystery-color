@@ -1986,4 +1986,10 @@ export class Painter {
     return canvasToBlob(c, 'image/jpeg', 0.8).finally(() => { c.width = 0; c.height = 0; });
   }
 
+  /** A bigger picture of the page for the gallery (the finished look when it's on). */
+  artBlob() {
+    const c = this.composite(1200);
+    return canvasToBlob(c, 'image/jpeg', 0.88).finally(() => { c.width = 0; c.height = 0; });
+  }
+
 }
