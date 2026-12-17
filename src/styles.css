@@ -252,3 +252,9 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .answer-pip { position: absolute; top: 12px; right: 12px; z-index: 4; border-radius: 10px; overflow: hidden; box-shadow: 0 6px 24px rgba(0, 0, 0, .5); background: #fff; touch-action: none; user-select: none; -webkit-user-select: none; max-height: calc(100% - 24px); }
 .answer-pip img { display: block; width: 100%; height: auto; pointer-events: none; -webkit-user-drag: none; }
 .answer-close { position: absolute; top: 6px; right: 6px; background: rgba(0, 0, 0, .55); color: #fff; }
+.answer-pick { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.answer-pick button { padding: 0; border: 2px solid transparent; border-radius: 8px; overflow: hidden; background: #fff; cursor: pointer; }
+.answer-pick button:hover, .answer-pick button:focus-visible { border-color: var(--accent); }
+.answer-pick img { display: block; width: 100%; height: auto; }
+.file-pill { cursor: pointer; flex-direction: row !important; }
+.file-pill.disabled { opacity: .6; pointer-events: none; }

@@ -4,9 +4,9 @@
 // pages, and hand out the one for a page (as a reference picture, and for
 // reading each shape's real color).
 
-import { dbGet, dbPut } from './db.js';
+import { dbGet, dbPut, dbDel } from './db.js';
 import { loadPageCanvas, isColoringPage } from './pages.js';
-import { canvasToBlob } from './imageproc.js';
+import { canvasToBlob, fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper } from './imageproc.js';
 
 const ANSWERS_VERSION = 3;
 const DETECT_EDGE = 1000;  // long edge used to find the pictures on an answer page
@@ -74,13 +74,67 @@ export async function answerCanvas(book, n) {
   return c;
 }
 
-/** The answer picture for coloring page n as an image URL (or null). */
+const mineKey = (bookId, n) => `${bookId}:answer:${n}`;
+
+/**
+ * The answer picture for page n as { src: image URL, mine } or null. An
+ * answer you added yourself (mine) comes first; otherwise a PDF book's own
+ * answer pages are used.
+ */
 export async function answerUrl(book, n) {
+  const own = await dbGet('files', mineKey(book.id, n)).catch(() => null);
+  if (own) return { src: URL.createObjectURL(own), mine: true };
+  if (book.kind !== 'pdf') return null;
   const c = await answerCanvas(book, n);
   if (!c) return null;
   const blob = await canvasToBlob(c, 'image/jpeg', 0.9);
   c.width = c.height = 0;
-  return URL.createObjectURL(blob);
+  return { src: URL.createObjectURL(blob), mine: false };
+}
+
+/**
+ * A photo (or saved image) of an answer, ready to keep: straightened to the
+ * paper it shows, and if that paper holds several pictures (a whole
+ * "Solutions" page), each picture on its own so the right one can be picked.
+ * Returns [canvas] (one or more).
+ */
+export async function answerChoices(file) {
+  const src = await fileToCanvas(file, 3000);
+  const q = guessQuad(src);
+  const a = quadAspect(q);
+  const outH = Math.round(Math.min(2600, Math.max(src.width, src.height)));
+  const outW = Math.round(outH * a);
+  const page = warpQuad(src, q, outW, outH);
+  src.width = src.height = 0;
+  // find the pictures on an evened-out copy (the kept picture keeps its colors)
+  const probe = document.createElement('canvas');
+  const s = 1000 / Math.max(outW, outH);
+  probe.width = Math.round(outW * s); probe.height = Math.round(outH * s);
+  probe.getContext('2d').drawImage(page, 0, 0, probe.width, probe.height);
+  flattenPaper(probe);
+  const tiles = findTiles(probe);
+  probe.width = probe.height = 0;
+  if (tiles.length < 2) return [page];
+  const out = tiles.map((t) => {
+    const c = document.createElement('canvas');
+    const x = Math.round(t.x * outW), y = Math.round(t.y * outH), w = Math.round(t.w * outW), h = Math.round(t.h * outH);
+    c.width = w; c.height = h;
+    c.getContext('2d').drawImage(page, x, y, w, h, 0, 0, w, h);
+    return c;
+  });
+  page.width = page.height = 0;
+  return out;
+}
+
+/** Keep a picture as the answer for page n of a book. */
+export async function saveAnswer(bookId, n, canvas) {
+  const blob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
+  await dbPut('files', mineKey(bookId, n), blob);
+}
+
+/** Forget the answer you added for page n. */
+export async function removeAnswer(bookId, n) {
+  await dbDel('files', mineKey(bookId, n));
 }
 
 /**

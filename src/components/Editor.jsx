@@ -5,7 +5,7 @@ import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from 
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
-import { answerUrl } from '../lib/answers.js';
+import { answerUrl, answerChoices, saveAnswer, removeAnswer } from '../lib/answers.js';
 import { detectKeyPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -71,6 +71,8 @@ export default function Editor({ bookId, page }) {
   const [settings, setSettings] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [answer, setAnswer] = useState(null); // { src } of the book's answer picture for this page, or { none: true }
+  const [answerPick, setAnswerPick] = useState(null); // { canvases, urls } while choosing which picture is this page's
+  const [answerBusy, setAnswerBusy] = useState(false);
   const [answerW, setAnswerW] = useState(null); // width (px) of the answer picture beside the page
   const pipRef = useRef(null);
   const pipTouch = useRef({ pts: new Map(), start: 0, w0: 0, pinched: false });
@@ -314,7 +316,7 @@ export default function Editor({ bookId, page }) {
 
   // The book's own answer picture for this page (from its "Solutions" pages),
   // fetched when Settings is open or it's shown beside the page.
-  const wantAnswer = !!book && book.kind === 'pdf' && (showSettings || !!settings?.showAnswer);
+  const wantAnswer = !!book && (showSettings || !!settings?.showAnswer);
   useEffect(() => {
     setAnswer(null);
   }, [bookId, page]);
@@ -324,7 +326,8 @@ export default function Editor({ bookId, page }) {
     (async () => {
       try {
         url = await answerUrl(book, page);
-        if (!cancelled) setAnswer(url ? { src: url } : { none: true });
+        if (!cancelled) setAnswer(url || { none: true });
+        else if (url) URL.revokeObjectURL(url.src);
       } catch (e) {
         console.warn('No answer picture', e);
         if (!cancelled) setAnswer({ none: true });
@@ -333,6 +336,60 @@ export default function Editor({ bookId, page }) {
     return () => { cancelled = true; };
   }, [wantAnswer, answer, loading, book, page]);
   useEffect(() => () => { if (answer?.src) URL.revokeObjectURL(answer.src); }, [answer]);
+
+  // Adding your own answer picture (a photo of the finished picture from the
+  // back of the book, or any saved image of it).
+  const keepAnswer = async (canvas) => {
+    setAnswerBusy(true);
+    try {
+      await saveAnswer(bookId, page, canvas);
+      setAnswer(null); // fetched again (now yours)
+      showToast('Answer added for this page.');
+    } catch (e) {
+      console.error(e);
+      showToast('Could not keep that picture.');
+    } finally { setAnswerBusy(false); }
+  };
+  const closePick = () => {
+    setAnswerPick((pk) => {
+      if (pk) { pk.urls.forEach((u) => URL.revokeObjectURL(u)); pk.canvases.forEach((c) => { c.width = c.height = 0; }); }
+      return null;
+    });
+  };
+  const onAnswerFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAnswerBusy(true);
+    try {
+      const cs = await answerChoices(file);
+      if (cs.length === 1) { await keepAnswer(cs[0]); cs[0].width = cs[0].height = 0; return; }
+      const urls = [];
+      for (const c of cs) {
+        const t = document.createElement('canvas');
+        const k = 220 / Math.max(c.width, c.height);
+        t.width = Math.round(c.width * k); t.height = Math.round(c.height * k);
+        t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+        urls.push(t.toDataURL('image/jpeg', 0.8));
+        t.width = t.height = 0;
+      }
+      setAnswerPick({ canvases: cs, urls: [] , thumbs: urls });
+    } catch (err) {
+      console.error(err);
+      showToast('Could not read that picture.');
+    } finally { setAnswerBusy(false); }
+  };
+  const pickAnswer = async (k) => {
+    const pk = answerPick;
+    if (!pk) return;
+    await keepAnswer(pk.canvases[k]);
+    closePick();
+  };
+  const dropAnswer = async () => {
+    if (!confirm('Remove the answer picture you added for this page?')) return;
+    await removeAnswer(bookId, page).catch(() => {});
+    setAnswer(null);
+  };
 
   // The answer picture beside the page: pinch it (two fingers, or a trackpad
   // pinch) to make it bigger or smaller; a tap switches small / large.
@@ -759,15 +816,38 @@ export default function Editor({ bookId, page }) {
       {showSettings && settings && (
         <div className="settings-panel">
           <div className="settings-head"><b>Settings</b><button className="icon-btn sm" onClick={() => setShowSettings(false)}><Icon.close /></button></div>
-          {book?.kind === 'pdf' && (
+          {book && (
             <div className="answer-box">
               <b>Answer</b>
-              {answer?.src ? <img src={answer.src} alt="The finished picture, from the answers in the back of the book" />
-                : answer?.none ? <small className="muted">This book has no answer picture for this page.</small>
-                : <small className="muted">Looking for the answer in the back of the book…</small>}
-              {answer?.src && (
-                <label className="check"><input type="checkbox" checked={!!settings.showAnswer} onChange={(e) => updateSettings({ showAnswer: e.target.checked })} /> Show it beside the page</label>
-              )}
+              {answerPick ? (
+                <>
+                  <small className="muted">That page has several pictures. Tap the one for this page.</small>
+                  <div className="answer-pick">
+                    {answerPick.thumbs.map((u, k) => (
+                      <button key={k} onClick={() => pickAnswer(k)} disabled={answerBusy}><img src={u} alt={`Picture ${k + 1}`} /></button>
+                    ))}
+                  </div>
+                  <div className="settings-row"><button className="pill" onClick={closePick}>Cancel</button></div>
+                </>
+              ) : answer?.src ? (
+                <>
+                  <img src={answer.src} alt="The finished picture for this page" />
+                  <label className="check"><input type="checkbox" checked={!!settings.showAnswer} onChange={(e) => updateSettings({ showAnswer: e.target.checked })} /> Show it beside the page</label>
+                  {answer.mine && (
+                    <div className="settings-row">
+                      <label className="pill file-pill">Replace<input type="file" accept="image/*" onChange={onAnswerFile} hidden /></label>
+                      <button className="pill" onClick={dropAnswer}>Remove</button>
+                    </div>
+                  )}
+                </>
+              ) : answer?.none ? (
+                <>
+                  <small className="muted">{book.kind === 'pdf' ? 'This book has no answer picture for this page.' : 'Add a picture of the finished page (from the answers in the back of your book) to see it while coloring.'}</small>
+                  <div className="settings-row">
+                    <label className={`pill file-pill ${answerBusy ? 'disabled' : ''}`}>{answerBusy ? 'Reading the picture…' : 'Add the answer'}<input type="file" accept="image/*" onChange={onAnswerFile} hidden disabled={answerBusy} /></label>
+                  </div>
+                </>
+              ) : <small className="muted">Looking for the answer…</small>}
             </div>
           )}
           <label>Close line gaps <span>{settings.gap}px</span>
