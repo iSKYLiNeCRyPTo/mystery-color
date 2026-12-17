@@ -79,9 +79,10 @@ export const DEFAULT_SETTINGS = {
   fillNumbers: true,   // fills also cover the little printed codes
   fillTouching: false, // a fill also colors touching shapes that have the same number
   mode: 'fill',        // 'fill' = tap a shape, 'brush' = drag to color
-  brush: 'm',          // brush size: s / m / l
+  brush: 's',          // brush size: xs, s, m, l (screen points, see Editor)
   quality: 2800,       // working resolution (long edge in px)
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
+  brushClip: true,     // the brush only colors inside the shape a stroke starts in
   showAnswer: false,
   answerWidth: null,   // size of the answer picture beside the page (null = default)   // show the book's answer picture beside the page
   showOriginal: false, // on a clean page, show the printed lines and numbers (fills still use the clean ones)

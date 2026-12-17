@@ -44,7 +44,9 @@ export class Painter {
     this.palette = [];
     this.settings = {};
     this.mode = 'fill';        // 'fill' (tap a shape) or 'brush' (paint by dragging)
-    this.brushSize = 40;       // brush diameter in page pixels
+    this.brushSize = 40;       // brush diameter in page pixels (used when brushScreen is not set)
+    this.brushScreen = 0;      // brush diameter in screen points: the same under the finger at any zoom
+    this.brushClip = true;     // the brush only colors inside the shape a stroke starts in
     this.analysis = null;      // printed-code analysis (set by the editor)
     this.getStatus = null;     // () => latest codeStatus result
     this.locked = false; // true while the smooth finish is shown
@@ -1426,7 +1428,25 @@ export class Painter {
     this.bctx.globalCompositeOperation = 'copy';
     this.bctx.drawImage(this.colorCanvas, 0, 0);
     this.bctx.globalCompositeOperation = 'source-over';
-    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null };
+    // Brush size: set in screen points, so zooming in gives a finer brush.
+    const size = this.brushScreen ? Math.max(2, this.brushScreen / (this.view.s || 1)) : this.brushSize;
+    // Stay inside the lines: the stroke only colors the shape it starts in
+    // (a start on a line picks the shape next to it, like a tap does).
+    let clip = null;
+    if (this.brushClip && this.part) {
+      const [sx, sy] = this.pickTapPoint(ix, iy);
+      const xi = Math.round(sx), yi = Math.round(sy);
+      const id = xi >= 0 && yi >= 0 && xi < this.W && yi < this.H ? this.part.label[yi * this.W + xi] : 0;
+      const m = id ? shapeMask(this.part, this.W, id) : null;
+      if (m) {
+        const cv = makeCanvas(m.w, m.h), cx = cv.getContext('2d');
+        const img = cx.createImageData(m.w, m.h);
+        for (let i = 0; i < m.mask.length; i++) if (m.mask[i]) img.data[i * 4 + 3] = 255;
+        cx.putImageData(img, 0, 0);
+        clip = { id, canvas: cv, x: m.x, y: m.y };
+      }
+    }
+    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip };
     this.strokeTo(ix, iy, e.pressure || 0.5);
     this.schedule();
   }
@@ -1434,7 +1454,7 @@ export class Painter {
   strokeTo(x1, y1, pressure) {
     const a = this.action;
     const { x: x0, y: y0 } = a.last;
-    const w = Math.max(2, this.brushSize * (a.pen ? 0.35 + 0.65 * Math.min(1, pressure) : 1));
+    const w = Math.max(2, (a.size || this.brushSize) * (a.pen ? 0.35 + 0.65 * Math.min(1, pressure) : 1));
     const ctx = this.sctx;
     ctx.fillStyle = ctx.strokeStyle = this.color;
     if (x0 === x1 && y0 === y1) {
@@ -1479,7 +1499,17 @@ export class Painter {
     const c = this.cctx;
     c.clearRect(r.x, r.y, r.w, r.h);
     c.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-    c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+    if (!a.clip) { c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h); return; }
+    // only the part of the stroke inside the starting shape shows
+    const t = this._clipTmp || (this._clipTmp = makeCanvas(1, 1));
+    if (t.width < r.w || t.height < r.h) { t.width = Math.max(t.width, r.w); t.height = Math.max(t.height, r.h); }
+    const tc = t.getContext('2d');
+    tc.globalCompositeOperation = 'copy';
+    tc.drawImage(this.strokeC, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    tc.globalCompositeOperation = 'destination-in';
+    tc.drawImage(a.clip.canvas, a.clip.x - r.x, a.clip.y - r.y);
+    tc.globalCompositeOperation = 'source-over';
+    c.drawImage(t, 0, 0, r.w, r.h, r.x, r.y, r.w, r.h);
   }
 
   /**
@@ -1499,6 +1529,13 @@ export class Painter {
     const sd = this.sctx.getImageData(r.x, r.y, r.w, r.h).data;
     this.sctx.clearRect(r.x, r.y, r.w, r.h);
     const W = this.W, L = this.part.label, shapes = this.part.regions;
+    if (a.clip) {
+      // keep only what fell inside the starting shape
+      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+        if (L[(r.y + y) * W + r.x + x] !== a.clip.id) sd[(y * r.w + x) * 4 + 3] = 0;
+      }
+      a.clip.canvas.width = a.clip.canvas.height = 0;
+    }
 
     let total = 0;
     const count = new Map();

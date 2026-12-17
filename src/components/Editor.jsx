@@ -488,12 +488,14 @@ export default function Editor({ bookId, page }) {
     applyFocus();
   }, [palette, applyFocus]);
 
-  const BRUSH = { s: 1 / 90, m: 1 / 45, l: 1 / 22 };
+  // Brush sizes in screen points: the same under the finger at any zoom.
+  const BRUSH = { xs: 8, s: 16, m: 28, l: 48 };
   useEffect(() => {
     const p = painterRef.current;
     if (!p || !settings) return;
     p.mode = settings.mode === 'brush' ? 'brush' : 'fill';
-    p.brushSize = Math.round(Math.max(p.fullW || p.W || 2000, 1) * (BRUSH[settings.brush] || BRUSH.m));
+    p.brushScreen = BRUSH[settings.brush] || BRUSH.s;
+    p.brushClip = settings.brushClip !== false;
   }, [settings, loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Read the printed numbers in the background (shapes + codes).
@@ -776,9 +778,9 @@ export default function Editor({ bookId, page }) {
             </div>
             {settings.mode === 'brush' && (
               <div className="brush-sizes" aria-label="Brush size">
-                {['s', 'm', 'l'].map((k) => (
-                  <button key={k} className={(settings.brush || 'm') === k ? 'on' : ''} onClick={() => updateSettings({ brush: k })} title={{ s: 'Small brush', m: 'Medium brush', l: 'Big brush' }[k]}>
-                    <span style={{ width: { s: 6, m: 11, l: 17 }[k], height: { s: 6, m: 11, l: 17 }[k] }} />
+                {['xs', 's', 'm', 'l'].map((k) => (
+                  <button key={k} className={(BRUSH[settings.brush] ? settings.brush : 's') === k ? 'on' : ''} onClick={() => updateSettings({ brush: k })} title={{ xs: 'Tiny brush', s: 'Small brush', m: 'Medium brush', l: 'Big brush' }[k]}>
+                    <span style={{ width: { xs: 4, s: 7, m: 11, l: 17 }[k], height: { xs: 4, s: 7, m: 11, l: 17 }[k] }} />
                   </button>
                 ))}
               </div>
@@ -861,6 +863,7 @@ export default function Editor({ bookId, page }) {
           <label>Line darkness <span>{settings.lineStrength.toFixed(1)}×</span>
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
+          <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>
           <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>
           <label className="check"><input type="checkbox" checked={settings.fillNumbers} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Fill covers the printed codes</label>
           <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Highlight the spots left for the picked color</label>

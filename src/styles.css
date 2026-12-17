@@ -136,8 +136,8 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .mode-toggle { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 3px; }
 .mode-toggle button { display: flex; flex-direction: column; align-items: center; gap: 1px; border: 0; background: transparent; border-radius: 11px; padding: 4px 10px; font-size: 11px; font-weight: 600; color: var(--muted); }
 .mode-toggle button.on { background: var(--accent); color: #fff; }
-.brush-sizes { display: flex; flex-direction: column; gap: 2px; }
-.brush-sizes button { width: 26px; height: 20px; border: 0; border-radius: 6px; background: transparent; display: grid; place-items: center; }
+.brush-sizes { display: grid; grid-template-columns: repeat(2, 26px); gap: 2px; }
+.brush-sizes button { width: 26px; height: 24px; border: 0; border-radius: 6px; background: transparent; display: grid; place-items: center; }
 .brush-sizes button span { border-radius: 50%; background: var(--muted); display: block; }
 .brush-sizes button.on span { background: #fff; box-shadow: 0 0 0 2px var(--accent); }
 .canvas-area.brush { cursor: cell; }
