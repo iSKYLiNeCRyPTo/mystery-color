@@ -82,6 +82,8 @@ export const DEFAULT_SETTINGS = {
   brush: 'm',          // brush size: s / m / l
   quality: 2800,       // working resolution (long edge in px)
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
+  showAnswer: false,
+  answerWidth: null,   // size of the answer picture beside the page (null = default)   // show the book's answer picture beside the page
   showOriginal: false, // on a clean page, show the printed lines and numbers (fills still use the clean ones)
   focus: true,         // the picked color's numbers and shapes only (others hidden)
   v: 5,                // settings version

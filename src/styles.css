@@ -245,3 +245,10 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .done-chip { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%; background: #34c759; color: #fff; font-weight: 800; display: grid; place-items: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
 .tile-book { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .other-pages { margin: 24px 0 0; text-align: center; }
+
+/* The book's answer picture: in Settings, and beside the page */
+.answer-box { display: flex; flex-direction: column; gap: 8px; }
+.answer-box img { width: 100%; max-height: 320px; object-fit: contain; border-radius: 8px; background: #fff; }
+.answer-pip { position: absolute; top: 12px; right: 12px; z-index: 4; border-radius: 10px; overflow: hidden; box-shadow: 0 6px 24px rgba(0, 0, 0, .5); background: #fff; touch-action: none; user-select: none; -webkit-user-select: none; max-height: calc(100% - 24px); }
+.answer-pip img { display: block; width: 100%; height: auto; pointer-events: none; -webkit-user-drag: none; }
+.answer-close { position: absolute; top: 6px; right: 6px; background: rgba(0, 0, 0, .55); color: #fff; }

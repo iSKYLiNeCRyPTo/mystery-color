@@ -5,6 +5,7 @@ import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from 
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
+import { answerUrl } from '../lib/answers.js';
 import { detectKeyPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -69,6 +70,10 @@ export default function Editor({ bookId, page }) {
   const [editPalette, setEditPalette] = useState(false);
   const [settings, setSettings] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [answer, setAnswer] = useState(null); // { src } of the book's answer picture for this page, or { none: true }
+  const [answerW, setAnswerW] = useState(null); // width (px) of the answer picture beside the page
+  const pipRef = useRef(null);
+  const pipTouch = useRef({ pts: new Map(), start: 0, w0: 0, pinched: false });
   const [hist, setHist] = useState({ canUndo: false, canRedo: false });
   const [saveState, setSaveState] = useState('saved');
   const [zoom, setZoom] = useState(1);
@@ -306,6 +311,91 @@ export default function Editor({ bookId, page }) {
       keyRef.current = null;
     };
   }, [bookId, page, reload, saveNow, measure]);
+
+  // The book's own answer picture for this page (from its "Solutions" pages),
+  // fetched when Settings is open or it's shown beside the page.
+  const wantAnswer = !!book && book.kind === 'pdf' && (showSettings || !!settings?.showAnswer);
+  useEffect(() => {
+    setAnswer(null);
+  }, [bookId, page]);
+  useEffect(() => {
+    if (!wantAnswer || answer || loading) return;
+    let cancelled = false, url = null;
+    (async () => {
+      try {
+        url = await answerUrl(book, page);
+        if (!cancelled) setAnswer(url ? { src: url } : { none: true });
+      } catch (e) {
+        console.warn('No answer picture', e);
+        if (!cancelled) setAnswer({ none: true });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [wantAnswer, answer, loading, book, page]);
+  useEffect(() => () => { if (answer?.src) URL.revokeObjectURL(answer.src); }, [answer]);
+
+  // The answer picture beside the page: pinch it (two fingers, or a trackpad
+  // pinch) to make it bigger or smaller; a tap switches small / large.
+  const pipSizes = () => {
+    const vw = window.innerWidth;
+    return { min: 120, max: Math.min(vw * 0.85, 900), small: Math.min(vw * 0.22, 240), large: Math.min(vw * 0.48, 520) };
+  };
+  const setPipW = (w, save = false) => {
+    const { min, max } = pipSizes();
+    const v = Math.round(Math.max(min, Math.min(max, w)));
+    pipTouch.current.last = v;
+    setAnswerW(v);
+    if (save) updateSettings({ answerWidth: v });
+    return v;
+  };
+  const pipWidth = answerW ?? settings?.answerWidth ?? pipSizes().small;
+  const onPipDown = (e) => {
+    const t = pipTouch.current;
+    try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* not a real pointer */ }
+    t.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (t.pts.size === 1) t.pinched = false;
+    if (t.pts.size === 2) {
+      const [a, b] = [...t.pts.values()];
+      t.start = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1;
+      t.w0 = pipRef.current?.offsetWidth || pipWidth;
+      t.last = t.w0;
+      t.pinched = true;
+    }
+  };
+  const onPipMove = (e) => {
+    const t = pipTouch.current;
+    if (!t.pts.has(e.pointerId)) return;
+    t.pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (t.pts.size === 2) {
+      const [a, b] = [...t.pts.values()];
+      setPipW(t.w0 * (Math.hypot(a[0] - b[0], a[1] - b[1]) / t.start));
+    }
+  };
+  const onPipUp = (e) => {
+    const t = pipTouch.current;
+    if (!t.pts.has(e.pointerId)) return;
+    t.pts.delete(e.pointerId);
+    if (t.pinched) { if (!t.pts.size) setPipW(t.last || pipWidth, true); return; }
+    if (!t.pts.size && e.type === 'pointerup') {
+      // a tap: switch between small and large
+      const { small, large } = pipSizes();
+      setPipW(pipWidth < (small + large) / 2 ? large : small, true);
+    }
+  };
+  useEffect(() => {
+    const el = pipRef.current;
+    if (!el) return;
+    // trackpad pinch (and ctrl + scroll) on a computer
+    const onWheel = (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const w = setPipW((pipTouch.current.last || el.offsetWidth || 200) * Math.exp(-e.deltaY * 0.01));
+      clearTimeout(pipTouch.current.wheelT);
+      pipTouch.current.wheelT = setTimeout(() => setPipW(w, true), 400);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once this page is up, get the next page's clean redraw ready in the
   // background, so turning the page is instant.
@@ -580,6 +670,13 @@ export default function Editor({ bookId, page }) {
           <canvas ref={smoothRef} className="layer smooth-layer" />
           <canvas className="layer hint-layer" width="1" height="1" />
         </div>
+        {settings?.showAnswer && answer?.src && !loading && (
+          <div className="answer-pip" ref={pipRef} style={{ width: pipWidth }} title="Pinch to make it bigger or smaller"
+            onPointerDown={onPipDown} onPointerMove={onPipMove} onPointerUp={onPipUp} onPointerCancel={onPipUp}>
+            <img src={answer.src} alt="The finished picture, from the answers in the back of the book" />
+            <button className="icon-btn sm answer-close" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); updateSettings({ showAnswer: false }); }} aria-label="Hide the answer"><Icon.close /></button>
+          </div>
+        )}
         {loading && <div className="overlay"><span className="spinner" /> {loading}</div>}
         {smoothing && <div className="overlay"><span className="spinner" /> Finishing…</div>}
         {error && (
@@ -662,6 +759,17 @@ export default function Editor({ bookId, page }) {
       {showSettings && settings && (
         <div className="settings-panel">
           <div className="settings-head"><b>Settings</b><button className="icon-btn sm" onClick={() => setShowSettings(false)}><Icon.close /></button></div>
+          {book?.kind === 'pdf' && (
+            <div className="answer-box">
+              <b>Answer</b>
+              {answer?.src ? <img src={answer.src} alt="The finished picture, from the answers in the back of the book" />
+                : answer?.none ? <small className="muted">This book has no answer picture for this page.</small>
+                : <small className="muted">Looking for the answer in the back of the book…</small>}
+              {answer?.src && (
+                <label className="check"><input type="checkbox" checked={!!settings.showAnswer} onChange={(e) => updateSettings({ showAnswer: e.target.checked })} /> Show it beside the page</label>
+              )}
+            </div>
+          )}
           <label>Close line gaps <span>{settings.gap}px</span>
             <input type="range" min="0" max="4" step="1" value={settings.gap} onChange={(e) => updateSettings({ gap: +e.target.value })} />
             <small>Raise it if a fill leaks into a neighboring shape.</small>
