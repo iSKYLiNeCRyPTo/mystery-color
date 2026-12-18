@@ -62,9 +62,11 @@ export default function KeyPicker({ pageData, onPick, onCancel, busy }) {
       </div>
       <p className="muted">Drag a box around the row of color swatches on the page as it was uploaded. A loose box is fine.</p>
       <div className="keypick-page" ref={wrapRef}>
-        <div className="keypick-frame">
+        <div className="keypick-frame" style={{ width: `min(100%, calc((100dvh - 200px - var(--safe-t) - var(--safe-b)) * ${W / view.h}))` }}>
           <canvas
             ref={canvasRef}
+            role="img"
+            aria-label="The page as uploaded. Drag a box around the color key"
             onPointerDown={down}
             onPointerMove={move}
             onPointerUp={up}
