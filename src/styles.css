@@ -163,6 +163,11 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .canvas-area.brush { cursor: cell; }
 .stage.smooth .layer.paint, .stage.smooth .layer.lines { visibility: hidden; }
 .stage.smooth .layer.smooth-layer { display: block; }
+/* Finished look, sharp: once the view settles, the picture without its print
+   shows under the screen-resolution ink (the page-size picture while it moves). */
+.layer.smooth-bare { display: none; pointer-events: none; z-index: 6; }
+.canvas-area.inked .stage.smooth.has-bare .layer.smooth-bare { display: block; }
+.canvas-area.inked .stage.smooth.has-bare .layer.smooth-layer { visibility: hidden; }
 
 .progress-chip { display: flex; align-items: center; gap: 6px; margin-left: 8px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .progress-bar { width: 70px; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }

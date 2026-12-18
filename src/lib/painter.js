@@ -108,6 +108,9 @@ export class Painter {
     this.solidsCanvas = stage.querySelector('.solids-layer');
     // The lines over the paint: each line stays until both shapes it divides are colored.
     this.outlineCanvas = stage.querySelector('.outline-layer');
+    // The finished look without its print, under sharp lines (see setSmooth).
+    this.bareCanvas = stage.querySelector('.smooth-bare');
+    this.fin = null;
     this.paintVer = 0;
     this.grainLayer = stage.querySelector('.grain-layer');
     this.anim = null;
@@ -248,6 +251,7 @@ export class Painter {
     for (const cv of [this.colorCanvas, this.lineCanvas]) { cv.width = W; cv.height = H; }
     this.smoothCanvas.width = 1;
     this.smoothCanvas.height = 1;
+    this.setFinishInk(null);
     this.cctx = this.colorCanvas.getContext('2d', { willReadFrequently: true });
     this.lctx = this.lineCanvas.getContext('2d');
     // Brush helpers: a copy of the paint taken at stroke start, and the stroke.
@@ -364,10 +368,23 @@ export class Painter {
    */
   lineVis() {
     if (this.segVis && this.segVer === this.paintVer && this.segTrace === this.trace) return this.segVis;
+    const a = this.cctx.getImageData(0, 0, this.W, this.H).data;
+    const vis = this.segVisFor((i) => a[i * 4 + 3] >= 128, this.segVis);
+    this.segVis = vis;
+    this.segVer = this.paintVer;
+    this.segTrace = this.trace;
+    return vis;
+  }
+
+  /**
+   * Line visibility for a page where colored(i) tells whether pixel i is
+   * colored: a stretch of line hides once every shape that meets it there is
+   * (mostly) colored. reuse: an earlier array of the right size, or null.
+   */
+  segVisFor(colored, reuse = null) {
     const { coords: p, starts, width } = this.trace;
     const W = this.W, H = this.H, N = W * H;
-    const a = this.cctx.getImageData(0, 0, W, H).data;
-    const vis = this.segVis && this.segVis.length === p.length / 2 ? this.segVis : new Uint8Array(p.length / 2);
+    const vis = reuse && reuse.length === p.length / 2 ? reuse : new Uint8Array(p.length / 2);
     // Which shapes are colored (mostly): paint can reach a little past a
     // line's middle, so the shape on each side is judged as a whole.
     const L = this.part?.label;
@@ -380,7 +397,7 @@ export class Painter {
         this.partMax = n; this.partMaxOf = this.part;
       }
       const area = new Uint32Array(n + 1), paint = new Uint32Array(n + 1);
-      for (let i = 0; i < N; i++) { const l = L[i]; area[l]++; if (a[i * 4 + 3] >= 128) paint[l]++; }
+      for (let i = 0; i < N; i++) { const l = L[i]; area[l]++; if (colored(i)) paint[l]++; }
       done = new Uint8Array(n + 1);
       for (let l = 1; l <= n; l++) done[l] = area[l] && paint[l] * 2 > area[l] ? 1 : 0;
     }
@@ -390,7 +407,7 @@ export class Painter {
       const xi = Math.round(x), yi = Math.round(y);
       return xi >= 0 && yi >= 0 && xi < W && yi < H ? yi * W + xi : -1;
     };
-    const painted = (i) => i >= 0 && a[i * 4 + 3] >= 128;
+    const painted = (i) => i >= 0 && colored(i);
     for (let k = 0; k < starts.length - 1; k++) {
       const s0 = starts[k], s1 = starts[k + 1];
       for (let j = s0; j < s1 - 1; j++) {
@@ -420,9 +437,6 @@ export class Painter {
         vis[j] = hide ? 0 : 1;
       }
     }
-    this.segVis = vis;
-    this.segVer = this.paintVer;
-    this.segTrace = this.trace;
     return vis;
   }
 
@@ -1497,9 +1511,15 @@ export class Painter {
     this.settle();
     if (on) {
       const paint = this.bridgeOutlines();
+      // Sharp: the lines and print go over it as screen-resolution ink, so
+      // the picture is crisp at any zoom (the page-size picture with its own
+      // lines still shows while the view moves).
+      const sharp = !!(this.inkCanvas && this.bareCanvas && this.trace && !this.asIs
+        && !this.settings.showOriginal && this.settings.sharpInk !== false);
       // A clean page's finished look is the picture alone: no numbers.
-      const c = this.withNumbers('none', () => finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask()));
+      const c = this.withNumbers('none', () => finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask(), { bare: sharp }));
       if (paint !== this.colorCanvas) { paint.width = paint.height = 0; }
+      this.setFinishInk(c);
       // Solid black print (eyes, dark areas) stays on top of the colors, as on screen.
       if (this.coverOn()) this.drawSolids();
       if (this.coverOn() && this.solidsCanvas && this.solidsCanvas.width === this.W) {
@@ -1515,9 +1535,55 @@ export class Painter {
     } else {
       this.smoothCanvas.width = 1;
       this.smoothCanvas.height = 1;
+      this.setFinishInk(null);
       this.setDisplaySize(this.W, this.H);
     }
     this.setLocked(on);
+  }
+
+  /**
+   * The finished look's sharp ink: c is finishedLook's result (with .bare and
+   * .shows when sharp), or null to drop it.
+   */
+  setFinishInk(c) {
+    const b = this.bareCanvas;
+    if (!c || !c.bare || !b) {
+      this.fin = null;
+      if (b) { b.width = 1; b.height = 1; }
+      if (c && c.bare) c.bare.width = c.bare.height = 0;
+      this.stage.classList.remove('has-bare');
+      return;
+    }
+    const W = this.W, H = this.H, N = W * H, shows = c.shows;
+    // Solid black print stays on top of the colors.
+    if (this.coverOn()) {
+      const keep = this.keepKinds();
+      for (let i = 0; i < N; i++) if (keep[i] === 2) shows[i] = 1;
+    }
+    // Where the print may show (a pixel wider, for the ink's soft edge).
+    const pc = makeCanvas(W, H);
+    const pctx = pc.getContext('2d');
+    const img = pctx.createImageData(W, H), d = img.data;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (shows[i] || (x > 0 && shows[i - 1]) || (x < W - 1 && shows[i + 1]) || (y > 0 && shows[i - W]) || (y < H - 1 && shows[i + W])) d[i * 4 + 3] = 255;
+    }
+    pctx.putImageData(img, 0, 0);
+    // Numbers hidden, as on the page-size picture.
+    const an = this.analysis, keep = this.keepKinds(), hide = new Uint8Array(N);
+    for (const gl of an?.glyphs || []) {
+      for (let y = Math.max(0, gl.y - 1); y < Math.min(H, gl.y + gl.h + 1); y++) {
+        for (let x = Math.max(0, gl.x - 1); x < Math.min(W, gl.x + gl.w + 1); x++) if (keep[y * W + x] === 1) hide[y * W + x] = 1;
+      }
+    }
+    if (this.fin?.print) this.fin.print.width = this.fin.print.height = 0;
+    this.fin = { segVis: this.segVisFor((i) => !shows[i]), print: pc, hide };
+    const f = this.frame || { x: 0, y: 0, w: W, h: H };
+    b.width = f.w;
+    b.height = f.h;
+    b.getContext('2d').drawImage(c.bare, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h);
+    c.bare.width = c.bare.height = 0;
+    this.stage.classList.add('has-bare');
   }
 
   /** Size of what's on screen (the whole page, or the framed picture). */
@@ -1540,7 +1606,7 @@ export class Painter {
 
   /** Whether the lines are drawn as sharp ink over the page right now. */
   inkActive() {
-    return !!(this.inkCanvas && this.trace && this.W && !this.asIs && !this.locked
+    return !!(this.inkCanvas && this.trace && this.W && !this.asIs && (!this.locked || this.fin)
       && !this.settings.showOriginal && this.settings.sharpInk !== false);
   }
 
@@ -1629,6 +1695,26 @@ export class Painter {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
     const { x, y, s } = this.view;
+    const k = this.settings.lineStrength / 2.2;
+    const tone = (a) => { const v = Math.max(0, Math.min(200, Math.round(255 - a * k))); return `rgb(${v},${v},${v})`; };
+    if (this.locked) {
+      // Finished look: the framed picture, its lines and print drawn sharp.
+      const f = this.frame || { x: 0, y: 0 }, fin = this.fin;
+      ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (x - s * f.x), dpr * (y - s * f.y));
+      const vis = { x0: -x / s + f.x, y0: -y / s + f.y, x1: (r.width - x) / s + f.x, y1: (r.height - y) / s + f.y };
+      const marks = g.marks.filter((m) => m.region < 0 && !fin.hide[m.pixel]);
+      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp: null, retyped: null, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(fin.print, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
+        markTone: tone(245), lineTone: tone(235), segVis: fin.segVis });
+      this.inkXf = null;
+      this.viewport.classList.add('inked');
+      return;
+    }
     ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * y);
     const vis = { x0: -x / s, y0: -y / s, x1: (r.width - x) / s, y1: (r.height - y) / s };
     const hide = this.focusHide, hideRegion = this.focusHideRegion;
@@ -1637,8 +1723,6 @@ export class Painter {
       : g.marks;
     const sharp = hideRegion ? g.sharp.filter((m) => !hideRegion[m.region]) : g.sharp;
     const retyped = hideRegion ? (this.retyped || []).filter((t) => !hideRegion[t.region]) : this.retyped;
-    const k = this.settings.lineStrength / 2.2;
-    const tone = (a) => { const v = Math.max(0, Math.min(200, Math.round(255 - a * k))); return `rgb(${v},${v},${v})`; };
     this.inkXf = { dpr, x, y, s };
     if (this.coverOn()) {
       // colored shapes cover their numbers; each line stays until both

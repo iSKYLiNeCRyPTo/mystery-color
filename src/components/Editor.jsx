@@ -763,6 +763,7 @@ export default function Editor({ bookId, page }) {
           <canvas className="layer solids-layer" width="1" height="1" />
           <div className="layer grain-layer" />
           <canvas ref={smoothRef} className="layer smooth-layer" />
+          <canvas className="layer smooth-bare" width="1" height="1" />
           <canvas className="layer hint-layer" width="1" height="1" />
         </div>
         <canvas className="ink-layer" width="1" height="1" />

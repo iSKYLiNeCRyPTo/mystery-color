@@ -16,7 +16,7 @@
  * spread over a line; white: optional per-pixel 1 = "this shape is meant to
  * be white" (no printed number).
  */
-export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, white = null) {
+export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, white = null, opts = {}) {
   const W = paintCanvas.width, H = paintCanvas.height, N = W * H;
   const paint = paintCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
   // Shapes without a printed number are meant to stay white: treat them as
@@ -83,6 +83,9 @@ export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, whit
   const out = new ImageData(W, H);
   const d = out.data;
   const seam = new Uint8Array(N);
+  // opts.bare: also return the picture without its print (the print, drawn
+  // sharp at screen resolution, goes over it), and where the print shows.
+  const shows = opts.bare ? new Uint8Array(N) : null;
   for (let i = 0; i < N; i++) {
     const p = i * 4;
     let src = -1;
@@ -98,6 +101,7 @@ export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, whit
       d[p + 2] = paint[s + 2] * a + 255 * (1 - a);
     } else {
       d[p] = line[p]; d[p + 1] = line[p + 1]; d[p + 2] = line[p + 2];
+      if (shows) shows[i] = 1;
     }
     d[p + 3] = 255;
   }
@@ -150,5 +154,14 @@ export function finishedLook(paintCanvas, lineCanvas, barrier, radius = 12, whit
   c.width = W;
   c.height = H;
   c.getContext('2d').putImageData(out, 0, 0);
+  if (shows) {
+    for (let i = 0; i < N; i++) if (shows[i]) { const p = i * 4; d[p] = d[p + 1] = d[p + 2] = 255; }
+    const b = document.createElement('canvas');
+    b.width = W;
+    b.height = H;
+    b.getContext('2d').putImageData(out, 0, 0);
+    c.bare = b;
+    c.shows = shows;
+  }
   return c;
 }
