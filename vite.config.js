@@ -40,8 +40,25 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,mjs,css,html,svg,png,woff2}'],
+        // The page itself always comes from the network when there is one, so
+        // it can never point at app files from a version that's gone (a stale
+        // saved copy of it stopped the app from starting). Offline, the last
+        // copy seen is used. The app's files themselves are saved as before.
+        globPatterns: ['**/*.{js,mjs,css,svg,png,woff2}'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+        navigateFallback: null,
+        runtimeCaching: [
+          {
+            urlPattern: ({ request }) => request.mode === 'navigate',
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'mc-pages',
+              networkTimeoutSeconds: 4,
+              matchOptions: { ignoreSearch: true },
+              expiration: { maxEntries: 4 },
+            },
+          },
+        ],
       },
     }),
   ],
