@@ -1638,15 +1638,14 @@ export class Painter {
     if (this.coverOn()) {
       // colored shapes cover their numbers; each line stays until both
       // shapes it divides are colored
-      const dbg = typeof location !== 'undefined' && /[?&]inkdebug\b/.test(location.search);
-      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: dbg ? 'rgb(0,160,0)' : tone(245), lineTone: tone(235) });
+      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
       ctx.globalCompositeOperation = 'destination-out';
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(this.coverMask(), 0, 0);
       ctx.globalCompositeOperation = 'source-over';
       drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
-        markTone: tone(245), lineTone: dbg ? 'rgb(220,0,0)' : tone(235), segVis: this.lineVis() });
+        markTone: tone(245), lineTone: tone(235), segVis: this.lineVis() });
     } else {
       drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
         markTone: tone(245), lineTone: tone(235) });
