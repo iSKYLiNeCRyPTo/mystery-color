@@ -385,6 +385,7 @@ export class Painter {
       for (let l = 1; l <= n; l++) done[l] = area[l] && paint[l] * 2 > area[l] ? 1 : 0;
     }
     const off = width / 2 + 1.5;
+    const reach = width * 1.5 + 4;
     const at = (x, y) => {
       const xi = Math.round(x), yi = Math.round(y);
       return xi >= 0 && yi >= 0 && xi < W && yi < H ? yi * W + xi : -1;
@@ -397,17 +398,24 @@ export class Painter {
         const len = Math.hypot(x1 - x0, y1 - y0);
         if (len < 1e-6) { vis[j] = 1; continue; }
         const nx = (y0 - y1) / len, ny = (x1 - x0) / len, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
-        const ia = at(mx + nx * off, my + ny * off), ib = at(mx - nx * off, my - ny * off);
-        // both sides colored right here...
-        let hide = painted(ia) && painted(ib);
-        if (hide && done) {
-          // ...and each side's shape colored as a whole
-          let la = ia >= 0 ? L[ia] : 0, lb = ib >= 0 ? L[ib] : 0;
-          for (let m = 2; m <= 3 && la === lb; m++) {
-            const ja = at(mx + nx * off * m, my + ny * off * m), jb = at(mx - nx * off * m, my - ny * off * m);
-            la = ja >= 0 ? L[ja] : 0; lb = jb >= 0 ? L[jb] : 0;
+        let hide;
+        if (done) {
+          // every shape that meets the line here is colored (the paint
+          // itself can reach a little past the line, so shapes are judged
+          // as a whole, never by the pixels next to the line)
+          hide = true;
+          let any = false;
+          for (let d = -reach; d <= reach && hide; d += 1.5) {
+            const i = at(mx + nx * d, my + ny * d);
+            if (i < 0) continue;
+            const l = L[i];
+            if (!l) continue;
+            any = true;
+            if (!done[l]) hide = false;
           }
-          hide = !!(la && lb && done[la] && done[lb]);
+          hide = hide && any;
+        } else {
+          hide = painted(at(mx + nx * off, my + ny * off)) && painted(at(mx - nx * off, my - ny * off));
         }
         vis[j] = hide ? 0 : 1;
       }
