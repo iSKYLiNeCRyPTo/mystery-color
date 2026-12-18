@@ -46,7 +46,7 @@ registerSW({
   },
 });
 
-try { sessionStorage.removeItem('mc-boot-retry'); } catch { /* ignore */ }
+try { localStorage.removeItem('mc-boot-retry'); sessionStorage.removeItem('mc-boot-retry'); } catch { /* ignore */ }
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

@@ -30,18 +30,31 @@
             'Browsers block apps opened straight from a folder.\n\nOn your computer, in the project folder run:\n  npm install\n  npm run dev\nthen open http://localhost:5173\n\nOr deploy the dist folder to Cloudflare Pages.');
           return;
         }
+        // A file of the app failed to load, usually because a new version went
+        // live while the old one was being cached, leaving the offline copy
+        // pointing at a file that's gone. Drop the offline copy (books and
+        // coloring are kept: they live in the page's database, not here) and
+        // load the page fresh, at most once a minute.
+        function recover() {
+          try {
+            var last = +localStorage.getItem('mc-boot-retry') || 0;
+            if (Date.now() - last < 60000) return false;
+            localStorage.setItem('mc-boot-retry', String(Date.now()));
+          } catch (err) { return false; }
+          var jobs = [];
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }));
+          }
+          if (window.caches && caches.keys) {
+            jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }));
+          }
+          Promise.all(jobs).catch(function () {}).then(function () { location.reload(); });
+          return true;
+        }
         window.addEventListener('error', function (e) {
           var t = e.target;
-          // A file of the app failed to load, usually because a new version went
-          // live a moment ago. Load the page fresh once before showing an error.
           if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK') && !document.getElementById('root').childElementCount) {
-            try {
-              if (!sessionStorage.getItem('mc-boot-retry')) {
-                sessionStorage.setItem('mc-boot-retry', '1');
-                location.reload();
-                return;
-              }
-            } catch (err) { /* storage blocked: fall through to the message */ }
+            if (recover()) return;
           }
           show('Mystery Color could not start', (e.message || 'Script failed to load') + (e.filename ? '\n' + e.filename : ''));
         }, true);
