@@ -258,9 +258,14 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
   // swatches can blur too much to split on, leaving a run of several.
   let cand = spans.filter((g) => g.e - g.s >= minW * 0.4);
   const single = (arr) => arr.filter((g) => g.e - g.s <= maxW);
-  if (single(cand).length < 3) return null;
   const medOf = (arr) => [...arr.map((g) => g.e - g.s)].sort((a, b) => a - b)[arr.length >> 1];
-  let med = medOf(single(cand));
+  // A key whose swatches all touch can come out with no single swatch at
+  // all: its swatches are about square, so the band's height stands in for
+  // their width until single ones show up.
+  const wide = (arr) => arr.some((g) => g.e - g.s > maxW);
+  if (single(cand).length < 3 && !wide(cand)) return null;
+  let guessed = single(cand).length < 3;
+  let med = guessed ? bandH : medOf(single(cand));
   // Two touching halves (a split at a digit) make one swatch.
   const joined = [];
   for (let i = 0; i < cand.length; i++) {
@@ -270,8 +275,7 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
     } else joined.push(g);
   }
   cand = joined.filter((g) => g.e - g.s >= minW);
-  if (single(cand).length < 3) return null;
-  med = medOf(single(cand));
+  if (single(cand).length >= 3) { med = medOf(single(cand)); guessed = false; } else if (!wide(cand)) return null;
   // Touching swatches that didn't split come out as one piece several
   // swatches wide: the key is evenly spaced, so cut it where the color
   // steps, looking near each even share of its width.
@@ -282,24 +286,41 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
     for (let k = x + 1; k <= b; k++) for (let c = 0; c < 3; c++) r[c] += colRGB[k * 3 + c] / (b - x);
     return Math.hypot(l[0] - r[0], l[1] - r[1], l[2] - r[2]);
   };
-  cand = cand.flatMap((g) => {
-    const w = g.e - g.s, k = Math.round(w / med);
-    if (k < 2 || k > 60 || Math.abs(w - k * med) > 0.15 * med * k) return [g];
-    const cuts = [g.s];
-    let sharp = 0;
+  const cutInto = (g, k) => {
+    const w = g.e - g.s, cuts = [g.s];
+    let sharp = 0, total = 0;
     for (let i = 1; i < k; i++) {
-      const guess = Math.round(g.s + (w * i) / k), r = Math.max(1, Math.round(med * 0.25));
+      const guess = Math.round(g.s + (w * i) / k), r = Math.max(1, Math.round((w / k) * 0.25));
       let bx = guess, bv = -1;
       for (let x = guess - r; x <= guess + r; x++) { const v = step(x); if (v > bv) { bv = v; bx = x; } }
       if (bv > 20) sharp++;
+      total += bv;
       cuts.push(Math.max(cuts[cuts.length - 1] + 1, bx));
     }
+    cuts.push(g.e);
+    return { cuts, sharp, total };
+  };
+  cand = cand.flatMap((g) => {
+    const w = g.e - g.s;
+    let k = Math.round(w / med), best = null;
+    if (guessed) {
+      // No single swatch to measure: try each count near the guess and
+      // keep the one whose cuts land on real color steps.
+      for (let kk = Math.max(2, Math.floor(w / (med * 1.3))); kk <= Math.min(60, Math.ceil(w / (med * 0.75))); kk++) {
+        const c = cutInto(g, kk);
+        const rate = c.sharp / (kk - 1);
+        if (!best || rate > best.rate + 0.02 || (Math.abs(rate - best.rate) <= 0.02 && c.total / (kk - 1) > best.avg)) best = { ...c, k: kk, rate, avg: c.total / (kk - 1) };
+      }
+      if (!best) return [g];
+      k = best.k;
+    } else if (k < 2 || k > 60 || Math.abs(w - k * med) > 0.15 * med * k) return [g];
+    const { cuts, sharp } = best || cutInto(g, k);
     // Past a few, it has to step color at nearly every cut: one long flat
     // stretch (a table edge, a dark floor in a photo) isn't a row of keys.
     if (k > 4 && sharp < (k - 1) * 0.75) return [g];
-    cuts.push(g.e);
     return cuts.slice(1).map((e, i) => ({ s: cuts[i], e }));
   }).filter((g) => g.e - g.s <= maxW);
+  if (guessed && cand.length) med = medOf(cand);
   cand = cand.filter((g) => g.e - g.s >= 0.6 * med && g.e - g.s <= 1.5 * med);
 
   // 4) Each swatch: filled box, one color (digits and print texture allowed).
