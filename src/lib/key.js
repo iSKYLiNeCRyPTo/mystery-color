@@ -197,7 +197,7 @@ export function findKeyStrip(img) {
 /** How well the label inside a swatch matches each candidate character. */
 function labelScores(img, b, chars) {
   const { width: W, data } = img;
-  const mx = Math.max(1, Math.floor(b.w * 0.08)), my = Math.max(1, Math.floor(b.h * 0.08));
+  const mx = Math.max(1, Math.floor(b.w * 0.12)), my = Math.max(1, Math.floor(b.h * 0.08));
   const w = b.w - 2 * mx, h = b.h - 2 * my;
   const ink = new Float32Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -224,7 +224,10 @@ export function readKeyLabels(img, boxes) {
   const upper = rest.map((b) => labelScores(img, b, UPPER));
   const sum = (S) => S.reduce((a, s) => a + Math.max(...s), 0);
   const useLower = sum(lower) > sum(upper);
-  const S = useLower ? lower : upper, ABC = useLower ? LOWER : UPPER;
+  const ABC = useLower ? LOWER : UPPER;
+  // Lowercase keys leave out i, l and o (they read like 1, 0 and each
+  // other), so on a blurry scan those lose a close call.
+  const S = useLower ? lower.map((s) => s.map((v, l) => ('ilo'.includes(LOWER[l]) ? v - 0.12 : v))) : upper;
   // best increasing sequence of letters (dynamic programming)
   const m = rest.length, L = 26;
   const best = Array.from({ length: m }, () => new Float64Array(L).fill(-Infinity));

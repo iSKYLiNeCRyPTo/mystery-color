@@ -251,9 +251,13 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
     }
     spans.push({ s, e: x });
   }
-  let cand = spans.filter((g) => g.e - g.s >= minW * 0.4 && g.e - g.s <= maxW);
-  if (cand.length < 3) return null;
-  let med = [...cand.map((g) => g.e - g.s)].sort((a, b) => a - b)[cand.length >> 1];
+  // Wide spans stay for now: on a scan (JPEG) the step between touching
+  // swatches can blur too much to split on, leaving a run of several.
+  let cand = spans.filter((g) => g.e - g.s >= minW * 0.4);
+  const single = (arr) => arr.filter((g) => g.e - g.s <= maxW);
+  if (single(cand).length < 3) return null;
+  const medOf = (arr) => [...arr.map((g) => g.e - g.s)].sort((a, b) => a - b)[arr.length >> 1];
+  let med = medOf(single(cand));
   // Two touching halves (a split at a digit) make one swatch.
   const joined = [];
   for (let i = 0; i < cand.length; i++) {
@@ -263,14 +267,35 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
     } else joined.push(g);
   }
   cand = joined.filter((g) => g.e - g.s >= minW);
-  if (cand.length < 3) return null;
-  med = [...cand.map((g) => g.e - g.s)].sort((a, b) => a - b)[cand.length >> 1];
-  // Touching swatches of near colors come out as one piece two or three
-  // swatches wide: the key is evenly spaced, so cut it into equal parts.
+  if (single(cand).length < 3) return null;
+  med = medOf(single(cand));
+  // Touching swatches that didn't split come out as one piece several
+  // swatches wide: the key is evenly spaced, so cut it where the color
+  // steps, looking near each even share of its width.
+  const step = (x) => { // color change across column x
+    const a = Math.max(0, x - 3), b = Math.min(W - 1, x + 3);
+    const l = [0, 0, 0], r = [0, 0, 0];
+    for (let k = a; k < x; k++) for (let c = 0; c < 3; c++) l[c] += colRGB[k * 3 + c] / (x - a);
+    for (let k = x + 1; k <= b; k++) for (let c = 0; c < 3; c++) r[c] += colRGB[k * 3 + c] / (b - x);
+    return Math.hypot(l[0] - r[0], l[1] - r[1], l[2] - r[2]);
+  };
   cand = cand.flatMap((g) => {
     const w = g.e - g.s, k = Math.round(w / med);
-    if (k < 2 || k > 4 || Math.abs(w - k * med) > 0.15 * med * k) return [g];
-    return Array.from({ length: k }, (_, i) => ({ s: Math.round(g.s + (w * i) / k), e: Math.round(g.s + (w * (i + 1)) / k) }));
+    if (k < 2 || k > 60 || Math.abs(w - k * med) > 0.15 * med * k) return [g];
+    const cuts = [g.s];
+    let sharp = 0;
+    for (let i = 1; i < k; i++) {
+      const guess = Math.round(g.s + (w * i) / k), r = Math.max(1, Math.round(med * 0.25));
+      let bx = guess, bv = -1;
+      for (let x = guess - r; x <= guess + r; x++) { const v = step(x); if (v > bv) { bv = v; bx = x; } }
+      if (bv > 20) sharp++;
+      cuts.push(Math.max(cuts[cuts.length - 1] + 1, bx));
+    }
+    // Past a few, it has to step color at nearly every cut: one long flat
+    // stretch (a table edge, a dark floor in a photo) isn't a row of keys.
+    if (k > 4 && sharp < (k - 1) * 0.75) return [g];
+    cuts.push(g.e);
+    return cuts.slice(1).map((e, i) => ({ s: cuts[i], e }));
   }).filter((g) => g.e - g.s <= maxW);
   cand = cand.filter((g) => g.e - g.s >= 0.6 * med && g.e - g.s <= 1.5 * med);
 
