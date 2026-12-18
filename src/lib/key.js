@@ -420,15 +420,15 @@ function tightBox(img, b) {
  * from the swatches (books skip letters, or use lowercase), from the same
  * swatches detectLegend finds. Empty if no key was found.
  */
-export function legendPalette(img, tolerant = false) {
+export function legendPalette(img, tolerant = false, area = null, labelImg = img) {
   const info = {};
-  const cols = detectLegend(img, tolerant, null, info);
+  const cols = detectLegend(img, tolerant, null, info, area);
   if (!cols.length) return [];
   let codes = null;
   if (cols.length > 10 && info.runs?.length === cols.length) {
     try {
-      const boxes = info.runs.map((r) => tightBox(img, { x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
-      codes = readKeyLabels(img, boxes);
+      const boxes = info.runs.map((r) => tightBox(labelImg, { x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
+      codes = readKeyLabels(labelImg, boxes);
       if (new Set(codes).size !== codes.length || codes.some((c) => !c)) codes = null;
     } catch (e) {
       console.warn('Could not read the key labels', e);
@@ -436,4 +436,77 @@ export function legendPalette(img, tolerant = false) {
     }
   }
   return cols.map((color, i) => ({ code: codes?.[i] ?? CODES[i] ?? String(i + 1), color }));
+}
+
+// Re-read key: the usual spot first, then where this book's key was found
+// before, then a wider look (a key drawn right at the bottom edge, set
+// higher up, or at the top of the page). Returns the palette and the rows
+// it came from, as shares of the page's height.
+export function findKeyPalette(img, tolerant = false, bookArea = null) {
+  const H = img.height;
+  const tries = [
+    null,
+    bookArea && { y0: bookArea.y0 * H, y1: bookArea.y1 * H, loose: true },
+    'tolerant',
+    { y0: H * 0.62, y1: H },
+    { y0: 0, y1: H * 0.2 },
+  ].filter(Boolean);
+  for (const t of tries) {
+    const tol = t === 'tolerant' || tolerant;
+    const area = t === 'tolerant' ? null : t;
+    for (const tl of tol ? [true] : [false, true]) {
+      const info = {};
+      if (!detectLegend(img, tl, null, info, area).length) continue;
+      const pal = legendPalette(img, tl, area);
+      if (pal.length) return { pal, area: { y0: info.y0 / H, y1: (info.y1 + 1) / H } };
+    }
+  }
+  return { pal: [], area: null };
+}
+
+// The key inside a box the person drew (page pixels). Everything outside
+// the box reads as paper, so only what's in it can be taken for the key.
+export function keyInBox(img, rect) {
+  const { width: W, height: H, data } = img;
+  const x0 = Math.max(0, Math.floor(rect.x)), x1 = Math.min(W, Math.ceil(rect.x + rect.w));
+  const y0 = Math.max(0, Math.floor(rect.y)), y1 = Math.min(H, Math.ceil(rect.y + rect.h));
+  if (x1 - x0 < 8 || y1 - y0 < 4) return { pal: [], area: null };
+  // paper: a bright share of the whole page's darkest channel
+  const hist = new Uint32Array(256);
+  for (let y = 0; y < H; y += 4) for (let x = 0; x < W; x += 4) { const i = (y * W + x) * 4; hist[Math.min(data[i], data[i + 1], data[i + 2])]++; }
+  let tot = 0; for (const v of hist) tot += v;
+  let paper = 255;
+  for (let v = 255, c = 0; v >= 0; v--) { c += hist[v]; if (c >= tot * 0.3) { paper = v; break; } }
+  // a band around the box, padded with paper so the paper level stays right
+  const pad = Math.max(8, Math.round(H * 0.03));
+  const ta = Math.max(0, y0 - pad), tb = Math.min(H, y1 + pad);
+  const strip = new ImageData(W, tb - ta);
+  const d = strip.data;
+  for (let y = ta; y < tb; y++) for (let x = 0; x < W; x++) {
+    const o = ((y - ta) * W + x) * 4, i = (y * W + x) * 4;
+    if (y >= y0 && y < y1 && x >= x0 && x < x1) { d[o] = data[i]; d[o + 1] = data[i + 1]; d[o + 2] = data[i + 2]; }
+    else d[o] = d[o + 1] = d[o + 2] = paper;
+    d[o + 3] = 255;
+  }
+  // read it as a strip of the full page, so sizes still go by the page
+  const frame = { top: ta, height: H };
+  for (const tl of [false, true]) {
+    const info = {};
+    const cols = detectLegend(strip, tl, frame, info, { y0: y0 - ta, y1: y1 - ta, loose: true });
+    if (!cols.length) continue;
+    // labels are read on the page itself, where they may sit just outside the box
+    let codes = null;
+    if (cols.length > 10 && info.runs?.length === cols.length) {
+      try {
+        const boxes = info.runs.map((r) => tightBox(img, { x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
+        codes = readKeyLabels(img, boxes);
+        if (new Set(codes).size !== codes.length || codes.some((c) => !c)) codes = null;
+      } catch { codes = null; }
+    }
+    return {
+      pal: cols.map((color, i) => ({ code: codes?.[i] ?? CODES[i] ?? String(i + 1), color })),
+      area: { y0: info.y0 / H, y1: (info.y1 + 1) / H },
+    };
+  }
+  return { pal: [], area: null };
 }

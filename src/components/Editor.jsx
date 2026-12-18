@@ -7,7 +7,8 @@ import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer } from '../lib/answercodes.js';
-import { detectKeyPalette, legendPalette } from '../lib/key.js';
+import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox } from '../lib/key.js';
+import KeyPicker from './KeyPicker.jsx';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
@@ -236,6 +237,7 @@ export default function Editor({ bookId, page }) {
       setSmooth(false);
       setCelebrate(false);
       setCodeInfo(null);
+      setPickKey(false);
       statusRef.current = null;
       try {
         const b = await dbGet('books', bookId);
@@ -314,7 +316,7 @@ export default function Editor({ bookId, page }) {
         }
         if (!pal?.length) {
           const key = b.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
-          const read = key.length >= 3 ? [] : legendPalette(p.pageData, b.kind === 'photos');
+          const read = key.length >= 3 ? [] : findKeyPalette(p.pageData, b.kind === 'photos', b.keyArea).pal;
           if (key.length >= 3) { pal = key; source = 'detected'; }
           else if (read.length) { pal = read; source = 'detected'; }
           else { pal = paletteFromColors(FALLBACK_PALETTE); source = 'default'; }
@@ -700,14 +702,54 @@ export default function Editor({ bookId, page }) {
     setPal(palette.map((s, j) => (j === i ? { ...s, code: code.trim().slice(0, 3) } : s)));
   };
 
+  const [pickKey, setPickKey] = useState(false);
+  const [pickBusy, setPickBusy] = useState(false);
+  // Where this book's key sits, kept so the rest of its pages find it too.
+  const rememberKeyArea = async (area) => {
+    const b = bookRef.current;
+    if (!b || !area) return;
+    const same = b.keyArea && Math.abs(b.keyArea.y0 - area.y0) < 0.01 && Math.abs(b.keyArea.y1 - area.y1) < 0.01;
+    if (same) return;
+    try {
+      const fresh = (await dbGet('books', bookId)) || b;
+      const next = { ...fresh, keyArea: { y0: area.y0, y1: area.y1 } };
+      await dbPut('books', bookId, next);
+      bookRef.current = next;
+      setBook(next);
+    } catch (e) { console.warn('Could not keep the key spot', e); }
+  };
+
+  // Re-read key always reads the page as uploaded, key and all (a clean
+  // page only crops what's shown). If the key isn't where keys usually
+  // are, the person boxes it.
   const redetect = () => {
     const p = painterRef.current;
+    if (!p?.pageData) return;
     let pal = book?.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
-    if (pal.length < 3) pal = legendPalette(p.pageData, book?.kind === 'photos');
-    if (!pal.length) { showToast('No color key found at the bottom of this page.'); return; }
+    let area = null;
+    if (pal.length < 3) ({ pal, area } = findKeyPalette(p.pageData, book?.kind === 'photos', bookRef.current?.keyArea));
+    if (!pal.length) { setPickKey(true); return; }
     setPal(pal);
     setPaletteSource('detected');
+    if (area && book?.kind !== 'photos') rememberKeyArea(area);
     showToast(`Found ${pal.length} colors.`);
+  };
+
+  const readBoxedKey = (rect) => {
+    const p = painterRef.current;
+    if (!p?.pageData) return;
+    setPickBusy(true);
+    setTimeout(() => {
+      try {
+        const { pal, area } = keyInBox(p.pageData, rect);
+        if (!pal.length) { showToast('No color swatches in that box. Try a box around just the row of colors.'); return; }
+        setPal(pal);
+        setPaletteSource('detected');
+        setPickKey(false);
+        if (book?.kind !== 'photos') rememberKeyArea(area);
+        showToast(`Found ${pal.length} colors.`);
+      } finally { setPickBusy(false); }
+    }, 30);
   };
 
   // ------------------------------------------------------------- export
@@ -877,6 +919,10 @@ export default function Editor({ bookId, page }) {
         </div>
         <input ref={colorInputRef} type="color" className="hidden-color" onChange={onColorInput} />
       </footer>
+
+      {pickKey && painterRef.current?.pageData && (
+        <KeyPicker pageData={painterRef.current.pageData} busy={pickBusy} onPick={readBoxedKey} onCancel={() => setPickKey(false)} />
+      )}
 
       {showSettings && settings && (
         <div className="settings-panel">

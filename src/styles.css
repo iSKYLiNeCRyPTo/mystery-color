@@ -311,3 +311,13 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .tabs button { white-space: nowrap; flex: 1 0 auto; }
 .wip-bar { position: absolute; top: 8px; left: 8px; right: 8px; height: 6px; border-radius: 3px; background: rgba(0, 0, 0, .45); overflow: hidden; }
 .wip-bar span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+
+/* Box the color key on the page as uploaded */
+.keypick { position: fixed; inset: 0; z-index: 20; background: rgba(20, 20, 22, .97); display: flex; flex-direction: column; gap: 10px; padding: calc(var(--safe-t) + 12px) 14px calc(var(--safe-b) + 12px); }
+.keypick-head { display: flex; align-items: center; justify-content: space-between; font-size: 17px; }
+.keypick p { margin: 0; font-size: 14px; }
+.keypick-page { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: flex-start; justify-content: center; }
+.keypick-frame { position: relative; width: 100%; max-width: 900px; }
+.keypick-frame canvas { display: block; width: 100%; height: auto; background: #fff; touch-action: none; cursor: crosshair; border-radius: 6px; }
+.keypick-box { position: absolute; border: 2px solid var(--accent); background: rgba(10, 132, 255, .16); border-radius: 3px; pointer-events: none; }
+.keypick-actions { justify-content: space-between; }

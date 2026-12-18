@@ -91,9 +91,11 @@ export function makeBarrier(gray, w, h, threshold, gap) {
  * the row whose solid, evenly sized blocks cover the most width (rows that
  * cut through the white numbers inside the swatches score lower).
  */
-export function detectLegend(img, tolerant = false, frame = null, info = null) {
+export function detectLegend(img, tolerant = false, frame = null, info = null, area = null) {
   // frame: { top, height } when img is only a strip of a taller page
   // info: optional object that receives { y, med, runs, y0, y1 } of the key found
+  // area: optional { y0, y1 } rows of img to look in, in place of the page's
+  // bottom strip (loose: true when the person boxed the key themselves)
   //
   // The key is found as a band of swatches, not a single row: a row through
   // the white digits inside the swatches would cut each one in two, and a
@@ -101,7 +103,8 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
   const { width: W, data } = img;
   const top = frame ? frame.top : 0;
   const H = frame ? frame.height : img.height;
-  const ya = Math.max(0, Math.floor(H * 0.86) - top), yb = Math.min(img.height, Math.floor(H * 0.997) - top);
+  const ya = area ? Math.max(0, Math.floor(area.y0)) : Math.max(0, Math.floor(H * 0.86) - top);
+  const yb = area ? Math.min(img.height, Math.ceil(area.y1)) : Math.min(img.height, Math.floor(H * 0.997) - top);
   if (yb - ya < 8) return [];
 
   // Paper brightness: a high percentile of this area's darkest channel.
@@ -172,7 +175,7 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
     while (y1 < yb - 1 && rowScore[y1 + 1] >= peak * 0.45 && y1 - y0 < maxBand) y1++;
     const bh = y1 - y0 + 1;
     if (bh < H * 0.006 || bh < 4 || bh > maxBand) continue;
-    if (y0 === ya && centers.length > 1) continue; // runs on above the search area: drawing
+    if (y0 === ya && centers.length > 1 && !area?.loose) continue; // runs on above the search area: drawing
     if (bands.some((b) => b.y0 === y0 && b.y1 === y1)) continue;
     bands.push({ y0, y1 });
   }
