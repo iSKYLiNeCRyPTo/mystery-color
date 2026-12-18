@@ -477,6 +477,24 @@ export function keyInBox(img, rect) {
   let tot = 0; for (const v of hist) tot += v;
   let paper = 255;
   for (let v = 255, c = 0; v >= 0; v--) { c += hist[v]; if (c >= tot * 0.3) { paper = v; break; } }
+  const first = readBox(img, paper, x0, x1, y0, y1);
+  if (!first.pal.length || !first.info.runs?.length) return { pal: first.pal, area: first.area };
+  // A box that cuts the row short: the key goes on past its edge, so read
+  // the whole row (just the key's own height, so the drawing stays out).
+  const runs = first.info.runs, sw = (runs[runs.length - 1].e - runs[0].s) / runs.length;
+  const cutL = x0 > 0 && runs[0].s - x0 < sw * 1.5;
+  const cutR = x1 < W && x1 - runs[runs.length - 1].e < sw * 1.5;
+  if (!cutL && !cutR) return { pal: first.pal, area: first.area };
+  const m = Math.max(2, Math.round((first.info.y1 - first.info.y0) * 0.15));
+  const wide = readBox(img, paper, cutL ? 0 : x0, cutR ? W : x1,
+    Math.max(0, first.info.y0 - m), Math.min(H, first.info.y1 + 1 + m));
+  const best = wide.pal.length > first.pal.length ? wide : first;
+  return { pal: best.pal, area: best.area };
+}
+
+/** Read the key inside one box of the page (see keyInBox). */
+function readBox(img, paper, x0, x1, y0, y1) {
+  const { width: W, height: H, data } = img;
   // a band around the box, padded with paper so the paper level stays right
   const pad = Math.max(8, Math.round(H * 0.03));
   const ta = Math.max(0, y0 - pad), tb = Math.min(H, y1 + pad);
@@ -506,7 +524,8 @@ export function keyInBox(img, rect) {
     return {
       pal: cols.map((color, i) => ({ code: codes?.[i] ?? CODES[i] ?? String(i + 1), color })),
       area: { y0: info.y0 / H, y1: (info.y1 + 1) / H },
+      info,
     };
   }
-  return { pal: [], area: null };
+  return { pal: [], area: null, info: {} };
 }
