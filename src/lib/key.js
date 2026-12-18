@@ -394,6 +394,28 @@ export function keyTop(img, photo = false) {
 }
 
 /**
+ * Trim a swatch's box to where its own color is: a box that takes in the
+ * paper between swatches gives the letter reader stray edges.
+ */
+function tightBox(img, b) {
+  const { width: W, data } = img;
+  const near = (x, y) => {
+    const i = (y * W + x) * 4;
+    return Math.abs(data[i] - b.color[0]) + Math.abs(data[i + 1] - b.color[1]) + Math.abs(data[i + 2] - b.color[2]) < 70;
+  };
+  // share of a column's (or row's) pixels that are the swatch color
+  const col = (x) => { let n = 0; for (let y = b.y; y < b.y + b.h; y++) if (near(x, y)) n++; return n / b.h; };
+  const row = (y, x0, x1) => { let n = 0; for (let x = x0; x < x1; x++) if (near(x, y)) n++; return n / Math.max(1, x1 - x0); };
+  let x0 = b.x, x1 = b.x + b.w - 1, y0 = b.y, y1 = b.y + b.h - 1;
+  const lim = Math.floor(b.w * 0.2), limY = Math.floor(b.h * 0.2);
+  while (x0 < b.x + lim && col(x0) < 0.5) x0++;
+  while (x1 > b.x + b.w - 1 - lim && col(x1) < 0.5) x1--;
+  while (y0 < b.y + limY && row(y0, x0, x1 + 1) < 0.5) y0++;
+  while (y1 > b.y + b.h - 1 - limY && row(y1, x0, x1 + 1) < 0.5) y1--;
+  return { ...b, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+
+/**
  * A printed page's key as a palette [{ code, color }], with the codes read
  * from the swatches (books skip letters, or use lowercase), from the same
  * swatches detectLegend finds. Empty if no key was found.
@@ -405,7 +427,7 @@ export function legendPalette(img, tolerant = false) {
   let codes = null;
   if (cols.length > 10 && info.runs?.length === cols.length) {
     try {
-      const boxes = info.runs.map((r) => ({ x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
+      const boxes = info.runs.map((r) => tightBox(img, { x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
       codes = readKeyLabels(img, boxes);
       if (new Set(codes).size !== codes.length || codes.some((c) => !c)) codes = null;
     } catch (e) {
