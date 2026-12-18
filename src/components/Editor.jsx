@@ -16,6 +16,7 @@ import { go } from '../lib/router.js';
 
 const DONE_AT = 0.97; // share of the page colored that counts as finished
 const HINT_KEY = 'mc-hint-v2';
+const WHITE = '#ffffff'; // extra swatch for spots the color key leaves out
 
 function textOn(hex) {
   const [r, g, b] = hexToRgb(hex);
@@ -842,6 +843,16 @@ export default function Editor({ bookId, page }) {
               {editPalette && <button className="swatch-x" onClick={() => removeSwatch(i)} title="Remove"><Icon.close width={12} height={12} /></button>}
             </div>
           ))}
+          {!editPalette && !palette.some((s) => s.color.toLowerCase() === WHITE) && (
+            <div className="swatch-wrap white-wrap">
+              <button
+                className={`swatch white ${color.toLowerCase() === WHITE ? 'on' : ''}`}
+                onClick={() => setColor(WHITE)}
+                title="White, for spots the key leaves out"
+                aria-label="White"
+              />
+            </div>
+          )}
           {editPalette && <button className="swatch add" onClick={addSwatch} title="Add color"><Icon.plus /></button>}
         </div>
         <div className="palette-actions">
@@ -929,7 +940,7 @@ export default function Editor({ bookId, page }) {
           </div>
           <p className="muted small">
             Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
-            A ✓ on a swatch means every shape with that number is colored.
+            A ✓ on a swatch means every shape with that number is colored. The white swatch at the end is for spots the key leaves out.
             Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
           </p>
           <p className="muted small">Version {__BUILD__}</p>

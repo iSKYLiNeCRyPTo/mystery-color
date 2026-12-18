@@ -7,6 +7,7 @@ import { go } from '../lib/router.js';
 
 const TABS = [
   { id: 'books', label: 'Books' },
+  { id: 'wip', label: 'In progress' },
   { id: 'gallery', label: 'Gallery' },
   { id: 'easy', label: 'Easy' },
   { id: 'medium', label: 'Medium' },
@@ -48,6 +49,21 @@ export default function Library() {
     }
     return out.sort((a, b) => b.when - a.when);
   }, [books, progress]);
+  // Pages started but not finished, most recently colored first.
+  const inProgress = useMemo(() => {
+    if (!books) return [];
+    const byId = new Map(books.map((b) => [b.id, b]));
+    const out = [];
+    for (const [k, pr] of progress) {
+      if (!pr.started || pr.done || pr.finished || !(pr.pct > 0)) continue;
+      const i = k.lastIndexOf(':');
+      const book = byId.get(k.slice(0, i)), page = Number(k.slice(i + 1));
+      if (!book || !page) continue;
+      out.push({ key: k, book, page, pr });
+    }
+    return out.sort((a, b) => b.pr.updatedAt - a.pr.updatedAt);
+  }, [books, progress]);
+
   const galleryUrls = useMemo(() => new Map(tab === 'gallery' ? gallery.map((g) => [g.key, URL.createObjectURL(g.pic)]) : []), [gallery, tab]);
   useEffect(() => () => { for (const u of galleryUrls.values()) URL.revokeObjectURL(u); }, [galleryUrls]);
 
@@ -77,7 +93,7 @@ export default function Library() {
     const map = new Map();
     keys.forEach((k, i) => map.set(k, {
       thumb: recs[i]?.thumb || null, art: recs[i]?.art || null, done: (recs[i]?.progress || 0) >= 0.97,
-      started: !!recs[i]?.blob, finished: !!recs[i]?.finished, updatedAt: recs[i]?.updatedAt || 0,
+      started: !!recs[i]?.blob, pct: recs[i]?.progress || 0, finished: !!recs[i]?.finished, updatedAt: recs[i]?.updatedAt || 0,
     }));
     if (alive.current) setProgress(map);
     try {
@@ -203,6 +219,23 @@ export default function Library() {
                 </div>
               );
             })}
+          </div>
+        </>
+      )}
+
+      {tab === 'wip' && (
+        <>
+          {books && !inProgress.length && <p className="empty">Nothing in progress. Pages you've started coloring show up here so you can pick up where you left off.</p>}
+          <div className="page-grid">
+            {inProgress.map(({ key, book, page, pr }) => (
+              <button key={key} className="page-tile started wip-tile" onClick={() => go(`/book/${book.id}/page/${page}`)}>
+                <Thumb book={book} page={page} progressThumb={pr.thumb} />
+                <span className="page-num">{page}</span>
+                <span className="colors-chip">{Math.min(99, Math.round(pr.pct * 100))}% done</span>
+                <span className="wip-bar" aria-hidden><span style={{ width: `${Math.min(100, pr.pct * 100)}%` }} /></span>
+                {books.length > 1 && <span className="tile-book">{book.name}</span>}
+              </button>
+            ))}
           </div>
         </>
       )}

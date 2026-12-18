@@ -299,3 +299,15 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .ink-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; mix-blend-mode: multiply; display: none; }
 .canvas-area.inked .ink-layer { display: block; }
 .canvas-area.inked .stage .layer.lines { visibility: hidden; }
+
+/* White: always offered beside the key, for spots the key leaves out. */
+.swatch-wrap.white-wrap { margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--line); }
+.swatch.white { background: #fff; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25); }
+.swatch.white.on { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25), 0 0 0 2px var(--accent); }
+
+/* Library tabs fit six on a phone; the In progress tab shows how far each page is. */
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { white-space: nowrap; flex: 1 0 auto; }
+.wip-bar { position: absolute; top: 8px; left: 8px; right: 8px; height: 6px; border-radius: 3px; background: rgba(0, 0, 0, .45); overflow: hidden; }
+.wip-bar span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
