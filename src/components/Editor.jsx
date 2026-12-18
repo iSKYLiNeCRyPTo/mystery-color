@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
-import { dbGet, dbPut, loadSettings, saveSettings } from '../lib/db.js';
+import { dbGet, dbPut, loadSettings, saveSettings, newId } from '../lib/db.js';
 import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from '../lib/pages.js';
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
@@ -90,6 +90,8 @@ export default function Editor({ bookId, page }) {
   const [smooth, setSmooth] = useState(false);
   const [smoothing, setSmoothing] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
+  const [artist, setArtistState] = useState(null); // who colored this page
+  const artistRef = useRef(null);
   const [reading, setReading] = useState(false);   // reading the printed numbers
   const [codeInfo, setCodeInfo] = useState(null);  // { remaining: {code: n}, done: Set }
   const [reload, setReload] = useState(0);         // bumped to open the page again (clean-page settings)
@@ -162,7 +164,7 @@ export default function Editor({ bookId, page }) {
     dirtyRef.current = false;
     setSaveState('saving');
     // Paint is always saved at the full page's size (a clean page is a crop of it).
-    const record = { w: p.fullW || p.W, h: p.fullH || p.H, palette: paletteRef.current, progress: pctRef.current, finished: p.locked, updatedAt: Date.now() };
+    const record = { w: p.fullW || p.W, h: p.fullH || p.H, palette: paletteRef.current, progress: pctRef.current, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
     // toBlob snapshots the canvas immediately, so switching pages right after is safe.
     const paintP = p.paintBlob();
     const thumbP = p.thumbBlob();
@@ -191,6 +193,46 @@ export default function Editor({ bookId, page }) {
     clearTimeout(progressTimer.current);
     progressTimer.current = setTimeout(() => measure(true), 400);
   }, [saveNow, measure]);
+
+  /** Who colored this page (saved with it, and with its gallery picture). */
+  const setArtist = useCallback((name) => {
+    artistRef.current = name;
+    setArtistState(name);
+    dirtyRef.current = true;
+    saveNow();
+  }, [saveNow]);
+
+  /**
+   * Start the page over. A finished page keeps its picture (and who colored
+   * it) in the gallery first, so the other kid can color it too.
+   */
+  const startOver = async () => {
+    const p = painterRef.current;
+    if (!p) return;
+    const finished = pctRef.current >= DONE_AT || p.locked;
+    if (!confirm(finished
+      ? 'Start this page over? The finished picture stays in the Gallery.'
+      : 'Erase all coloring on this page?')) return;
+    if (finished) {
+      try {
+        const art = await p.artBlob();
+        await dbPut('gallery', newId(), {
+          bookId, bookName: book?.name || '', page, art, artist: artistRef.current, when: Date.now(),
+        });
+      } catch (e) {
+        console.error(e);
+        alert("Couldn't keep the finished picture, so the page wasn't cleared.");
+        return;
+      }
+    }
+    if (p.locked) toggleSmooth(false);
+    p.clearPaint();
+    artistRef.current = null;
+    setArtistState(null);
+    setCelebrate(false);
+    measure(false);
+    if (finished) showToast('Saved to the Gallery. The page is ready to color again.', 3500);
+  };
 
   // ------------------------------------------------------------- painter
 
@@ -275,6 +317,8 @@ export default function Editor({ bookId, page }) {
         await savingRef.current; // a save of this page may still be finishing
         if (cancelled) return;
         const prog = await dbGet('progress', key);
+        artistRef.current = prog?.artist || null;
+        setArtistState(artistRef.current);
         if (cancelled) return;
         if (prog?.blob) {
           const img = await blobToCanvas(prog.blob);
@@ -920,6 +964,12 @@ export default function Editor({ bookId, page }) {
         {celebrate && (
           <div className="celebrate">
             <b>Page complete!</b>
+            <span>Who colored it?</span>
+            <div className="artist-pick">
+              {(settings?.artists || []).map((n) => (
+                <button key={n} className={`pill${artist === n ? ' primary' : ''}`} onClick={() => setArtist(n)}>{n}</button>
+              ))}
+            </div>
             <span>Hide the divider lines and numbers to see the finished picture.</span>
             <div className="celebrate-actions">
               <button className="pill" onClick={() => setCelebrate(false)}>Keep coloring</button>
@@ -1092,8 +1142,20 @@ export default function Editor({ bookId, page }) {
             </select>
             <small>Applies when a page is opened.</small>
           </label>
+          <div className="settings-field">
+            <span>Colored by</span>
+            <div className="artist-pick">
+              {(settings.artists || []).map((n) => (
+                <button key={n} className={`pill${artist === n ? ' primary' : ''}`} onClick={() => setArtist(artist === n ? null : n)}>{n}</button>
+              ))}
+            </div>
+            <label>Who colors (names, separated by commas)
+              <input type="text" defaultValue={(settings.artists || []).join(', ')}
+                onBlur={(e) => updateSettings({ artists: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} />
+            </label>
+          </div>
           <div className="settings-row">
-            <button className="pill danger" onClick={() => { if (confirm('Erase all coloring on this page?')) { if (smooth) toggleSmooth(false); p?.clearPaint(); measure(false); } }}><Icon.trash /> Clear page</button>
+            <button className="pill danger" onClick={startOver}><Icon.trash /> {pct >= DONE_AT || smooth ? 'Start over' : 'Clear page'}</button>
           </div>
           <p className="muted small">
             Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.

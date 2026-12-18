@@ -7,8 +7,9 @@
 //   settings 'app' -> settings object
 
 const DB_NAME = 'mystery-color';
-const VERSION = 1;
-const STORES = ['books', 'files', 'progress', 'thumbs', 'settings'];
+const VERSION = 2;
+// gallery: finished pictures kept when a page is started over
+const STORES = ['books', 'files', 'progress', 'thumbs', 'settings', 'gallery'];
 
 let dbPromise;
 
@@ -90,6 +91,7 @@ export const DEFAULT_SETTINGS = {
   showOriginal: false, // on a clean page, show the printed lines and numbers (fills still use the clean ones)
   sharpInk: true,      // lines and numbers drawn crisp at screen resolution
   focus: true,         // the picked color's numbers and shapes only (others hidden)
+  artists: ['Bentley', 'Kenzie'], // who colors: picked when a page is finished
   v: 5,                // settings version
 };
 

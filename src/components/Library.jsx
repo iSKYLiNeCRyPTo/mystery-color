@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listBooks, importPdf, pageKey, scanBook, needsScan, difficultyOf, LEVEL_RANGES } from '../lib/pages.js';
-import { dbAll, dbKeys } from '../lib/db.js';
+import { dbAll, dbKeys, dbGet, dbPut, dbDel, loadSettings } from '../lib/db.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -33,9 +33,13 @@ export default function Library() {
   const fileRef = useRef(null);
   const alive = useRef(true);
   const [viewing, setViewing] = useState(null); // a gallery picture shown big
+  const [kept, setKept] = useState([]);          // pictures kept when a page was started over
+  const [artists, setArtists] = useState([]);    // who colors (from settings)
+  const [who, setWho] = useState(null);          // gallery filter: one artist, or everyone
 
-  // Finished pages, newest first, with a picture each.
-  const gallery = useMemo(() => {
+  // Finished pictures, newest first: pages finished now, and the ones kept
+  // when a page was started over.
+  const allPictures = useMemo(() => {
     if (!books) return [];
     const byId = new Map(books.map((b) => [b.id, b]));
     const out = [];
@@ -45,10 +49,42 @@ export default function Library() {
       const book = byId.get(k.slice(0, i)), page = Number(k.slice(i + 1));
       const pic = pr.art || pr.thumb;
       if (!book || !pic) continue;
-      out.push({ key: k, book, page, pic, when: pr.updatedAt });
+      out.push({ key: k, book, bookName: book.name, page, pic, when: pr.updatedAt, artist: pr.artist });
+    }
+    for (const g of kept) {
+      if (!g.art) continue;
+      const book = byId.get(g.bookId) || null;
+      out.push({ key: `kept:${g.id}`, keptId: g.id, book, bookName: book?.name || g.bookName || 'A book', page: g.page, pic: g.art, when: g.when, artist: g.artist });
     }
     return out.sort((a, b) => b.when - a.when);
-  }, [books, progress]);
+  }, [books, progress, kept]);
+  const gallery = useMemo(() => (who ? allPictures.filter((g) => g.artist === who) : allPictures), [allPictures, who]);
+  const galleryNames = useMemo(() => {
+    const names = [...artists];
+    for (const g of allPictures) if (g.artist && !names.includes(g.artist)) names.push(g.artist);
+    return names;
+  }, [artists, allPictures]);
+
+  /** Set who colored a gallery picture. */
+  const setPictureArtist = async (g, name) => {
+    if (g.keptId) {
+      const rec = await dbGet('gallery', g.keptId);
+      if (rec) await dbPut('gallery', g.keptId, { ...rec, artist: name });
+    } else {
+      const rec = await dbGet('progress', g.key);
+      if (rec) await dbPut('progress', g.key, { ...rec, artist: name });
+    }
+    setViewing({ ...g, artist: name });
+    refresh();
+  };
+
+  const deleteKept = async (g) => {
+    if (!g.keptId || !confirm('Delete this picture from the Gallery?')) return;
+    await dbDel('gallery', g.keptId);
+    setViewing(null);
+    refresh();
+  };
+
   // Pages started but not finished, most recently colored first.
   const inProgress = useMemo(() => {
     if (!books) return [];
@@ -64,11 +100,11 @@ export default function Library() {
     return out.sort((a, b) => b.pr.updatedAt - a.pr.updatedAt);
   }, [books, progress]);
 
-  const galleryUrls = useMemo(() => new Map(tab === 'gallery' ? gallery.map((g) => [g.key, URL.createObjectURL(g.pic)]) : []), [gallery, tab]);
+  const galleryUrls = useMemo(() => new Map(tab === 'gallery' ? allPictures.map((g) => [g.key, URL.createObjectURL(g.pic)]) : []), [allPictures, tab]);
   useEffect(() => () => { for (const u of galleryUrls.values()) URL.revokeObjectURL(u); }, [galleryUrls]);
 
   const sharePicture = async (g) => {
-    const name = `${g.book.name.replace(/[^\w\s.-]/g, '')} - page ${g.page}.jpg`;
+    const name = `${g.bookName.replace(/[^\w\s.-]/g, '')} - page ${g.page}.jpg`;
     const file = new File([g.pic], name, { type: g.pic.type || 'image/jpeg' });
     const touch = navigator.maxTouchPoints > 1 || /iPad|iPhone|Android/i.test(navigator.userAgent);
     if (touch && navigator.canShare?.({ files: [file] })) {
@@ -94,8 +130,16 @@ export default function Library() {
     keys.forEach((k, i) => map.set(k, {
       thumb: recs[i]?.thumb || null, art: recs[i]?.art || null, done: (recs[i]?.progress || 0) >= 0.97,
       started: !!recs[i]?.blob, pct: recs[i]?.progress || 0, finished: !!recs[i]?.finished, updatedAt: recs[i]?.updatedAt || 0,
+      artist: recs[i]?.artist || null,
     }));
     if (alive.current) setProgress(map);
+    // finished pictures kept when a page was started over
+    try {
+      const kept = await dbAll('gallery');
+      const ids = (await dbKeys('gallery')).map(String);
+      if (alive.current) setKept(kept.map((g, i) => ({ ...g, id: ids[i] })));
+    } catch { /* older database */ }
+    try { const st = await loadSettings(); if (alive.current) setArtists(st.artists || []); } catch { /* ignore */ }
     try {
       const est = await navigator.storage?.estimate?.();
       if (est && alive.current) setUsage(est);
@@ -243,24 +287,44 @@ export default function Library() {
       {tab === 'gallery' && (
         <>
           <p className="muted level-note">Every finished picture, newest first. Tap one to see it big.</p>
-          {books && !gallery.length && <p className="empty">No finished pictures yet. They show up here when a page is all colored in.</p>}
+          {galleryNames.length > 0 && allPictures.length > 0 && (
+            <div className="artist-filter">
+              <button className={`pill${!who ? ' primary' : ''}`} onClick={() => setWho(null)}>Everyone</button>
+              {galleryNames.map((n) => (
+                <button key={n} className={`pill${who === n ? ' primary' : ''}`} onClick={() => setWho(n)}>{n}</button>
+              ))}
+            </div>
+          )}
+          {books && !gallery.length && <p className="empty">{who ? `No finished pictures by ${who} yet.` : 'No finished pictures yet. They show up here when a page is all colored in.'}</p>}
           <div className="gallery-grid">
             {gallery.map((g) => (
               <button key={g.key} className="gallery-tile" onClick={() => setViewing(g)}>
-                <img src={galleryUrls.get(g.key)} alt={`${g.book.name}, page ${g.page}`} loading="lazy" />
-                <span className="gallery-cap">{books.length > 1 ? `${g.book.name} · ` : ''}Page {g.page}</span>
+                <img src={galleryUrls.get(g.key)} alt={`${g.bookName}, page ${g.page}`} loading="lazy" />
+                <span className="gallery-cap">
+                  {g.artist && <b>{g.artist}</b>}
+                  {g.artist ? ' · ' : ''}{books.length > 1 ? `${g.bookName} · ` : ''}Page {g.page}
+                </span>
               </button>
             ))}
           </div>
           {viewing && (
             <div className="viewer" onClick={() => setViewing(null)}>
-              <img src={galleryUrls.get(viewing.key)} alt={`${viewing.book.name}, page ${viewing.page}`} onClick={(e) => e.stopPropagation()} />
+              <img src={galleryUrls.get(viewing.key)} alt={`${viewing.bookName}, page ${viewing.page}`} onClick={(e) => e.stopPropagation()} />
               <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
-                <span>{viewing.book.name} · Page {viewing.page}</span>
-                <button className="pill" onClick={() => go(`/book/${viewing.book.id}/page/${viewing.page}`)}>Open the page</button>
+                <span>{viewing.bookName} · Page {viewing.page}</span>
+                {viewing.book && <button className="pill" onClick={() => go(`/book/${viewing.book.id}/page/${viewing.page}`)}>Open the page</button>}
                 <button className="pill" onClick={() => sharePicture(viewing)}><Icon.share /> Save</button>
+                {viewing.keptId && <button className="pill danger" onClick={() => deleteKept(viewing)}><Icon.trash /> Delete</button>}
                 <button className="pill" onClick={() => setViewing(null)}>Close</button>
               </div>
+              {galleryNames.length > 0 && (
+                <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
+                  <span>Colored by</span>
+                  {galleryNames.map((n) => (
+                    <button key={n} className={`pill${viewing.artist === n ? ' primary' : ''}`} onClick={() => setPictureArtist(viewing, viewing.artist === n ? null : n)}>{n}</button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </>

@@ -341,3 +341,11 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .answer-browse-grid small { font-size: 12px; opacity: .7; text-align: center; }
 .answer-browse-wait { display: flex; align-items: center; justify-content: center; aspect-ratio: 3 / 4; background: #fff; border-radius: 6px; }
 .answer-browse-empty { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; }
+
+/* Who colored it */
+.artist-pick { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 4px 0; }
+.settings-field .artist-pick { justify-content: flex-start; }
+.artist-filter { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 12px; }
+.gallery-cap b { font-weight: 700; }
+.settings-field { display: flex; flex-direction: column; gap: 8px; }
+.settings-field input[type=text] { width: 100%; margin-top: 4px; }
