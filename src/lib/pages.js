@@ -3,6 +3,14 @@ import { openPdf, renderPdfPage, makeHiResSampler, scanPdfPage } from './pdf.js'
 import { blobToCanvas, makeThumb, detectLegend, colorfulShare } from './imageproc.js';
 
 export const pageKey = (bookId, n) => `${bookId}:${n}`;
+/** A kid's own progress on a page ("book:page|name"); no name = the page's shared record. */
+export const kidKey = (bookId, n, kid) => (kid ? `${pageKey(bookId, n)}|${kid}` : pageKey(bookId, n));
+/** Parts of a progress key: { base (book:page), bookId, page, kid }. */
+export function splitKey(k) {
+  const [base, kid] = String(k).split('|');
+  const i = base.lastIndexOf(':');
+  return { base, bookId: base.slice(0, i), page: Number(base.slice(i + 1)), kid: kid || null };
+}
 
 /** Render a page of any book at the working resolution. */
 export async function loadPageCanvas(book, n, quality) {

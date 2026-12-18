@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
-import { dbGet, dbPut, loadSettings, saveSettings, newId } from '../lib/db.js';
-import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from '../lib/pages.js';
+import { dbGet, dbPut, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
+import { loadPageCanvas, pageKey, kidKey, hiResSampler, stepPage, isColoringPage } from '../lib/pages.js';
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
@@ -19,6 +19,8 @@ import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 
 const DONE_AT = 0.97; // share of the page colored that counts as finished
+// Who's coloring carries over when turning to the next or previous page.
+let carryKid = null;
 const HINT_KEY = 'mc-hint-v2';
 const WHITE = '#ffffff'; // extra swatch for spots the color key leaves out
 
@@ -89,9 +91,10 @@ export default function Editor({ bookId, page }) {
   const [pct, setPct] = useState(0);
   const [smooth, setSmooth] = useState(false);
   const [smoothing, setSmoothing] = useState(false);
-  const [celebrate, setCelebrate] = useState(false);
-  const [artist, setArtistState] = useState(null); // who colored this page
+  const [artist, setArtistState] = useState(null); // who's coloring (each has their own progress on a page)
   const artistRef = useRef(null);
+  const [kidAsk, setKidAsk] = useState(null);      // { pct: { name: share colored } } while asking who's coloring
+  const kidResolve = useRef(null);
   const [reading, setReading] = useState(false);   // reading the printed numbers
   const [codeInfo, setCodeInfo] = useState(null);  // { remaining: {code: n}, done: Set }
   const [reload, setReload] = useState(0);         // bumped to open the page again (clean-page settings)
@@ -122,7 +125,6 @@ export default function Editor({ bookId, page }) {
     const was = pctRef.current;
     pctRef.current = v;
     setPct(v);
-    if (announce && was < DONE_AT && v >= DONE_AT) setCelebrate(true);
 
     if (p.analysis) {
       const pal = paletteRef.current;
@@ -194,13 +196,68 @@ export default function Editor({ bookId, page }) {
     progressTimer.current = setTimeout(() => measure(true), 400);
   }, [saveNow, measure]);
 
-  /** Who colored this page (saved with it, and with its gallery picture). */
-  const setArtist = useCallback((name) => {
-    artistRef.current = name;
-    setArtistState(name);
-    dirtyRef.current = true;
-    saveNow();
-  }, [saveNow]);
+  /** Ask who's coloring this page; resolves with the name picked. */
+  const askKid = useCallback(async (bid, n, names) => {
+    const pct = {};
+    await Promise.all(names.map(async (k) => {
+      const r = await dbGet('progress', kidKey(bid, n, k)).catch(() => null);
+      pct[k] = r?.progress || 0;
+    }));
+    setKidAsk({ pct });
+    return new Promise((res) => { kidResolve.current = res; });
+  }, []);
+  const pickKid = (name) => { setKidAsk(null); kidResolve.current?.(name); kidResolve.current = null; };
+
+  /**
+   * A kid's saved progress on this page. Pages colored before each kid had
+   * their own go to whoever finished them, or else to the first one to open
+   * them; the page's shared record keeps only its colors.
+   */
+  const loadKidRecord = useCallback(async (kid) => {
+    if (!kid) return dbGet('progress', pageKey(bookId, page));
+    const own = await dbGet('progress', kidKey(bookId, page, kid));
+    if (own) return own;
+    const shared = await dbGet('progress', pageKey(bookId, page));
+    if (shared?.blob && (!shared.artist || shared.artist === kid)) {
+      const rec = { ...shared, artist: kid };
+      await dbPut('progress', kidKey(bookId, page, kid), rec);
+      await dbPut('progress', pageKey(bookId, page), { palette: shared.palette, updatedAt: shared.updatedAt });
+      return rec;
+    }
+    return shared?.palette ? { palette: shared.palette } : null;
+  }, [bookId, page]);
+
+  /** Put a kid's paint on the page (or a blank page). */
+  const showKidPaint = useCallback(async (kid, prog, isCancelled = () => false) => {
+    const p = painterRef.current;
+    artistRef.current = kid;
+    setArtistState(kid);
+    if (prog?.blob) {
+      const img = await blobToCanvas(prog.blob);
+      if (isCancelled()) return false;
+      p.loadPaint(img);
+      img.width = img.height = 0;
+    } else {
+      p.loadPaint(null);
+    }
+    keyRef.current = kidKey(bookId, page, kid);
+    dirtyRef.current = false;
+    setSaveState('saved');
+    measure(false);
+    const fin = !!prog?.finished;
+    if (p.locked !== fin) p.setSmooth(fin);
+    setSmooth(fin);
+    return true;
+  }, [bookId, page, measure]);
+
+  /** Switch who's coloring: save this one's work, show the other's. */
+  const setArtist = useCallback(async (name) => {
+    if (!name || name === artistRef.current || !painterRef.current?.W) return;
+    await saveNow();
+    await savingRef.current;
+    const prog = await loadKidRecord(name);
+    await showKidPaint(name, prog);
+  }, [saveNow, loadKidRecord, showKidPaint]);
 
   /**
    * Start the page over. A finished page keeps its picture (and who colored
@@ -227,9 +284,6 @@ export default function Editor({ bookId, page }) {
     }
     if (p.locked) toggleSmooth(false);
     p.clearPaint();
-    artistRef.current = null;
-    setArtistState(null);
-    setCelebrate(false);
     measure(false);
     if (finished) showToast('Saved to the Gallery. The page is ready to color again.', 3500);
   };
@@ -280,8 +334,7 @@ export default function Editor({ bookId, page }) {
       setLoading('Loading page…');
       setError(null);
       setSmooth(false);
-      setCelebrate(false);
-      setCodeInfo(null);
+        setCodeInfo(null);
       setPickKey(false);
       statusRef.current = null;
       try {
@@ -294,6 +347,12 @@ export default function Editor({ bookId, page }) {
         const s = settingsRef.current || await loadSettings();
         settingsRef.current = s;
         setSettings(s);
+        // Who's coloring: asked right away (while the page loads), or carried
+        // over from the page before.
+        const names = s.artists || [];
+        const carried = carryKid && names.includes(carryKid) ? carryKid : null;
+        carryKid = null;
+        const kidP = !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : askKid(bookId, page, names);
         setLoading(b.kind === 'pdf' ? 'Rendering page…' : 'Loading photo page…');
         const canvas = await loadPageCanvas(b, page, s.quality);
         if (cancelled) { canvas.width = canvas.height = 0; return; }
@@ -313,26 +372,14 @@ export default function Editor({ bookId, page }) {
         canvas.width = canvas.height = 0;
         if (!ok || cancelled) return;
 
-        const key = pageKey(bookId, page);
         await savingRef.current; // a save of this page may still be finishing
         if (cancelled) return;
-        const prog = await dbGet('progress', key);
-        artistRef.current = prog?.artist || null;
-        setArtistState(artistRef.current);
+        const kid = await kidP;
         if (cancelled) return;
-        if (prog?.blob) {
-          const img = await blobToCanvas(prog.blob);
-          if (cancelled) return;
-          p.loadPaint(img);
-          img.width = img.height = 0;
-        } else {
-          p.loadPaint(null);
-        }
-        keyRef.current = key;
-        dirtyRef.current = false;
-        setSaveState('saved');
-        measure(false);
-        if (prog?.finished) { p.setSmooth(true); setSmooth(true); } // stays in finished look until switched back
+        const prog = await loadKidRecord(kid);
+        if (cancelled) return;
+        if (!(await showKidPaint(kid, prog, () => cancelled))) return;
+        // a finished page stays in the finished look until switched back
 
         let pal = prog?.palette;
         let source = 'saved';
@@ -388,10 +435,11 @@ export default function Editor({ bookId, page }) {
     })();
     return () => {
       cancelled = true;
+      if (kidResolve.current) { kidResolve.current(null); kidResolve.current = null; }
       saveNow();
       keyRef.current = null;
     };
-  }, [bookId, page, reload, saveNow, measure]);
+  }, [bookId, page, reload, saveNow, measure, askKid, loadKidRecord, showKidPaint]);
 
   // The book's own answer picture for this page (from its "Solutions" pages),
   // fetched when Settings is open or it's shown beside the page.
@@ -757,7 +805,6 @@ export default function Editor({ bookId, page }) {
   const toggleSmooth = (on = !smooth) => {
     const p = painterRef.current;
     if (!p?.W) return;
-    setCelebrate(false);
     if (!on) { p.setSmooth(false); setSmooth(false); markDirty(); return; }
     setSmoothing(true);
     // Let the "Finishing…" overlay paint before the heavy work.
@@ -896,7 +943,7 @@ export default function Editor({ bookId, page }) {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   };
 
-  const goPage = (n) => { saveNow(); go(`/book/${bookId}/page/${n}`); };
+  const goPage = (n) => { saveNow(); carryKid = artistRef.current; go(`/book/${bookId}/page/${n}`); };
 
   const p = painterRef.current;
   const saveLabel = { saved: 'Saved', saving: 'Saving…', unsaved: 'Edited', error: 'Save failed' }[saveState];
@@ -913,6 +960,12 @@ export default function Editor({ bookId, page }) {
           <span className="page-title">Page {page}<span className="of">{book ? ` / ${book.pageCount}` : ''}</span></span>
           <button className="icon-btn sm" disabled={!book || !stepPage(book, page, 1)} onClick={() => goPage(stepPage(book, page, 1))} title="Next page"><Icon.next /></button>
         </div>
+        {artist && (settings?.artists || []).length > 1 && (
+          <button className="kid-chip" style={{ '--kid': kidColor(settings, artist) }} title="Switch who's coloring"
+            onClick={() => { const names = settings.artists; setArtist(names[(names.indexOf(artist) + 1) % names.length]); }}>
+            {artist}
+          </button>
+        )}
         <div className="progress-chip" title="How much of the page is colored">
           <div className="progress-bar"><div style={{ width: `${Math.min(100, pct * 100)}%` }} /></div>
           <span>{pctLabel}</span>
@@ -961,19 +1014,16 @@ export default function Editor({ bookId, page }) {
             <button className="pill" onClick={() => go(`/book/${bookId}`)}>Back to pages</button>
           </div>
         )}
-        {celebrate && (
-          <div className="celebrate">
-            <b>Page complete!</b>
-            <span>Who colored it?</span>
-            <div className="artist-pick">
+        {kidAsk && (
+          <div className="kid-ask">
+            <b>Who's coloring?</b>
+            <div className="kid-ask-row">
               {(settings?.artists || []).map((n) => (
-                <button key={n} className={`pill${artist === n ? ' primary' : ''}`} onClick={() => setArtist(n)}>{n}</button>
+                <button key={n} className="kid-btn" style={{ '--kid': kidColor(settings, n) }} onClick={() => pickKid(n)}>
+                  <span className="kid-name">{n}</span>
+                  <span className="kid-pct">{kidAsk.pct[n] >= DONE_AT ? 'Finished ✓' : kidAsk.pct[n] > 0 ? `${Math.max(1, Math.floor(kidAsk.pct[n] * 100))}% colored` : 'Not started'}</span>
+                </button>
               ))}
-            </div>
-            <span>Hide the divider lines and numbers to see the finished picture.</span>
-            <div className="celebrate-actions">
-              <button className="pill" onClick={() => setCelebrate(false)}>Keep coloring</button>
-              <button className="pill primary" onClick={() => toggleSmooth(true)}><Icon.sparkle /> Show finished look</button>
             </div>
           </div>
         )}
@@ -1143,10 +1193,10 @@ export default function Editor({ bookId, page }) {
             <small>Applies when a page is opened.</small>
           </label>
           <div className="settings-field">
-            <span>Colored by</span>
+            <span>Who's coloring</span>
             <div className="artist-pick">
               {(settings.artists || []).map((n) => (
-                <button key={n} className={`pill${artist === n ? ' primary' : ''}`} onClick={() => setArtist(artist === n ? null : n)}>{n}</button>
+                <button key={n} className={`pill${artist === n ? ' primary' : ''}`} onClick={() => setArtist(n)}>{n}</button>
               ))}
             </div>
             <label>Who colors (names, separated by commas)

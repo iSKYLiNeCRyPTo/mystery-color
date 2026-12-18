@@ -91,7 +91,8 @@ export const DEFAULT_SETTINGS = {
   showOriginal: false, // on a clean page, show the printed lines and numbers (fills still use the clean ones)
   sharpInk: true,      // lines and numbers drawn crisp at screen resolution
   focus: true,         // the picked color's numbers and shapes only (others hidden)
-  artists: ['Bentley', 'Kenzie'], // who colors: picked when a page is finished
+  artists: ['Bentley', 'Kenzie'], // who colors: picked when a page is opened; each has their own progress
+  artistColors: { Bentley: '#2f7cf6', Kenzie: '#ff5fa8' }, // frame color of each one's finished pictures
   v: 5,                // settings version
 };
 
@@ -112,3 +113,8 @@ export async function loadSettings() {
 }
 
 export const saveSettings = (s) => dbPut('settings', 'app', s);
+
+/** The frame color of a kid's pictures (from settings, else a soft gray). */
+export function kidColor(settings, name) {
+  return (name && (settings?.artistColors?.[name] || DEFAULT_SETTINGS.artistColors[name])) || '#8a8f98';
+}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { listBooks, importPdf, pageKey, scanBook, needsScan, difficultyOf, LEVEL_RANGES } from '../lib/pages.js';
-import { dbAll, dbKeys, dbGet, dbPut, dbDel, loadSettings } from '../lib/db.js';
+import { listBooks, importPdf, pageKey, splitKey, scanBook, needsScan, difficultyOf, LEVEL_RANGES } from '../lib/pages.js';
+import { dbAll, dbKeys, dbGet, dbPut, dbDel, loadSettings, kidColor } from '../lib/db.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -35,6 +35,7 @@ export default function Library() {
   const [viewing, setViewing] = useState(null); // a gallery picture shown big
   const [kept, setKept] = useState([]);          // pictures kept when a page was started over
   const [artists, setArtists] = useState([]);    // who colors (from settings)
+  const [appSettings, setAppSettings] = useState(null);
   const [who, setWho] = useState(null);          // gallery filter: one artist, or everyone
 
   // Finished pictures, newest first: pages finished now, and the ones kept
@@ -45,11 +46,11 @@ export default function Library() {
     const out = [];
     for (const [k, pr] of progress) {
       if (!pr.done && !pr.finished) continue;
-      const i = k.lastIndexOf(':');
-      const book = byId.get(k.slice(0, i)), page = Number(k.slice(i + 1));
+      const { bookId, page, kid } = splitKey(k);
+      const book = byId.get(bookId);
       const pic = pr.art || pr.thumb;
       if (!book || !pic) continue;
-      out.push({ key: k, book, bookName: book.name, page, pic, when: pr.updatedAt, artist: pr.artist });
+      out.push({ key: k, book, bookName: book.name, page, pic, when: pr.updatedAt, artist: kid || pr.artist, fixed: !!kid });
     }
     for (const g of kept) {
       if (!g.art) continue;
@@ -92,13 +93,27 @@ export default function Library() {
     const out = [];
     for (const [k, pr] of progress) {
       if (!pr.started || pr.done || pr.finished || !(pr.pct > 0)) continue;
-      const i = k.lastIndexOf(':');
-      const book = byId.get(k.slice(0, i)), page = Number(k.slice(i + 1));
+      const { bookId, page, kid } = splitKey(k);
+      const book = byId.get(bookId);
       if (!book || !page) continue;
-      out.push({ key: k, book, page, pr });
+      out.push({ key: k, book, page, pr, kid: kid || pr.artist });
     }
     return out.sort((a, b) => b.pr.updatedAt - a.pr.updatedAt);
   }, [books, progress]);
+
+  // Each page's progress across kids: the latest picture, and who finished it.
+  const byPage = useMemo(() => {
+    const m = new Map();
+    for (const [k, pr] of progress) {
+      const { base, kid } = splitKey(k);
+      let e = m.get(base);
+      if (!e) m.set(base, (e = { thumb: null, when: -1, started: false, done: false, doneBy: [] }));
+      if (pr.thumb && pr.updatedAt > e.when) { e.thumb = pr.thumb; e.when = pr.updatedAt; }
+      if (pr.started) e.started = true;
+      if (pr.done || pr.finished) { e.done = true; e.doneBy.push(kid || pr.artist || ''); }
+    }
+    return m;
+  }, [progress]);
 
   const galleryUrls = useMemo(() => new Map(tab === 'gallery' ? allPictures.map((g) => [g.key, URL.createObjectURL(g.pic)]) : []), [allPictures, tab]);
   useEffect(() => () => { for (const u of galleryUrls.values()) URL.revokeObjectURL(u); }, [galleryUrls]);
@@ -139,7 +154,7 @@ export default function Library() {
       const ids = (await dbKeys('gallery')).map(String);
       if (alive.current) setKept(kept.map((g, i) => ({ ...g, id: ids[i] })));
     } catch { /* older database */ }
-    try { const st = await loadSettings(); if (alive.current) setArtists(st.artists || []); } catch { /* ignore */ }
+    try { const st = await loadSettings(); if (alive.current) { setArtists(st.artists || []); setAppSettings(st); } } catch { /* ignore */ }
     try {
       const est = await navigator.storage?.estimate?.();
       if (est && alive.current) setUsage(est);
@@ -250,7 +265,7 @@ export default function Library() {
                 <div key={b.id} className="book-card">
                   <button className="book-open" onClick={() => go(`/book/${b.id}`)}>
                     {b.pageCount > 0
-                      ? <Thumb book={b} page={1} progressThumb={progress.get(pageKey(b.id, 1))?.thumb} />
+                      ? <Thumb book={b} page={1} progressThumb={byPage.get(pageKey(b.id, 1))?.thumb} />
                       : <div className="thumb"><div className="thumb-ph"><Icon.camera /></div></div>}
                     <div className="book-meta">
                       <b>{b.name}</b>
@@ -271,8 +286,9 @@ export default function Library() {
         <>
           {books && !inProgress.length && <p className="empty">Nothing in progress. Pages you've started coloring show up here so you can pick up where you left off.</p>}
           <div className="page-grid">
-            {inProgress.map(({ key, book, page, pr }) => (
-              <button key={key} className="page-tile started wip-tile" onClick={() => go(`/book/${book.id}/page/${page}`)}>
+            {inProgress.map(({ key, book, page, pr, kid }) => (
+              <button key={key} className="page-tile started wip-tile" style={kid ? { '--kid': kidColor(appSettings, kid) } : undefined} onClick={() => go(`/book/${book.id}/page/${page}`)}>
+                {kid && <span className="kid-tag">{kid}</span>}
                 <Thumb book={book} page={page} progressThumb={pr.thumb} />
                 <span className="page-num">{page}</span>
                 <span className="colors-chip">{Math.min(99, Math.round(pr.pct * 100))}% done</span>
@@ -298,7 +314,7 @@ export default function Library() {
           {books && !gallery.length && <p className="empty">{who ? `No finished pictures by ${who} yet.` : 'No finished pictures yet. They show up here when a page is all colored in.'}</p>}
           <div className="gallery-grid">
             {gallery.map((g) => (
-              <button key={g.key} className="gallery-tile" onClick={() => setViewing(g)}>
+              <button key={g.key} className={`gallery-tile${g.artist ? ' framed' : ''}`} style={g.artist ? { '--kid': kidColor(appSettings, g.artist) } : undefined} onClick={() => setViewing(g)}>
                 <img src={galleryUrls.get(g.key)} alt={`${g.bookName}, page ${g.page}`} loading="lazy" />
                 <span className="gallery-cap">
                   {g.artist && <b>{g.artist}</b>}
@@ -309,15 +325,16 @@ export default function Library() {
           </div>
           {viewing && (
             <div className="viewer" onClick={() => setViewing(null)}>
-              <img src={galleryUrls.get(viewing.key)} alt={`${viewing.bookName}, page ${viewing.page}`} onClick={(e) => e.stopPropagation()} />
+              <img src={galleryUrls.get(viewing.key)} alt={`${viewing.bookName}, page ${viewing.page}`} onClick={(e) => e.stopPropagation()}
+                className={viewing.artist ? 'framed' : ''} style={viewing.artist ? { '--kid': kidColor(appSettings, viewing.artist) } : undefined} />
               <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
-                <span>{viewing.bookName} · Page {viewing.page}</span>
+                <span>{viewing.artist ? `${viewing.artist} · ` : ''}{viewing.bookName} · Page {viewing.page}</span>
                 {viewing.book && <button className="pill" onClick={() => go(`/book/${viewing.book.id}/page/${viewing.page}`)}>Open the page</button>}
                 <button className="pill" onClick={() => sharePicture(viewing)}><Icon.share /> Save</button>
                 {viewing.keptId && <button className="pill danger" onClick={() => deleteKept(viewing)}><Icon.trash /> Delete</button>}
                 <button className="pill" onClick={() => setViewing(null)}>Close</button>
               </div>
-              {galleryNames.length > 0 && (
+              {galleryNames.length > 0 && !viewing.fixed && (
                 <div className="viewer-bar" onClick={(e) => e.stopPropagation()}>
                   <span>Colored by</span>
                   {galleryNames.map((n) => (
@@ -340,13 +357,13 @@ export default function Library() {
           {books && !levelPages.length && !scanning && <p className="empty">No pages here yet.</p>}
           <div className="page-grid">
             {levelPages.map(({ book, page, colors }) => {
-              const pr = progress.get(pageKey(book.id, page));
+              const pr = byPage.get(pageKey(book.id, page));
               return (
                 <button key={book.id + ':' + page} className={`page-tile ${pr?.started ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${page}`)}>
                   <Thumb book={book} page={page} progressThumb={pr?.thumb} />
                   <span className="page-num">{page}</span>
                   <span className="colors-chip">{colors} colors</span>
-                  {pr?.done && <span className="done-chip">✓</span>}
+                  {pr?.done && <DoneChips by={pr.doneBy} settings={appSettings} />}
                   {books.length > 1 && <span className="tile-book">{book.name}</span>}
                 </button>
               );
@@ -362,5 +379,17 @@ export default function Library() {
         </p>
       )}
     </div>
+  );
+}
+
+/** ✓ marks for a finished page, one per kid who finished it, in their color. */
+export function DoneChips({ by, settings }) {
+  const kids = [...new Set(by)];
+  return (
+    <span className="done-chips">
+      {kids.map((k) => (
+        <span key={k || '-'} className="done-chip" style={k ? { background: kidColor(settings, k) } : undefined} title={k ? `${k} finished it` : 'Finished'}>✓</span>
+      ))}
+    </span>
   );
 }

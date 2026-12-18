@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { dbGet, dbKeys, dbPut, deleteBook } from '../lib/db.js';
+import { dbGet, dbKeys, dbPut, deleteBook, loadSettings } from '../lib/db.js';
+import { DoneChips } from './Library.jsx';
 import { closePdf } from '../lib/pdf.js';
-import { pageKey, scanBook, needsScan, difficultyOf, isColoringPage, pageFacts } from '../lib/pages.js';
+import { pageKey, splitKey, scanBook, needsScan, difficultyOf, isColoringPage, pageFacts } from '../lib/pages.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -10,7 +11,8 @@ export default function BookView({ bookId }) {
   const [book, setBook] = useState(null);
   const [thumbs, setThumbs] = useState({});
   const [missing, setMissing] = useState(false);
-  const [doneKeys, setDoneKeys] = useState(new Set());
+  const [doneKeys, setDoneKeys] = useState(new Map());
+  const [kidSettings, setKidSettings] = useState(null);
   const [filter, setFilter] = useState('all');
   const [scan, setScan] = useState(null);
   const [showOther, setShowOther] = useState(false);
@@ -24,13 +26,17 @@ export default function BookView({ bookId }) {
       setBook(b);
       // Saved paint thumbnails for this book.
       const keys = (await dbKeys('progress')).map(String).filter((k) => k.startsWith(bookId + ':'));
+      // Each page: the latest picture of anyone's coloring, and who finished it.
       const map = {};
-      const done = new Set();
+      const done = new Map();
+      const when = {};
       for (const k of keys) {
         const rec = await dbGet('progress', k);
-        if (rec?.thumb) map[k] = rec.thumb;
-        if ((rec?.progress || 0) >= 0.97) done.add(k);
+        const { base, kid } = splitKey(k);
+        if (rec?.thumb && (rec.updatedAt || 0) >= (when[base] ?? -1)) { map[base] = rec.thumb; when[base] = rec.updatedAt || 0; }
+        if ((rec?.progress || 0) >= 0.97 || rec?.finished) done.set(base, [...(done.get(base) || []), kid || rec.artist || '']);
       }
+      setKidSettings(await loadSettings());
       if (!alive) return;
       setThumbs(map);
       setDoneKeys(done);
@@ -116,7 +122,7 @@ export default function BookView({ bookId }) {
               <Thumb book={book} page={n} progressThumb={thumbs[k]} />
               <span className="page-num">{n}</span>
               {info[n]?.coloring && <span className="colors-chip">{info[n].colors} colors</span>}
-              {doneKeys.has(k) && <span className="done-chip">✓</span>}
+              {doneKeys.has(k) && <DoneChips by={doneKeys.get(k)} settings={kidSettings} />}
             </button>
           );
         })}
