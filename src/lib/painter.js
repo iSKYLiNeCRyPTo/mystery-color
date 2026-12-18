@@ -365,14 +365,31 @@ export class Painter {
   lineVis() {
     if (this.segVis && this.segVer === this.paintVer && this.segTrace === this.trace) return this.segVis;
     const { coords: p, starts, width } = this.trace;
-    const W = this.W, H = this.H;
+    const W = this.W, H = this.H, N = W * H;
     const a = this.cctx.getImageData(0, 0, W, H).data;
     const vis = this.segVis && this.segVis.length === p.length / 2 ? this.segVis : new Uint8Array(p.length / 2);
+    // Which shapes are colored (mostly): paint can reach a little past a
+    // line's middle, so the shape on each side is judged as a whole.
+    const L = this.part?.label;
+    let done = null;
+    if (L && L.length === N) {
+      let n = this.partMax;
+      if (!n || this.partMaxOf !== this.part) {
+        n = 0;
+        for (let i = 0; i < N; i++) if (L[i] > n) n = L[i];
+        this.partMax = n; this.partMaxOf = this.part;
+      }
+      const area = new Uint32Array(n + 1), paint = new Uint32Array(n + 1);
+      for (let i = 0; i < N; i++) { const l = L[i]; area[l]++; if (a[i * 4 + 3] >= 128) paint[l]++; }
+      done = new Uint8Array(n + 1);
+      for (let l = 1; l <= n; l++) done[l] = area[l] && paint[l] * 2 > area[l] ? 1 : 0;
+    }
     const off = width / 2 + 1.5;
-    const painted = (x, y) => {
+    const at = (x, y) => {
       const xi = Math.round(x), yi = Math.round(y);
-      return xi >= 0 && yi >= 0 && xi < W && yi < H && a[(yi * W + xi) * 4 + 3] >= 128;
+      return xi >= 0 && yi >= 0 && xi < W && yi < H ? yi * W + xi : -1;
     };
+    const painted = (i) => i >= 0 && a[i * 4 + 3] >= 128;
     for (let k = 0; k < starts.length - 1; k++) {
       const s0 = starts[k], s1 = starts[k + 1];
       for (let j = s0; j < s1 - 1; j++) {
@@ -380,7 +397,19 @@ export class Painter {
         const len = Math.hypot(x1 - x0, y1 - y0);
         if (len < 1e-6) { vis[j] = 1; continue; }
         const nx = (y0 - y1) / len, ny = (x1 - x0) / len, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
-        vis[j] = painted(mx + nx * off, my + ny * off) && painted(mx - nx * off, my - ny * off) ? 0 : 1;
+        const ia = at(mx + nx * off, my + ny * off), ib = at(mx - nx * off, my - ny * off);
+        // both sides colored right here...
+        let hide = painted(ia) && painted(ib);
+        if (hide && done) {
+          // ...and each side's shape colored as a whole
+          let la = ia >= 0 ? L[ia] : 0, lb = ib >= 0 ? L[ib] : 0;
+          for (let m = 2; m <= 3 && la === lb; m++) {
+            const ja = at(mx + nx * off * m, my + ny * off * m), jb = at(mx - nx * off * m, my - ny * off * m);
+            la = ja >= 0 ? L[ja] : 0; lb = jb >= 0 ? L[jb] : 0;
+          }
+          hide = !!(la && lb && done[la] && done[lb]);
+        }
+        vis[j] = hide ? 0 : 1;
       }
     }
     this.segVis = vis;
@@ -1601,14 +1630,15 @@ export class Painter {
     if (this.coverOn()) {
       // colored shapes cover their numbers; each line stays until both
       // shapes it divides are colored
-      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
+      const dbg = typeof location !== 'undefined' && /[?&]inkdebug\b/.test(location.search);
+      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: dbg ? 'rgb(0,160,0)' : tone(245), lineTone: tone(235) });
       ctx.globalCompositeOperation = 'destination-out';
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(this.coverMask(), 0, 0);
       ctx.globalCompositeOperation = 'source-over';
       drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
-        markTone: tone(245), lineTone: tone(235), segVis: this.lineVis() });
+        markTone: tone(245), lineTone: dbg ? 'rgb(220,0,0)' : tone(235), segVis: this.lineVis() });
     } else {
       drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
         markTone: tone(245), lineTone: tone(235) });
