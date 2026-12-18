@@ -178,30 +178,17 @@ export function scanBook(bookId, onProgress) {
   return p;
 }
 
-/** Split a book's coloring pages into thirds by number of colors. */
+/** Fixed difficulty levels by number of colors in the page's key. */
+export const LEVEL_RANGES = { easy: '1–8', medium: '9–16', hard: '17+' };
+export const levelOf = (colors) => (colors <= 8 ? 'easy' : colors <= 16 ? 'medium' : 'hard');
+
+/** A book's coloring pages with their color counts, and the fixed levels. */
 export function difficultyOf(book) {
   const info = book.pageInfo || {};
   const pages = Object.entries(info)
     .filter(([, v]) => v.coloring)
     .map(([n, v]) => ({ page: Number(n), colors: v.colors }));
-  if (!pages.length) return { pages, level: () => null, ranges: null };
-  const sorted = pages.map((p) => p.colors).sort((a, b) => a - b);
-  const t1 = sorted[Math.floor((sorted.length - 1) / 3)];
-  const t2 = sorted[Math.floor(((sorted.length - 1) * 2) / 3)];
-  const level = (colors) => (colors <= t1 ? 'easy' : colors <= t2 ? 'medium' : 'hard');
-  // Label each level by the colors its pages really use ("12", "9–12", "15+");
-  // a level with no pages gets no label.
-  const span = (lo, hi, open) => {
-    const v = sorted.filter((c) => c >= lo && c <= hi);
-    if (!v.length) return null;
-    const a = v[0], b = v[v.length - 1];
-    return a === b ? `${a}` : open ? `${a}+` : `${a}–${b}`;
-  };
-  return {
-    pages,
-    level,
-    ranges: { easy: span(-Infinity, t1), medium: span(t1 + 1, t2), hard: span(t2 + 1, Infinity, true) },
-  };
+  return { pages, level: levelOf, ranges: LEVEL_RANGES };
 }
 
 /**

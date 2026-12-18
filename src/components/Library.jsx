@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { listBooks, importPdf, pageKey, scanBook, needsScan, difficultyOf } from '../lib/pages.js';
+import { listBooks, importPdf, pageKey, scanBook, needsScan, difficultyOf, LEVEL_RANGES } from '../lib/pages.js';
 import { dbAll, dbKeys } from '../lib/db.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
@@ -140,10 +140,7 @@ export default function Library() {
     return out;
   }, [books, tab]);
 
-  const ranges = useMemo(() => {
-    if (!books || books.length !== 1) return null;
-    return difficultyOf(books[0]).ranges;
-  }, [books]);
+  const ranges = LEVEL_RANGES;
 
   return (
     <div className="screen library">
@@ -239,9 +236,9 @@ export default function Library() {
       {LEVELS.includes(tab) && (
         <>
           <p className="muted level-note">
-            {tab === 'easy' && 'Pages with the fewest colors to match. Good for younger kids.'}
-            {tab === 'medium' && 'A few more colors to match.'}
-            {tab === 'hard' && 'The most colors to match. Lots of look-alike shades.'}
+            {tab === 'easy' && 'Pages with 8 colors or fewer. Good for younger kids.'}
+            {tab === 'medium' && 'Pages with 9 to 16 colors.'}
+            {tab === 'hard' && 'Pages with 17 colors or more. Lots of look-alike shades.'}
           </p>
           {books && !levelPages.length && !scanning && <p className="empty">No pages here yet.</p>}
           <div className="page-grid">
