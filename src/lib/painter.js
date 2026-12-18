@@ -1094,6 +1094,35 @@ export class Painter {
    * they're retyped or shown cleaned like any other number) and drop the
    * knots from the drawing. Returns how many were put back.
    */
+  /**
+   * Is traced line p a wall between two different shapes (a real line that
+   * runs past a number), rather than a number's own strokes? A number's
+   * strokes have the same shape on both sides.
+   */
+  polyIsWall(p) {
+    const { coords: c, starts, width } = this.trace;
+    const L = this.part?.label, R = this.part?.regions, W = this.W, H = this.H;
+    if (!L) return false;
+    const d = (width || 3) / 2 + 2.5;
+    let diff = 0, tot = 0;
+    for (let j = starts[p]; j < starts[p + 1] - 1; j++) {
+      const ax = c[2 * j], ay = c[2 * j + 1], bx = c[2 * j + 2], by = c[2 * j + 3];
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 0.5) continue;
+      const nx = -(by - ay) / len, ny = (bx - ax) / len;
+      for (let t = 0.5 / len; t < 1; t += 1.5 / len) {
+        const x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+        const x1 = Math.round(x + nx * d), y1 = Math.round(y + ny * d), x2 = Math.round(x - nx * d), y2 = Math.round(y - ny * d);
+        if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 || x1 >= W || x2 >= W || y1 >= H || y2 >= H) continue;
+        const a = L[y1 * W + x1], b = L[y2 * W + x2];
+        if (!R[a] || !R[b]) continue;
+        tot++;
+        if (a !== b) diff++;
+      }
+    }
+    return tot >= 3 && diff >= tot * 0.6;
+  }
+
   useTouchMarks(an) {
     if (!this.trace) return 0;
     const keep = this.keepKinds();
@@ -1102,7 +1131,7 @@ export class Painter {
     for (const g of an.glyphs) {
       if (!g.touch || !g.px) continue;
       for (const i of g.px) if (!keep[i]) keep[i] = 1;
-      for (const k of g.knotPolys || []) hidden.add(k);
+      for (const k of g.knotPolys || []) if (!this.polyIsWall(k)) hidden.add(k);
       n++;
     }
     this.hiddenPolys = hidden.size ? hidden : null;
@@ -1553,6 +1582,79 @@ export class Painter {
     return out;
   }
 
+  /**
+   * A cut between two shapes where the printed line had a gap (see
+   * splitMergedShapes), added to the redrawn lines as a straight stroke
+   * across the gap. pts: [x, y, ...] of the cut.
+   */
+  addSeamLine(pts) {
+    if (!this.trace || pts.length < 4) return false;
+    const n = pts.length / 2;
+    let mx = 0, my = 0;
+    for (let k = 0; k < n; k++) { mx += pts[2 * k]; my += pts[2 * k + 1]; }
+    mx /= n; my /= n;
+    let sxx = 0, syy = 0, sxy = 0;
+    for (let k = 0; k < n; k++) { const dx = pts[2 * k] - mx, dy = pts[2 * k + 1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+    const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy), ux = Math.cos(ang), uy = Math.sin(ang);
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k < n; k++) { const t = (pts[2 * k] - mx) * ux + (pts[2 * k + 1] - my) * uy; if (t < lo) lo = t; if (t > hi) hi = t; }
+    const w = this.trace.width || 3;
+    // a long cut isn't a gap in a line: leave it
+    if (hi - lo > Math.max(60, w * 18)) return false;
+    lo -= w; hi += w; // reach into the lines on either side
+    const ax = mx + ux * lo, ay = my + uy * lo, bx = mx + ux * hi, by = my + uy * hi;
+    const t = this.trace;
+    const coords = new Float32Array(t.coords.length + 4);
+    coords.set(t.coords); coords.set([ax, ay, bx, by], t.coords.length);
+    const starts = new Uint32Array(t.starts.length + 1);
+    starts.set(t.starts); starts[t.starts.length] = coords.length / 2;
+    this.trace = { ...t, coords, starts };
+    this.seamsAdded = (this.seamsAdded || 0) + 1;
+    return true;
+  }
+
+  /**
+   * Wherever two shapes meet with no drawn line over the seam (a gap in the
+   * printed line that only the gap closing shut, a cut made by
+   * splitMergedShapes), draw the gap closed, so color on one side always
+   * ends on a drawn line. Returns how many strokes were added.
+   */
+  sealSeams() {
+    if (!this.trace || !this.part) return 0;
+    const W = this.W, H = this.H, N = W * H, L = this.part.label, R = this.part.regions;
+    const core = this.lineCore();
+    if (!core) return 0;
+    const seam = new Uint8Array(N);
+    let any = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x, a = L[i];
+      if (!R[a] || core[i]) continue;
+      if (x < W - 1 && !core[i + 1] && L[i + 1] !== a && R[L[i + 1]]) { seam[i] = seam[i + 1] = 1; any++; }
+      if (y < H - 1 && !core[i + W] && L[i + W] !== a && R[L[i + W]]) { seam[i] = seam[i + W] = 1; any++; }
+    }
+    if (!any) return 0;
+    const seen = new Uint8Array(N), stack = [];
+    let added = 0;
+    for (let s = 0; s < N; s++) {
+      if (!seam[s] || seen[s]) continue;
+      const pts = [];
+      seen[s] = 1; stack.push(s);
+      while (stack.length) {
+        const i = stack.pop(), x = i % W, y = (i / W) | 0;
+        pts.push(x + 0.5, y + 0.5);
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+          const j = yy * W + xx;
+          if (seam[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+        }
+      }
+      if (pts.length < 6) continue; // a pixel or two: the line's own edge
+      if (this.addSeamLine(pts)) added++;
+    }
+    return added;
+  }
+
   splitMergedShapes(an) {
     const W = this.W, L = this.part.label, bar = this.barrier;
     let splits = 0;
@@ -1634,6 +1736,15 @@ export class Painter {
             if (y0 + y > Q.y1) Q.y1 = y0 + y;
           }
         }
+        // The cut runs where the printed line had a gap: draw it as a line,
+        // so the paint on one side always ends on a drawn line.
+        const seam = [];
+        for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+          const i = y * bw + x;
+          if (!lab[i]) continue;
+          if ((x < bw - 1 && lab[i + 1] && lab[i + 1] !== lab[i]) || (y < bh - 1 && lab[i + bw] && lab[i + bw] !== lab[i])) seam.push(x0 + x + 0.5, y0 + y + 0.5);
+        }
+        this.addSeamLine(seam);
         const glyphs = R.glyphs;
         an.regions[r].glyphs = [];
         glyphs.forEach((g, k) => { const id = ids.get(gcomp[k]); g.region = id; an.regions[id].glyphs.push(g); });
