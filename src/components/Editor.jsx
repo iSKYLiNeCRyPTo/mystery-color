@@ -9,6 +9,7 @@ import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answe
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox } from '../lib/key.js';
 import KeyPicker from './KeyPicker.jsx';
+import SpotsLeft from './SpotsLeft.jsx';
 import AnswerBrowser from './AnswerBrowser.jsx';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
@@ -628,6 +629,7 @@ export default function Editor({ bookId, page }) {
         }
       }
       const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
+      if (split && p.seamsAdded) p.updateLines(); // the gaps are drawn closed
       const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
       if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
@@ -665,6 +667,10 @@ export default function Editor({ bookId, page }) {
       p.useAnalysis(an);
       const touched = p.useTouchMarks(an); // numbers the redraw had drawn as line
       if (window.__mc) window.__mc.lastTouched = touched;
+      // every edge between two shapes gets a drawn line over it
+      const sealed = p.sealSeams();
+      if (sealed) p.updateLines();
+      if (window.__mc) window.__mc.lastSealed = sealed;
       if (p.trace) {
         // clearly read numbers, in a clean font; the rest as printed
         const sure = confidentGlyphs(an, paletteRef.current);
@@ -846,6 +852,7 @@ export default function Editor({ bookId, page }) {
   const saveLabel = { saved: 'Saved', saving: 'Saving…', unsaved: 'Edited', error: 'Save failed' }[saveState];
   const pctLabel = pct > 0 && pct < 0.01 ? '<1%' : `${Math.min(100, Math.floor(pct * 100))}%`;
   const done = pct >= DONE_AT;
+  const pickedSwatch = palette.find((s) => s.color.toLowerCase() === color.toLowerCase());
 
   return (
     <div className="editor">
@@ -924,6 +931,10 @@ export default function Editor({ bookId, page }) {
           <Icon.redo />
         </button>
       </div>
+
+      {!smooth && !editPalette && pickedSwatch && (
+        <SpotsLeft painter={p} statusRef={statusRef} code={pickedSwatch.code} color={pickedSwatch.color} left={codeInfo?.remaining[pickedSwatch.code] || 0} />
+      )}
 
       <footer className="palette-bar">
         {settings && (
