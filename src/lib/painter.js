@@ -1,3 +1,4 @@
+import { markOutlines, canvasOutlines, lineTiles, drawInk } from './ink.js';
 import { floodFill } from './fill.js';
 import { buildPartition, shapeMask } from './partition.js';
 import { makeLineImage, makeBarrier, toGray, hexToRgb, canvasToBlob, dilate, cleanScan } from './imageproc.js';
@@ -60,6 +61,9 @@ export class Painter {
     this.gesture = null;
     this.undoStack = [];
     this.redoStack = [];
+    // Sharp ink drawn at screen resolution (see ink.js), when the page has one.
+    this.inkCanvas = viewport.querySelector('.ink-layer');
+    this.inkGeo = null;
     this.bind();
   }
 
@@ -87,6 +91,10 @@ export class Painter {
     for (const [k, fn] of Object.entries(this.handlers)) this.viewport.removeEventListener(k, fn);
     for (const c of [this.backup, this.strokeC]) if (c) { c.width = 0; c.height = 0; }
     cancelAnimationFrame(this.raf);
+    cancelAnimationFrame(this.inkRaf);
+    clearTimeout(this.inkTimer);
+    this.inkGeo = null;
+    if (this.inkCanvas) { this.inkCanvas.width = this.inkCanvas.height = 0; }
     window.removeEventListener('keydown', this.keyDown);
     this.undoStack = [];
     this.redoStack = [];
@@ -174,6 +182,7 @@ export class Painter {
     this.focusHide = null;
     this.focusHideRegion = null;
     this.focusSig = null;
+    this.inkGeo = null;
     const fc = this.focusCanvas || (this.focusCanvas = this.stage.querySelector('.focus-layer'));
     if (fc) { fc.width = 1; fc.height = 1; }
     // Fills stop at the redrawn lines (and at the printed marks, as before).
@@ -264,7 +273,7 @@ export class Painter {
     const prev = this.settings;
     this.settings = { ...next };
     if (!this.W) return;
-    if (prev.lineStrength !== next.lineStrength || !!prev.showOriginal !== !!next.showOriginal) {
+    if (prev.lineStrength !== next.lineStrength || !!prev.showOriginal !== !!next.showOriginal || prev.sharpInk !== next.sharpInk) {
       this.updateLines();
       if (this.locked) this.setSmooth(true);
     }
@@ -272,6 +281,11 @@ export class Painter {
   }
 
   updateLines() {
+    this.drawLines();
+    this.requestInk();
+  }
+
+  drawLines() {
     const out = new ImageData(this.W, this.H);
     // Photo pages were darkened at import (that keeps fills inside the
     // lines), so on screen their lines are drawn softer: dark gray, not black.
@@ -1251,6 +1265,115 @@ export class Painter {
   setLocked(on) {
     this.locked = on;
     this.stage.classList.toggle('smooth', on);
+    this.requestInk();
+  }
+
+  // ---------------------------------------------------------------- sharp ink
+
+  /** Whether the lines are drawn as sharp ink over the page right now. */
+  inkActive() {
+    return !!(this.inkCanvas && this.trace && this.W && !this.asIs && !this.locked
+      && !this.settings.showOriginal && this.settings.sharpInk !== false);
+  }
+
+  /** Redraw the ink soon, for the same view (something on the page changed). */
+  requestInk() {
+    if (!this.inkCanvas) return;
+    cancelAnimationFrame(this.inkRaf);
+    this.inkRaf = requestAnimationFrame(() => this.drawInkNow());
+  }
+
+  /**
+   * The view is moving: show the page's own lines while it moves (they move
+   * with it), and draw the sharp ink once it has settled.
+   */
+  viewMoved() {
+    if (!this.inkCanvas) return;
+    if (this.viewport.classList.contains('inked')) this.viewport.classList.remove('inked');
+    clearTimeout(this.inkTimer);
+    if (!this.inkActive()) return;
+    const glide = this.stage.classList.contains('glide');
+    this.inkTimer = setTimeout(() => {
+      if (this.pointers.size) { this.viewMoved(); return; } // still being touched
+      this.drawInkNow();
+    }, glide ? 480 : 140);
+  }
+
+  /** Shapes of the ink, worked out once per page (and when the numbers change). */
+  inkShapes() {
+    const g = this.inkGeo;
+    const tiles = g && g.trace === this.trace && g.hiddenPolys === this.hiddenPolys
+      ? g.tiles : lineTiles(this.trace, this.hiddenPolys);
+    if (g && g.trace === this.trace && g.retypeMask === this.retypeMask && g.rawMarks === this.rawMarks && g.sharpMarks === this.sharpMarks) {
+      g.tiles = tiles; g.hiddenPolys = this.hiddenPolys;
+      return g;
+    }
+    const W = this.W, H = this.H, keep = this.keepKinds(), src = this.cleanGray, gone = this.retypeMask;
+    const alpha = new Uint8Array(W * H);
+    const lo = 110, hi = 225;
+    for (let i = 0; i < keep.length; i++) {
+      if (!keep[i] || (gone && gone[i])) continue;
+      const v = src[i];
+      alpha[i] = v <= lo ? 255 : v >= hi ? 0 : Math.round(255 - ((v - lo) * 255) / (hi - lo));
+    }
+    // numbers left as printed: from the print, each at its own ink level
+    const raw = this.printGray || src;
+    const numberAt = new Int32Array(this.rawMarks?.length ? W * H : 0);
+    for (const m of this.rawMarks || []) {
+      const span = Math.max(1, m.hi - m.lo);
+      for (let y = m.y; y < m.y + m.h; y++) for (let x = m.x; x < m.x + m.w; x++) {
+        const i = y * W + x;
+        if (keep[i] !== 1 || (gone && gone[i])) continue;
+        let r = raw[i];
+        if (m.grow) {
+          if (x > 0 && raw[i - 1] < r) r = raw[i - 1];
+          if (x < W - 1 && raw[i + 1] < r) r = raw[i + 1];
+          if (y > 0 && raw[i - W] < r) r = raw[i - W];
+          if (y < H - 1 && raw[i + W] < r) r = raw[i + W];
+        }
+        alpha[i] = r <= m.lo ? 255 : r >= m.hi ? 0 : Math.round(255 - ((r - m.lo) * 255) / span);
+        numberAt[i] = m.region + 1;
+      }
+    }
+    const marks = markOutlines(alpha, W, H, (i) => (numberAt.length ? numberAt[i] - 1 : -1));
+    const sharp = (this.sharpMarks || []).map((m) => {
+      const loops = canvasOutlines(m.canvas, m.x, m.y, m.w, m.h);
+      return { loops, region: m.region, box: { x0: m.x, y0: m.y, x1: m.x + m.w, y1: m.y + m.h } };
+    });
+    this.inkGeo = { trace: this.trace, retypeMask: this.retypeMask, rawMarks: this.rawMarks, sharpMarks: this.sharpMarks,
+      hiddenPolys: this.hiddenPolys, tiles, marks, sharp };
+    return this.inkGeo;
+  }
+
+  drawInkNow() {
+    const cv = this.inkCanvas;
+    if (!cv) return;
+    if (!this.inkActive()) { this.viewport.classList.remove('inked'); return; }
+    const r = this.viewport.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    // Screen resolution, within what a tablet handles comfortably.
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (r.width * r.height * dpr * dpr > 9e6) dpr = Math.sqrt(9e6 / (r.width * r.height));
+    const cw = Math.round(r.width * dpr), ch = Math.round(r.height * dpr);
+    if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+    const g = this.inkShapes();
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    const { x, y, s } = this.view;
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * y);
+    const vis = { x0: -x / s, y0: -y / s, x1: (r.width - x) / s, y1: (r.height - y) / s };
+    const hide = this.focusHide, hideRegion = this.focusHideRegion;
+    const marks = hide || hideRegion
+      ? g.marks.filter((m) => !(hide && hide[m.pixel]) && !(hideRegion && m.region >= 0 && hideRegion[m.region]))
+      : g.marks;
+    const sharp = hideRegion ? g.sharp.filter((m) => !hideRegion[m.region]) : g.sharp;
+    const retyped = hideRegion ? (this.retyped || []).filter((t) => !hideRegion[t.region]) : this.retyped;
+    const k = this.settings.lineStrength / 2.2;
+    const tone = (a) => { const v = Math.max(0, Math.min(200, Math.round(255 - a * k))); return `rgb(${v},${v},${v})`; };
+    drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
+      markTone: tone(245), lineTone: tone(235) });
+    this.viewport.classList.add('inked');
   }
 
   // ---------------------------------------------------------------- view
@@ -1269,6 +1392,7 @@ export class Painter {
     const { x, y, s } = this.view;
     this.stage.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
     this.cb.onZoom?.(s / this.fitS);
+    this.viewMoved();
   }
 
   clampScale(s) {

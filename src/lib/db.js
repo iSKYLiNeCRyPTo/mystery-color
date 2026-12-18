@@ -87,6 +87,7 @@ export const DEFAULT_SETTINGS = {
   useAnswer: true,     // read each shape's code from the book's answer picture too
   answerWidth: null,   // size of the answer picture beside the page (null = default)   // show the book's answer picture beside the page
   showOriginal: false, // on a clean page, show the printed lines and numbers (fills still use the clean ones)
+  sharpInk: true,      // lines and numbers drawn crisp at screen resolution
   focus: true,         // the picked color's numbers and shapes only (others hidden)
   v: 5,                // settings version
 };

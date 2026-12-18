@@ -762,6 +762,7 @@ export default function Editor({ bookId, page }) {
           <canvas ref={smoothRef} className="layer smooth-layer" />
           <canvas className="layer hint-layer" width="1" height="1" />
         </div>
+        <canvas className="ink-layer" width="1" height="1" />
         {settings?.showAnswer && answer?.src && !loading && (
           <div className="answer-pip" ref={pipRef} style={{ width: pipWidth }} title="Pinch to make it bigger or smaller"
             onPointerDown={onPipDown} onPointerMove={onPipMove} onPointerUp={onPipUp} onPointerCancel={onPipUp}>
@@ -906,6 +907,9 @@ export default function Editor({ bookId, page }) {
           <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
           {settings.redraw !== false && (
             <label className="check"><input type="checkbox" checked={!!settings.showOriginal} onChange={(e) => updateSettings({ showOriginal: e.target.checked })} /> Show the original lines and numbers (fills still follow the clean lines)</label>
+          )}
+          {settings.redraw !== false && (
+            <label className="check"><input type="checkbox" checked={settings.sharpInk !== false} onChange={(e) => updateSettings({ sharpInk: e.target.checked })} /> Sharp lines: redraw the lines and numbers crisp at any zoom</label>
           )}
           <label>Detail
             <select value={settings.quality} onChange={(e) => updateSettings({ quality: +e.target.value })}>
