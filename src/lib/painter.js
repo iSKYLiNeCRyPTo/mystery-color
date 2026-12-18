@@ -367,6 +367,9 @@ export class Painter {
    * Returns a flag per traced point: segment j (point j to j + 1) shows.
    */
   lineVis() {
+    // Every outline stays, like a real colored-in page: the line between two
+    // shapes shows even when both have the same color, and covers the seam.
+    if (this.settings.keepLines !== false) return null;
     if (this.segVis && this.segVer === this.paintVer && this.segTrace === this.trace) return this.segVis;
     const a = this.cctx.getImageData(0, 0, this.W, this.H).data;
     const vis = this.segVisFor((i) => a[i * 4 + 3] >= 128, this.segVis);
@@ -819,7 +822,25 @@ export class Painter {
    * can keep their own identity. This rebuilds the shapes at that finer level.
    */
   refinePartition() {
-    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.pageArea() * 0.000008));
+    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.pageArea() * 0.000008), this.lineCore());
+  }
+
+  /**
+   * The drawn lines as a pixel mask (1 on the line), or null on a page that
+   * isn't redrawn. Shapes meet under it, so paint always reaches the line.
+   */
+  lineCore() {
+    if (!this.trace || this.asIs || !this.W) return null;
+    if (this.coreMask && this.coreTrace === this.trace && this.coreHidden === this.hiddenPolys && this.coreMask.length === this.W * this.H) return this.coreMask;
+    const c = makeCanvas(this.W, this.H);
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    this.strokeTrace(ctx, '#000');
+    const d = ctx.getImageData(0, 0, this.W, this.H).data;
+    c.width = c.height = 0;
+    const m = new Uint8Array(this.W * this.H);
+    for (let i = 0; i < m.length; i++) if (d[i * 4 + 3] >= 128) m[i] = 1;
+    this.coreMask = m; this.coreTrace = this.trace; this.coreHidden = this.hiddenPolys;
+    return m;
   }
 
   coarseTiny() {
@@ -832,7 +853,7 @@ export class Painter {
     // Only pockets clearly too small to be a real shape are merged; photo
     // pages have thicker lines (darkened at import), so real small shapes
     // there have less open paper and need a smaller cutoff.
-    this.part = buildPartition(this.barrier, this.W, this.H, this.coarseTiny());
+    this.part = buildPartition(this.barrier, this.W, this.H, this.coarseTiny(), this.lineCore());
     this.computeColorable();
   }
 
@@ -926,7 +947,56 @@ export class Painter {
       n++;
     }
     this.hiddenPolys = hidden.size ? hidden : null;
-    if (n) this.updateLines();
+    const soft = this.softenNumberSolids(an);
+    if (n || soft) { this.solidsSig = null; this.updateLines(); }
+    return n;
+  }
+
+  /**
+   * A bold printed number can come out of the redraw as solid black print,
+   * which stays on top of the paint as a black smudge. A small solid patch
+   * that sits on a number is the number: it's made print again (covered by
+   * the color like any other number). Real solid areas (eyes, dark bands)
+   * are bigger than a number, or sit away from the numbers. Returns how many.
+   */
+  softenNumberSolids(an) {
+    const glyphs = an?.glyphs || [];
+    if (!glyphs.length) return 0;
+    const W = this.W, H = this.H, keep = this.keepKinds();
+    const hs = glyphs.map((g) => g.h).sort((a, b) => a - b);
+    const numH = hs[hs.length >> 1] || 20;
+    const maxSide = numH * 1.6;
+    // where the numbers are (a little wider than each box)
+    const near = new Uint8Array(W * H);
+    const pad = Math.round(numH * 0.25);
+    for (const g of glyphs) {
+      for (let y = Math.max(0, g.y - pad); y < Math.min(H, g.y + g.h + pad); y++) {
+        near.fill(1, y * W + Math.max(0, g.x - pad), y * W + Math.min(W, g.x + g.w + pad));
+      }
+    }
+    const seen = new Uint8Array(W * H), stack = [];
+    let n = 0;
+    for (let s = 0; s < keep.length; s++) {
+      if (keep[s] !== 2 || seen[s]) continue;
+      const px = [];
+      let x0 = W, y0 = H, x1 = -1, y1 = -1, on = 0;
+      seen[s] = 1; stack.push(s);
+      while (stack.length) {
+        const i = stack.pop(), x = i % W, y = (i / W) | 0;
+        px.push(i);
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (near[i]) on++;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+          const j = yy * W + xx;
+          if (keep[j] === 2 && !seen[j]) { seen[j] = 1; stack.push(j); }
+        }
+      }
+      if (x1 - x0 + 1 > maxSide || y1 - y0 + 1 > maxSide || on * 2 < px.length) continue;
+      for (const i of px) keep[i] = 1;
+      n++;
+    }
     return n;
   }
 
@@ -1577,7 +1647,7 @@ export class Painter {
       }
     }
     if (this.fin?.print) this.fin.print.width = this.fin.print.height = 0;
-    this.fin = { segVis: this.segVisFor((i) => !shows[i]), print: pc, hide };
+    this.fin = { segVis: this.settings.keepLines !== false ? null : this.segVisFor((i) => !shows[i]), print: pc, hide };
     const f = this.frame || { x: 0, y: 0, w: W, h: H };
     b.width = f.w;
     b.height = f.h;
@@ -2182,6 +2252,8 @@ export class Painter {
     // out as one solid line; clearing it clears the whole run too.
     for (const n of this.stripRun(id)) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
     if (!erase) for (const n of this.touchingSameCode(x, y)) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
+    // the holes inside the printed numbers go with the shape they're in
+    for (const n of this.numberHoles(masks.map((m) => m.id))) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
     this.paintShapes(masks, erase ? null : [r, g, b], erase ? null : tap);
     if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
     if (this.settings.fillTouching && masks.length > 1) this.cb.onSpread?.(masks.length - 1);
@@ -2333,8 +2405,35 @@ export class Painter {
         if (seen.has(n)) continue;
         seen.add(n);
         if (st.regionCode[n] !== ci) continue;
+        if (st.sure && !st.sure[n]) continue; // only numbers read with confidence
         queue.push(n);
         if (!st.filled[n]) out.push(n);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Little pockets inside a printed number (the hole of a 0, 6, 8, a, b...)
+   * that came out as shapes of their own, touching only the shapes in `ids`.
+   * Without them a filled shape keeps white specks where its numbers were.
+   */
+  numberHoles(ids) {
+    const an = this.analysis;
+    if (!an || !an.regions || !an.glyphs?.length || !ids.length) return [];
+    const set = new Set(ids), out = [];
+    const reach = this.gap() * 2 + 6;
+    const inGlyph = (R) => an.glyphs.some((g) => R.x0 >= g.x - 3 && R.y0 >= g.y - 3 && R.x1 <= g.x + g.w + 3 && R.y1 <= g.y + g.h + 3);
+    for (const id of ids) {
+      if (!an.regions[id]) continue;
+      for (const n of neighbours(an, this.barrier, id, reach)) {
+        if (set.has(n)) continue;
+        const R = an.regions[n];
+        if (!R || (R.glyphs && R.glyphs.length) || !inGlyph(R)) continue;
+        let alone = true;
+        for (const k of neighbours(an, this.barrier, n, reach)) if (!set.has(k)) { alone = false; break; }
+        if (!alone) continue;
+        set.add(n); out.push(n);
       }
     }
     return out;

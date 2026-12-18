@@ -13,7 +13,7 @@
 
 import { floodFill } from './fill.js';
 
-export function buildPartition(barrier, W, H, tinyMax) {
+export function buildPartition(barrier, W, H, tinyMax, core = null) {
   const N = W * H;
   const label = new Int32Array(N);
   const first = [null];
@@ -29,19 +29,27 @@ export function buildPartition(barrier, W, H, tinyMax) {
   for (let id = 1; id < first.length; id++) if (first[id].area <= tinyMax) tiny[id] = 1;
   for (let i = 0; i < N; i++) if (tiny[label[i]]) label[i] = 0;
 
-  // Grow every shape into the unlabeled pixels, breadth first.
+  // Grow every shape into the unlabeled pixels, breadth first. With `core`
+  // (the drawn line itself), shapes first take the ink on their own side of
+  // the line and only then the line, so where two shapes meet is always
+  // under the drawn line: paint reaches the line and never stops short of it.
   const queue = new Int32Array(N);
-  let qh = 0, qt = 0;
-  for (let i = 0; i < N; i++) if (label[i]) queue[qt++] = i;
-  while (qh < qt) {
-    const i = queue[qh++];
-    const l = label[i];
-    const x = i % W;
-    if (x > 0 && !label[i - 1]) { label[i - 1] = l; queue[qt++] = i - 1; }
-    if (x < W - 1 && !label[i + 1]) { label[i + 1] = l; queue[qt++] = i + 1; }
-    if (i >= W && !label[i - W]) { label[i - W] = l; queue[qt++] = i - W; }
-    if (i < N - W && !label[i + W]) { label[i + W] = l; queue[qt++] = i + W; }
-  }
+  const grow = (wall) => {
+    let qh = 0, qt = 0;
+    for (let i = 0; i < N; i++) if (label[i]) queue[qt++] = i;
+    const open = (j) => !label[j] && !(wall && wall[j]);
+    while (qh < qt) {
+      const i = queue[qh++];
+      const l = label[i];
+      const x = i % W;
+      if (x > 0 && open(i - 1)) { label[i - 1] = l; queue[qt++] = i - 1; }
+      if (x < W - 1 && open(i + 1)) { label[i + 1] = l; queue[qt++] = i + 1; }
+      if (i >= W && open(i - W)) { label[i - W] = l; queue[qt++] = i - W; }
+      if (i < N - W && open(i + W)) { label[i + W] = l; queue[qt++] = i + W; }
+    }
+  };
+  if (core && core.length === N) grow(core);
+  grow(null);
 
   // Final size and bounds of each shape.
   const regions = first.map((f, id) => (id && !tiny[id]
@@ -73,5 +81,5 @@ export function shapeMask(part, W, id) {
     const row = (R.y0 + y) * W + R.x0;
     for (let x = 0; x < w; x++) if (L[row + x] === id) mask[y * w + x] = 1;
   }
-  return { x: R.x0, y: R.y0, w, h, mask, area: R.area };
+  return { id, x: R.x0, y: R.y0, w, h, mask, area: R.area };
 }
