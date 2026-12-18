@@ -76,7 +76,8 @@ export const DEFAULT_SETTINGS = {
   lineStrength: 2.2,   // how much darker the scanned lines are drawn
   threshold: 240,      // brightness below which a pixel counts as a line for fills
   gap: 1,              // closes small breaks in scanned lines so fills don't leak (pages are cleaned first)
-  fillNumbers: true,   // fills also cover the little printed codes
+  fillNumbers: true,   // colors cover the lines and numbers under them, like markers (clean pages)
+  markerTexture: true, // faint marker streaks and paper grain on the colors
   fillTouching: false, // a fill also colors touching shapes that have the same number
   mode: 'fill',        // 'fill' = tap a shape, 'brush' = drag to color
   brush: 's',          // brush size: xs, s, m, l (screen points, see Editor)

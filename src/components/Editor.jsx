@@ -759,6 +759,8 @@ export default function Editor({ bookId, page }) {
           <canvas ref={colorRef} className="layer paint" />
           <canvas className="layer focus-layer" width="1" height="1" />
           <canvas ref={lineRef} className="layer lines" />
+          <canvas className="layer solids-layer" width="1" height="1" />
+          <div className="layer grain-layer" />
           <canvas ref={smoothRef} className="layer smooth-layer" />
           <canvas className="layer hint-layer" width="1" height="1" />
         </div>
@@ -902,7 +904,8 @@ export default function Editor({ bookId, page }) {
           </label>
           <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>
           <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>
-          <label className="check"><input type="checkbox" checked={settings.fillNumbers} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Fill covers the printed codes</label>
+          <label className="check"><input type="checkbox" checked={settings.fillNumbers !== false} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Colors cover the lines and numbers, like markers (shapes still to color keep theirs)</label>
+          <label className="check"><input type="checkbox" checked={settings.markerTexture !== false} onChange={(e) => updateSettings({ markerTexture: e.target.checked })} /> Marker texture on the colors</label>
           <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Highlight the spots left for the picked color</label>
           <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
           {settings.redraw !== false && (

@@ -11,6 +11,46 @@ const UNDO_BYTES = 220 * 1024 * 1024;
 const RETYPE_FONT = 'Arial, Helvetica, "Liberation Sans", sans-serif';
 const TAP_SLOP = 12;          // px a finger may move and still count as a tap
 const GESTURE_TAP_MS = 350;   // two/three-finger tap window
+const FILL_ANIM_MAX = 4e6;    // shapes bigger than this (bounding box, px) fill at once
+
+/**
+ * A soft marker texture for the colors: faint streaks where strokes overlap
+ * and a little paper grain, as a seamless gray tile centered on mid gray
+ * (blended with "overlay", which leaves white paper and black ink alone).
+ */
+let markerTileUrl = null;
+export function markerTile() {
+  if (markerTileUrl) return markerTileUrl;
+  const S = 256;
+  const c = makeCanvas(S, S);
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(S, S), d = img.data;
+  // streaks: a few waves with whole periods across the tile (so it tiles)
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const waves = [];
+  for (let k = 0; k < 7; k++) waves.push({ f: 3 + Math.floor(rnd() * 12), ph: rnd() * Math.PI * 2, a: 0.5 + rnd() });
+  const wob = [{ f: 1, ph: rnd() * 6.28, a: 6 }, { f: 2, ph: rnd() * 6.28, a: 3 }];
+  const noise = new Float32Array(S * S);
+  for (let i = 0; i < noise.length; i++) noise[i] = rnd() - 0.5;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      let yy = y;
+      for (const w of wob) yy += w.a * Math.sin((2 * Math.PI * w.f * x) / S + w.ph);
+      let band = 0, tot = 0;
+      for (const w of waves) { band += w.a * Math.cos((2 * Math.PI * w.f * yy) / S + w.ph); tot += w.a; }
+      band /= tot; // -1..1
+      // grain: averaged with its neighbours (wrapping), so it isn't pixel noise
+      const n = (noise[y * S + x] * 2 + noise[y * S + ((x + 1) % S)] + noise[((y + 1) % S) * S + x]) / 4;
+      const v = 128 + band * 9 + n * 10;
+      const o = (y * S + x) * 4;
+      d[o] = d[o + 1] = d[o + 2] = Math.round(v); d[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  markerTileUrl = { canvas: c, url: c.toDataURL('image/png') };
+  return markerTileUrl;
+}
 
 function makeCanvas(w, h) {
   const c = document.createElement('canvas');
@@ -64,6 +104,10 @@ export class Painter {
     // Sharp ink drawn at screen resolution (see ink.js), when the page has one.
     this.inkCanvas = viewport.querySelector('.ink-layer');
     this.inkGeo = null;
+    // Print that paint never covers (solid black areas), drawn above the paint.
+    this.solidsCanvas = stage.querySelector('.solids-layer');
+    this.grainLayer = stage.querySelector('.grain-layer');
+    this.anim = null;
     this.bind();
   }
 
@@ -88,6 +132,7 @@ export class Painter {
   }
 
   destroy() {
+    this.settle();
     for (const [k, fn] of Object.entries(this.handlers)) this.viewport.removeEventListener(k, fn);
     for (const c of [this.backup, this.strokeC]) if (c) { c.width = 0; c.height = 0; }
     cancelAnimationFrame(this.raf);
@@ -108,6 +153,7 @@ export class Painter {
    */
   async setPage(pageCanvas, settings, pageOpts = {}) {
     const token = (this.pageToken = (this.pageToken || 0) + 1);
+    this.settle();
     const FW = pageCanvas.width, FH = pageCanvas.height;
     const photo = !!pageOpts.photo;
     // An extra page (cover, intro, answers): shown exactly as uploaded, no
@@ -183,6 +229,9 @@ export class Painter {
     this.focusHideRegion = null;
     this.focusSig = null;
     this.inkGeo = null;
+    this.solidsSig = null;
+    this.coverC = null;
+    this.coverDirty = true;
     const fc = this.focusCanvas || (this.focusCanvas = this.stage.querySelector('.focus-layer'));
     if (fc) { fc.width = 1; fc.height = 1; }
     // Fills stop at the redrawn lines (and at the printed marks, as before).
@@ -273,7 +322,8 @@ export class Painter {
     const prev = this.settings;
     this.settings = { ...next };
     if (!this.W) return;
-    if (prev.lineStrength !== next.lineStrength || !!prev.showOriginal !== !!next.showOriginal || prev.sharpInk !== next.sharpInk) {
+    if (prev.lineStrength !== next.lineStrength || !!prev.showOriginal !== !!next.showOriginal || prev.sharpInk !== next.sharpInk
+      || prev.fillNumbers !== next.fillNumbers || prev.markerTexture !== next.markerTexture) {
       this.updateLines();
       if (this.locked) this.setSmooth(true);
     }
@@ -282,7 +332,95 @@ export class Painter {
 
   updateLines() {
     this.drawLines();
+    this.drawSolids();
+    this.coverDirty = true;
     this.requestInk();
+  }
+
+  /**
+   * Colors cover the print, like markers on a coloring book page: a filled
+   * shape hides its numbers and its half of each line around it, so the line
+   * between two filled shapes disappears while a shape still to color keeps
+   * its outline and its number. Clean pages only.
+   */
+  coverOn() {
+    return !!(this.trace && !this.asIs && this.W && this.settings.fillNumbers !== false);
+  }
+
+  /** Solid black print (eyes, dark areas): stays on top of the paint. */
+  drawSolids() {
+    const on = this.coverOn();
+    this.stage.classList.toggle('cover', on);
+    const tex = this.settings.markerTexture !== false && !this.asIs && !!this.W;
+    this.stage.classList.toggle('grain', tex);
+    if (tex && this.grainLayer) {
+      const t = markerTile();
+      const size = Math.max(160, Math.round(this.pageEdge() / 6));
+      this.grainLayer.style.backgroundImage = `url(${t.url})`;
+      this.grainLayer.style.backgroundSize = `${size}px ${size}px`;
+    }
+    const c = this.solidsCanvas;
+    if (!c) return;
+    if (!on) { this.solidsSig = null; c.width = 1; c.height = 1; return; }
+    const k = this.settings.lineStrength / 2.2;
+    const keep = this.keepKinds();
+    const sig = `${this.W}x${this.H}|${k}|${keep.length}`;
+    if (sig === this.solidsSig && this.solidsKeep === keep) return;
+    this.solidsSig = sig;
+    this.solidsKeep = keep;
+    c.width = this.W;
+    c.height = this.H;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(this.W, this.H), d = img.data, src = this.cleanGray;
+    const lo = 110, hi = 225;
+    for (let i = 0; i < keep.length; i++) {
+      if (keep[i] !== 2) continue;
+      const s = src[i] <= lo ? 0 : src[i] >= hi ? 255 : ((src[i] - lo) * 255) / (hi - lo);
+      const v = Math.max(0, Math.min(255, Math.round(255 - (255 - s) * k)));
+      d[i * 4 + 3] = 255 - v;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  /** The paint as a mask for hiding the sharp ink (solid black print excluded). */
+  coverMask() {
+    if (this.coverC && !this.coverDirty) return this.coverC;
+    const c = this.coverC || (this.coverC = makeCanvas(1, 1));
+    if (c.width !== this.W || c.height !== this.H) { c.width = this.W; c.height = this.H; }
+    const ctx = c.getContext('2d');
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(this.colorCanvas, 0, 0);
+    if (this.solidsCanvas && this.solidsCanvas.width === this.W) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(this.solidsCanvas, 0, 0);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    this.coverDirty = false;
+    return c;
+  }
+
+  /** The paint changed: the ink over it is redrawn to match. */
+  paintChanged() {
+    this.coverDirty = true;
+    if (this.coverOn()) this.requestInk();
+  }
+
+  /**
+   * Take paint off the sharp ink right away (while brushing or while a fill
+   * spreads), without redrawing it. src is drawn at page position (dx, dy);
+   * clip: optional circle { x, y, r } in page coordinates.
+   */
+  eraseInk(src, sx, sy, sw, sh, dx, dy, clip = null) {
+    const xf = this.inkXf;
+    if (!xf || !this.coverOn() || !this.viewport.classList.contains('inked')) return;
+    const ctx = this.inkCanvas.getContext('2d');
+    ctx.save();
+    ctx.setTransform(xf.dpr * xf.s, 0, 0, xf.dpr * xf.s, xf.dpr * xf.x, xf.dpr * xf.y);
+    if (clip) { ctx.beginPath(); ctx.arc(clip.x, clip.y, clip.r, 0, Math.PI * 2); ctx.clip(); }
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(src, sx, sy, sw, sh, dx, dy, sw, sh);
+    ctx.restore();
   }
 
   drawLines() {
@@ -1191,6 +1329,7 @@ export class Painter {
 
   /** Replace the paint layer with an image (saved progress). */
   loadPaint(source) {
+    this.settle();
     this.cctx.clearRect(0, 0, this.W, this.H);
     if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     if (source && !this.crop) this.cctx.drawImage(source, 0, 0, this.W, this.H);
@@ -1212,10 +1351,12 @@ export class Painter {
     this.undoStack = [];
     this.redoStack = [];
     this.emitHistory();
+    this.paintChanged();
   }
 
   /** The paint layer's pixels (RGBA). */
   paintData() {
+    this.settle();
     return this.cctx.getImageData(0, 0, this.W, this.H).data;
   }
 
@@ -1232,6 +1373,7 @@ export class Painter {
 
   /** Show the finished look: dividers between colored shapes hidden (or go back). */
   setSmooth(on) {
+    this.settle();
     if (on) {
       const paint = this.bridgeOutlines();
       // A clean page's finished look is the picture alone: no numbers.
@@ -1373,6 +1515,15 @@ export class Painter {
     const tone = (a) => { const v = Math.max(0, Math.min(200, Math.round(255 - a * k))); return `rgb(${v},${v},${v})`; };
     drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
       markTone: tone(245), lineTone: tone(235) });
+    this.inkXf = { dpr, x, y, s };
+    if (this.coverOn()) {
+      // colored shapes cover their numbers and their side of the lines
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(this.coverMask(), 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+    }
     this.viewport.classList.add('inked');
   }
 
@@ -1548,6 +1699,7 @@ export class Painter {
   // ---------------------------------------------------------------- brush
 
   beginStroke(e, ix, iy) {
+    this.settle();
     this.clearHint();
     this.bctx.globalCompositeOperation = 'copy';
     this.bctx.drawImage(this.colorCanvas, 0, 0);
@@ -1623,17 +1775,29 @@ export class Painter {
     const c = this.cctx;
     c.clearRect(r.x, r.y, r.w, r.h);
     c.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
-    if (!a.clip) { c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h); return; }
+    const inkCover = this.coverOn() && this.viewport.classList.contains('inked');
+    if (!a.clip && !inkCover) { c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h); return; }
     // only the part of the stroke inside the starting shape shows
     const t = this._clipTmp || (this._clipTmp = makeCanvas(1, 1));
     if (t.width < r.w || t.height < r.h) { t.width = Math.max(t.width, r.w); t.height = Math.max(t.height, r.h); }
     const tc = t.getContext('2d');
     tc.globalCompositeOperation = 'copy';
     tc.drawImage(this.strokeC, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
-    tc.globalCompositeOperation = 'destination-in';
-    tc.drawImage(a.clip.canvas, a.clip.x - r.x, a.clip.y - r.y);
+    if (a.clip) {
+      tc.globalCompositeOperation = 'destination-in';
+      tc.drawImage(a.clip.canvas, a.clip.x - r.x, a.clip.y - r.y);
+    }
     tc.globalCompositeOperation = 'source-over';
     c.drawImage(t, 0, 0, r.w, r.h, r.x, r.y, r.w, r.h);
+    if (inkCover) {
+      // the marker covers the print under it as it goes
+      if (this.solidsCanvas && this.solidsCanvas.width === this.W) {
+        tc.globalCompositeOperation = 'destination-out';
+        tc.drawImage(this.solidsCanvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+        tc.globalCompositeOperation = 'source-over';
+      }
+      this.eraseInk(t, 0, 0, r.w, r.h, r.x, r.y);
+    }
   }
 
   /**
@@ -1715,6 +1879,7 @@ export class Painter {
     }
     this.cctx.putImageData(out, U.x, U.y);
     this.pushUndo({ ...U, before });
+    this.paintChanged();
     if (!fill.length && !keep.size) this.cb.onWrongPlace?.();
     this.cb.onChange?.();
   }
@@ -1731,6 +1896,7 @@ export class Painter {
       this.cctx.clearRect(r.x, r.y, r.w, r.h);
       this.cctx.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
       this.sctx.clearRect(r.x, r.y, r.w, r.h);
+      this.paintChanged();
     }
   }
 
@@ -1774,7 +1940,9 @@ export class Painter {
    * printed code are filled in the same step (one undo).
    */
   doFill(x, y) {
+    this.settle();
     this.clearHint();
+    const tap = { x, y };
     [x, y] = this.pickTapPoint(x, y);
     const W = this.W, xi = Math.round(x), yi = Math.round(y);
     if (xi < 0 || yi < 0 || xi >= W || yi >= this.H) return false;
@@ -1800,14 +1968,18 @@ export class Painter {
     // out as one solid line; clearing it clears the whole run too.
     for (const n of this.stripRun(id)) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
     if (!erase) for (const n of this.touchingSameCode(x, y)) { const m = shapeMask(this.part, W, n); if (m) masks.push(m); }
-    this.paintShapes(masks, erase ? null : [r, g, b]);
+    this.paintShapes(masks, erase ? null : [r, g, b], erase ? null : tap);
     if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
     if (this.settings.fillTouching && masks.length > 1) this.cb.onSpread?.(masks.length - 1);
     return true;
   }
 
-  /** Color (or clear, rgb = null) whole shapes as one undo step. */
-  paintShapes(masks, rgb) {
+  /**
+   * Color (or clear, rgb = null) whole shapes as one undo step. With a tap
+   * point `from`, the color spreads out from it like ink soaking into paper.
+   */
+  paintShapes(masks, rgb, from = null) {
+    this.settle();
     let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
     for (const m of masks) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
     const bw = x1 - x0, bh = y1 - y0;
@@ -1824,9 +1996,76 @@ export class Painter {
         }
       }
     }
-    this.cctx.putImageData(after, x0, y0);
     this.pushUndo({ x: x0, y: y0, w: bw, h: bh, before });
+    const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (rgb && from && bw * bh <= FILL_ANIM_MAX && !still) {
+      this.spreadFill(after, masks, x0, y0, from);
+      this.cb.onChange?.(); // anything that reads the paint finishes the fill first (settle)
+      return;
+    }
+    this.cctx.putImageData(after, x0, y0);
+    this.paintChanged();
     this.cb.onChange?.();
+  }
+
+  /** Show a fill spreading out from the tap; the paint is final when it ends. */
+  spreadFill(after, masks, x0, y0, from) {
+    const bw = after.width, bh = after.height;
+    const img = makeCanvas(bw, bh);
+    img.getContext('2d').putImageData(after, 0, 0);
+    // the newly colored pixels, for taking the ink off under them
+    let mask = null;
+    if (this.coverOn()) {
+      mask = makeCanvas(bw, bh);
+      const mctx = mask.getContext('2d');
+      const md = mctx.createImageData(bw, bh), d = md.data;
+      for (const m of masks) {
+        for (let yy = 0; yy < m.h; yy++) for (let xx = 0; xx < m.w; xx++) {
+          if (m.mask[yy * m.w + xx]) d[((m.y - y0 + yy) * bw + (m.x - x0 + xx)) * 4 + 3] = 255;
+        }
+      }
+      mctx.putImageData(md, 0, 0);
+      if (this.solidsCanvas && this.solidsCanvas.width === this.W) {
+        mctx.globalCompositeOperation = 'destination-out';
+        mctx.drawImage(this.solidsCanvas, x0, y0, bw, bh, 0, 0, bw, bh);
+      }
+    }
+    const fx = Math.min(Math.max(from.x, x0), x0 + bw), fy = Math.min(Math.max(from.y, y0), y0 + bh);
+    const maxR = Math.max(Math.hypot(fx - x0, fy - y0), Math.hypot(fx - x0 - bw, fy - y0), Math.hypot(fx - x0, fy - y0 - bh), Math.hypot(fx - x0 - bw, fy - y0 - bh)) + 2;
+    // quick for a small shape on screen, a little slower for a big one
+    const onScreen = maxR * (this.view.s || 1);
+    const dur = Math.max(170, Math.min(380, 140 + onScreen * 0.7));
+    const a = { after, img, mask, x0, y0, fx, fy, maxR, dur, t0: performance.now(), raf: 0 };
+    this.anim = a;
+    const step = (now) => {
+      if (this.anim !== a) return;
+      const t = Math.min(1, (now - a.t0) / a.dur);
+      const e = 1 - (1 - t) ** 3;
+      const r = Math.max(1, a.maxR * e);
+      if (t >= 1) { this.settle(); return; }
+      const c = this.cctx;
+      c.save();
+      c.beginPath();
+      c.arc(a.fx, a.fy, r, 0, Math.PI * 2);
+      c.clip();
+      c.drawImage(a.img, a.x0, a.y0);
+      c.restore();
+      if (a.mask) this.eraseInk(a.mask, 0, 0, bw, bh, a.x0, a.y0, { x: a.fx, y: a.fy, r });
+      a.raf = requestAnimationFrame(step);
+    };
+    a.raf = requestAnimationFrame(step);
+  }
+
+  /** Finish a spreading fill now (before anything reads or changes the paint). */
+  settle() {
+    const a = this.anim;
+    if (!a) return;
+    this.anim = null;
+    cancelAnimationFrame(a.raf);
+    this.cctx.putImageData(a.after, a.x0, a.y0);
+    a.img.width = a.img.height = 0;
+    if (a.mask) a.mask.width = a.mask.height = 0;
+    this.paintChanged();
   }
 
   /**
@@ -2034,10 +2273,12 @@ export class Painter {
   }
 
   clearPaint() {
+    this.settle();
     if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     const before = this.cctx.getImageData(0, 0, this.W, this.H);
     this.cctx.clearRect(0, 0, this.W, this.H);
     this.pushUndo({ x: 0, y: 0, w: this.W, h: this.H, before });
+    this.paintChanged();
     this.cb.onChange?.();
   }
 
@@ -2052,6 +2293,7 @@ export class Painter {
   }
 
   swap(from, to) {
+    this.settle();
     if (this.locked) return false;
     const e = from.pop();
     if (!e) return false;
@@ -2059,6 +2301,7 @@ export class Painter {
     this.cctx.putImageData(e.before, e.x, e.y);
     to.push({ ...e, before: cur });
     this.emitHistory();
+    this.paintChanged();
     this.cb.onChange?.();
     return true;
   }
@@ -2074,6 +2317,7 @@ export class Painter {
 
   /** Full-size image: smooth finish if it's showing, otherwise paint + lines. */
   composite(width, allNumbers = false) {
+    this.settle();
     if (allNumbers && this.focusHideRegion) return this.withNumbers('all', () => this.composite(width));
     const finished = this.locked && this.smoothCanvas.width > 1;
     const srcW = finished ? this.smoothCanvas.width : this.W, srcH = finished ? this.smoothCanvas.height : this.H;
@@ -2086,17 +2330,36 @@ export class Painter {
     ctx.fillRect(0, 0, w, h);
     if (finished) {
       ctx.drawImage(this.smoothCanvas, 0, 0, w, h);
-      return c;
+    } else if (this.coverOn()) {
+      // like the screen: the print, the colors over it, solid black on top
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.drawImage(this.lineCanvas, 0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(this.colorCanvas, 0, 0, w, h);
+      if (this.solidsCanvas && this.solidsCanvas.width === this.W) ctx.drawImage(this.solidsCanvas, 0, 0, w, h);
+    } else {
+      ctx.drawImage(this.colorCanvas, 0, 0, w, h);
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.drawImage(this.lineCanvas, 0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
     }
-    ctx.drawImage(this.colorCanvas, 0, 0, w, h);
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.drawImage(this.lineCanvas, 0, 0, w, h);
-    ctx.globalCompositeOperation = 'source-over';
+    if (this.settings.markerTexture !== false && !this.asIs) {
+      // the marker texture, as on screen
+      const tile = markerTile().canvas;
+      const pat = ctx.createPattern(tile, 'repeat');
+      const size = Math.max(160, Math.round(this.pageEdge() / 6)) * s;
+      pat.setTransform(new DOMMatrix([size / tile.width, 0, 0, size / tile.height, 0, 0]));
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.fillStyle = pat;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'source-over';
+    }
     return c;
   }
 
   /** The paint as a PNG of the full page (same size as before any crop). */
   paintBlob() {
+    this.settle();
     if (!this.crop) return canvasToBlob(this.colorCanvas, 'image/png');
     const c = makeCanvas(this.fullW, this.fullH);
     const ctx = c.getContext('2d');
