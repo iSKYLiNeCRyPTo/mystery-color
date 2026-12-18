@@ -224,6 +224,9 @@ export class Painter {
       for (let y = 0; y < H; y++) ld.data.set(fullLine.data.subarray(((y + c.y) * FW + c.x) * 4, ((y + c.y) * FW + c.x + W) * 4), y * W * 4);
       this.lineData = ld;
     } else this.lineData = fullLine;
+    this.keyH = 0;
+    this.stage.classList.toggle('no-key', settings.showKey === false);
+    this.drawKeyStrip(pageData, this.crop, FW, FH);
     this.cleanGray = cut(fullGray);
     this.printGray = fullPrint === fullGray ? this.cleanGray : cut(fullPrint);
     this.keepMap = null;
@@ -349,6 +352,7 @@ export class Painter {
       if (this.locked) this.setSmooth(true);
     }
     if (prev.threshold !== next.threshold || prev.gap !== next.gap) this.updateBarrier();
+    if ((prev.showKey !== false) !== (next.showKey !== false)) { this.stage.classList.toggle('no-key', next.showKey === false); if (this.keyH) this.fit(); }
   }
 
   updateLines() {
@@ -1822,8 +1826,10 @@ export class Painter {
   }
 
   setLocked(on) {
+    const was = this.locked;
     this.locked = on;
     this.stage.classList.toggle('smooth', on);
+    if (!!was !== !!on && this.keyH) this.fit();
     this.requestInk();
   }
 
@@ -1969,10 +1975,65 @@ export class Painter {
 
   // ---------------------------------------------------------------- view
 
+  /**
+   * The printed color key under a cropped page: the rows below the picture's
+   * frame, shown as printed (a picture only, not part of the page to color),
+   * so the key can be checked while coloring.
+   */
+  drawKeyStrip(pageData, c, FW, FH) {
+    const cv = this.keyCanvas || (this.keyCanvas = this.stage.querySelector('.key-strip'));
+    if (!cv) return;
+    cv.width = cv.height = 1;
+    this.keyH = 0;
+    this.stage.classList.remove('has-key');
+    if (!c || this.asIs) return;
+    const d = pageData.data, x0 = c.x, x1 = c.x + c.w;
+    const ink = (y) => {
+      let n = 0;
+      for (let x = x0; x < x1; x++) {
+        const i = (y * FW + x) * 4, lo = Math.min(d[i], d[i + 1], d[i + 2]), hi = Math.max(d[i], d[i + 1], d[i + 2]);
+        if (lo < 190 || hi - lo > 60) n++;
+      }
+      return n;
+    };
+    let y = c.y + c.h;
+    // past the picture's own bottom frame line
+    const look = Math.min(FH, y + Math.round(FH * 0.03));
+    for (let k = y; k < look; k++) if (ink(k) > c.w * 0.6) y = k + 1;
+    while (y < FH && ink(y) > c.w * 0.6) y++;
+    let top = -1, bot = -1, gap = 0;
+    const maxGap = Math.round(FH * 0.06), maxH = Math.round(FH * 0.25);
+    for (let k = y; k < FH; k++) {
+      const n = ink(k);
+      if (n >= 2 && n < c.w * 0.9) {
+        if (top < 0) top = k;
+        bot = k; gap = 0;
+      } else if (top >= 0 && ++gap > maxGap) break;
+      if (top >= 0 && k - top > maxH) break;
+    }
+    if (top < 0) return;
+    const pad = Math.max(4, Math.round(FH * 0.006));
+    const a = Math.max(y, top - pad), b = Math.min(FH, bot + 1 + pad);
+    if (b - a < 8) return;
+    cv.width = c.w; cv.height = b - a;
+    const img = new ImageData(c.w, b - a);
+    for (let k = a; k < b; k++) img.data.set(d.subarray((k * FW + x0) * 4, (k * FW + x1) * 4), (k - a) * c.w * 4);
+    cv.getContext('2d').putImageData(img, 0, 0);
+    cv.style.width = c.w + 'px';
+    cv.style.height = b - a + 'px';
+    this.keyH = b - a;
+    this.stage.classList.add('has-key');
+  }
+
+  /** Height of the key strip under the page, when it shows. */
+  keyShown() {
+    return this.keyH && !this.locked && this.settings?.showKey !== false ? this.keyH : 0;
+  }
+
   fit() {
     const r = this.viewport.getBoundingClientRect();
     if (!r.width || !this.W) return;
-    const w = this.dispW || this.W, h = this.dispH || this.H;
+    const w = this.dispW || this.W, h = (this.dispH || this.H) + this.keyShown();
     const s = Math.min(r.width / w, r.height / h) * 0.94;
     this.fitS = s;
     this.view = { s, x: (r.width - w * s) / 2, y: (r.height - h * s) / 2 };

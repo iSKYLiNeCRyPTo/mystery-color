@@ -11,6 +11,7 @@ import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes } f
 import { readSmallPage } from '../lib/keyread.js';
 import KeyPicker from './KeyPicker.jsx';
 import SpotsLeft from './SpotsLeft.jsx';
+import AnswerBrowser from './AnswerBrowser.jsx';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
@@ -391,6 +392,33 @@ export default function Editor({ bookId, page }) {
       await setAnswerIndex(book, page, answerAt.i + d, true);
       setAnswer(null);
       if (settingsRef.current?.useAnswer !== false) runAnalysis();
+    } finally { setAnswerBusy(false); }
+  };
+
+  // Pick any of the book's answer pictures for this page, from a grid of them all.
+  const [browse, setBrowse] = useState(null); // { current } while the grid is open
+  const [answerTotal, setAnswerTotal] = useState(0);
+  useEffect(() => {
+    setAnswerTotal(0);
+    if (book?.kind !== 'pdf' || !showSettings) return;
+    let cancelled = false;
+    answerCount(book).then((n) => { if (!cancelled) setAnswerTotal(n); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [book, showSettings]);
+  const openBrowse = async () => {
+    let i = -1;
+    try { i = await answerIndex(book, page); } catch { /* none yet */ }
+    setBrowse({ current: answer?.mine ? -1 : i });
+  };
+  const browsePick = async (i) => {
+    setAnswerBusy(true);
+    try {
+      await setAnswerIndex(book, page, i, true);
+      setBrowse(null);
+      if (answer?.mine) await removeAnswer(bookId, page).catch(() => {});
+      setAnswer(null);
+      if (settingsRef.current?.useAnswer !== false) runAnalysis();
+      showToast('Answer picture set for this page.');
     } finally { setAnswerBusy(false); }
   };
 
@@ -866,6 +894,7 @@ export default function Editor({ bookId, page }) {
           <canvas ref={smoothRef} className="layer smooth-layer" />
           <canvas className="layer smooth-bare" width="1" height="1" />
           <canvas className="layer hint-layer" width="1" height="1" />
+          <canvas className="key-strip" width="1" height="1" aria-label="The color key as printed" />
         </div>
         <canvas className="ink-layer" width="1" height="1" />
         {settings?.showAnswer && answer?.src && !loading && (
@@ -972,6 +1001,10 @@ export default function Editor({ bookId, page }) {
         <KeyPicker pageData={painterRef.current.pageData} busy={pickBusy} onPick={readBoxedKey} onCancel={() => setPickKey(false)} />
       )}
 
+      {browse && book && (
+        <AnswerBrowser book={book} current={browse.current} busy={answerBusy} onPick={browsePick} onCancel={() => setBrowse(null)} />
+      )}
+
       {showSettings && settings && (
         <div className="settings-panel">
           <div className="settings-head"><b>Settings</b><button className="icon-btn sm" onClick={() => setShowSettings(false)}><Icon.close /></button></div>
@@ -996,6 +1029,7 @@ export default function Editor({ bookId, page }) {
                       <small className="muted">Not this page's picture?</small>
                       <button className="pill" onClick={() => stepAnswer(-1)} disabled={answerBusy || answerAt.i <= 0}>Previous</button>
                       <button className="pill" onClick={() => stepAnswer(1)} disabled={answerBusy || answerAt.i >= answerAt.n - 1}>Next</button>
+                      <button className="pill" onClick={openBrowse} disabled={answerBusy}>See all</button>
                     </div>
                   )}
                   <label className="check"><input type="checkbox" checked={!!settings.showAnswer} onChange={(e) => updateSettings({ showAnswer: e.target.checked })} /> Show it beside the page</label>
@@ -1006,14 +1040,16 @@ export default function Editor({ bookId, page }) {
                     <div className="settings-row">
                       <label className="pill file-pill">Replace<input type="file" accept="image/*" onChange={onAnswerFile} hidden /></label>
                       <button className="pill" onClick={dropAnswer}>Remove</button>
+                      {answerTotal > 0 && <button className="pill" onClick={openBrowse}>Book's answers</button>}
                     </div>
                   )}
                 </>
               ) : answer?.none ? (
                 <>
-                  <small className="muted">{book.kind === 'pdf' ? 'This book has no answer picture for this page.' : 'Add a picture of the finished page (from the answers in the back of your book) to see it while coloring.'}</small>
+                  <small className="muted">{book.kind === 'pdf' ? (answerTotal > 0 ? 'No answer picture was matched to this page.' : 'This book has no answer picture for this page.') : 'Add a picture of the finished page (from the answers in the back of your book) to see it while coloring.'}</small>
                   <div className="settings-row">
-                    <label className={`pill file-pill ${answerBusy ? 'disabled' : ''}`}>{answerBusy ? 'Reading the picture…' : 'Add the answer'}<input type="file" accept="image/*" onChange={onAnswerFile} hidden disabled={answerBusy} /></label>
+                    {answerTotal > 0 && <button className="pill primary" onClick={openBrowse} disabled={answerBusy}>Pick from the book's answers</button>}
+                    <label className={`pill file-pill ${answerBusy ? 'disabled' : ''}`}>{answerBusy ? 'Reading the picture…' : 'Add a photo'}<input type="file" accept="image/*" onChange={onAnswerFile} hidden disabled={answerBusy} /></label>
                   </div>
                 </>
               ) : <small className="muted">Looking for the answer…</small>}
@@ -1035,6 +1071,7 @@ export default function Editor({ bookId, page }) {
           <label className="check"><input type="checkbox" checked={settings.fillNumbers !== false} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Colors cover the numbers, like markers (outlines always stay)</label>
           <label className="check"><input type="checkbox" checked={settings.markerTexture !== false} onChange={(e) => updateSettings({ markerTexture: e.target.checked })} /> Marker texture on the colors</label>
           <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Highlight the spots left for the picked color</label>
+          <label className="check"><input type="checkbox" checked={settings.showKey !== false} onChange={(e) => updateSettings({ showKey: e.target.checked })} /> Show the printed color key under the page</label>
           <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
           {settings.redraw !== false && (
             <label className="check"><input type="checkbox" checked={!!settings.showOriginal} onChange={(e) => updateSettings({ showOriginal: e.target.checked })} /> Show the original lines and numbers (fills still follow the clean lines)</label>
