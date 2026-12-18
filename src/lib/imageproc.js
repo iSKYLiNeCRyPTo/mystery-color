@@ -136,23 +136,69 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
     rowScore[y] = sc;
   }
   // Smooth over a tall window (a thin frame line or a line of drawing
-  // can't win) and take the best band.
+  // can't win) and list the best bands. A page drawn right down to its key
+  // can score higher in its drawing than in its key, so each band is read
+  // and the one that reads most like a key wins.
   const hw = Math.max(2, Math.round(H * 0.004));
-  let bestY = -1, best = 0, acc = 0;
+  const nW = 2 * hw + 1;
+  const sm = new Float32Array(yb);
+  let acc = 0;
   for (let y = ya; y < yb; y++) {
     acc += rowScore[y];
     if (y - ya >= 2 * hw + 1) acc -= rowScore[y - 2 * hw - 1];
-    if (y - ya >= 2 * hw && acc > best) { best = acc; bestY = y - hw; }
+    if (y - ya >= 2 * hw) sm[y - hw] = acc / nW;
   }
-  const nW = 2 * hw + 1;
-  if (bestY < 0 || best / nW < W * 0.05) return [];
-  const peak = Math.max(...rowScore.subarray(bestY - hw, bestY + hw + 1));
-  let y0 = bestY, y1 = bestY;
-  while (y0 > ya && rowScore[y0 - 1] >= peak * 0.45) y0--;
-  while (y1 < yb - 1 && rowScore[y1 + 1] >= peak * 0.45) y1++;
-  if (y1 - y0 + 1 < H * 0.006) return [];
+  // Peaks of the smoothed score, strongest first.
+  const peaks = [];
+  for (let y = ya + hw; y < yb - hw; y++) {
+    const v = sm[y];
+    if (v < W * 0.05) continue;
+    let top1 = true;
+    for (let k = Math.max(ya, y - hw); k <= Math.min(yb - 1, y + hw); k++) {
+      if (sm[k] > v || (sm[k] === v && k < y)) { top1 = false; break; }
+    }
+    if (top1) peaks.push({ y, v });
+  }
+  peaks.sort((a, b) => b.v - a.v);
+  const centers = peaks.slice(0, 12).map((p) => p.y);
+  // A key is one row of swatches no taller than they are wide: a band
+  // that keeps going (into the drawing above) isn't one.
+  const maxBand = Math.round(H * 0.06);
+  const bands = [];
+  for (const cy of centers) {
+    const peak = Math.max(...rowScore.subarray(cy - hw, cy + hw + 1));
+    let y0 = cy, y1 = cy;
+    while (y0 > ya && rowScore[y0 - 1] >= peak * 0.45 && y1 - y0 < maxBand) y0--;
+    while (y1 < yb - 1 && rowScore[y1 + 1] >= peak * 0.45 && y1 - y0 < maxBand) y1++;
+    const bh = y1 - y0 + 1;
+    if (bh < H * 0.006 || bh < 4 || bh > maxBand) continue;
+    if (y0 === ya && centers.length > 1) continue; // runs on above the search area: drawing
+    if (bands.some((b) => b.y0 === y0 && b.y1 === y1)) continue;
+    bands.push({ y0, y1 });
+  }
+  let bestRead = null;
+  for (const b of bands) {
+    const r = readBand(b.y0, b.y1);
+    if (!r) continue;
+    // Real swatches are solid boxes; bits of drawing are mostly paper.
+    r.score = r.runs.reduce((a, g) => a + Math.max(0, (g.fill - 0.6) / 0.4) ** 2, 0);
+    if (!bestRead || r.score > bestRead.score * 1.05) bestRead = r;
+  }
+  if (!bestRead) return [];
+  const { runs, med, y0, y1 } = bestRead;
+  // The key is one row of evenly spaced swatches: drop strays far off it.
+  const kept = [runs[0]];
+  for (let i = 1; i < runs.length; i++) {
+    const gap = runs[i].s - runs[i - 1].e;
+    if (gap > med * 4 && i === runs.length - 1) continue;
+    kept.push(runs[i]);
+  }
+  const yMid = Math.round((y0 + y1) / 2);
+  if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top });
+  return kept.map((g) => rgbToHex(...g.color));
+
+  function readBand(y0, y1) {
   const bandH = y1 - y0 + 1;
-  if (bandH < 4) return [];
 
   // 2) Columns: share of the band's rows that are ink, and the column's
   // middle color (a median, so the white digits barely move it).
@@ -206,7 +252,7 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
     spans.push({ s, e: x });
   }
   let cand = spans.filter((g) => g.e - g.s >= minW * 0.4 && g.e - g.s <= maxW);
-  if (cand.length < 3) return [];
+  if (cand.length < 3) return null;
   let med = [...cand.map((g) => g.e - g.s)].sort((a, b) => a - b)[cand.length >> 1];
   // Two touching halves (a split at a digit) make one swatch.
   const joined = [];
@@ -217,7 +263,7 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
     } else joined.push(g);
   }
   cand = joined.filter((g) => g.e - g.s >= minW);
-  if (cand.length < 3) return [];
+  if (cand.length < 3) return null;
   med = [...cand.map((g) => g.e - g.s)].sort((a, b) => a - b)[cand.length >> 1];
   // Touching swatches of near colors come out as one piece two or three
   // swatches wide: the key is evenly spaced, so cut it into equal parts.
@@ -253,19 +299,11 @@ export function detectLegend(img, tolerant = false, frame = null, info = null) {
       if (Math.abs(px[j * 3] - med3[0]) + Math.abs(px[j * 3 + 1] - med3[1]) + Math.abs(px[j * 3 + 2] - med3[2]) < 90) near++;
     }
     if (near / cnt < 0.6) continue; // a bit of drawing, not one flat color
-    runs.push({ s: g.s, e: g.e, color: med3 });
+    runs.push({ s: g.s, e: g.e, color: med3, fill: k / n });
   }
-  if (runs.length < 3) return [];
-  // The key is one row of evenly spaced swatches: drop strays far off it.
-  const kept = [runs[0]];
-  for (let i = 1; i < runs.length; i++) {
-    const gap = runs[i].s - runs[i - 1].e;
-    if (gap > med * 4 && i === runs.length - 1) continue;
-    kept.push(runs[i]);
+  if (runs.length < 3) return null;
+  return { runs, med, y0, y1 };
   }
-  const yMid = Math.round((y0 + y1) / 2);
-  if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top });
-  return kept.map((g) => rgbToHex(...g.color));
 }
 
 function runStats(data, W, y, s, e) {

@@ -389,3 +389,26 @@ export function keyTop(img, photo = false) {
   }
   return top;
 }
+
+/**
+ * A printed page's key as a palette [{ code, color }], with the codes read
+ * from the swatches (books skip letters, or use lowercase), from the same
+ * swatches detectLegend finds. Empty if no key was found.
+ */
+export function legendPalette(img, tolerant = false) {
+  const info = {};
+  const cols = detectLegend(img, tolerant, null, info);
+  if (!cols.length) return [];
+  let codes = null;
+  if (cols.length > 10 && info.runs?.length === cols.length) {
+    try {
+      const boxes = info.runs.map((r) => ({ x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
+      codes = readKeyLabels(img, boxes);
+      if (new Set(codes).size !== codes.length || codes.some((c) => !c)) codes = null;
+    } catch (e) {
+      console.warn('Could not read the key labels', e);
+      codes = null;
+    }
+  }
+  return cols.map((color, i) => ({ code: codes?.[i] ?? CODES[i] ?? String(i + 1), color }));
+}

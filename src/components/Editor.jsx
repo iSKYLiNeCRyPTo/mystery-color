@@ -7,7 +7,7 @@ import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer } from '../lib/answercodes.js';
-import { detectKeyPalette } from '../lib/key.js';
+import { detectKeyPalette, legendPalette } from '../lib/key.js';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
@@ -293,16 +293,30 @@ export default function Editor({ bookId, page }) {
           // (nothing added by hand), switch to the full key.
           const cols = detectLegend(p.pageData, false);
           const near = (a, c) => { const x = hexToRgb(a), y = hexToRgb(c); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) < 48; };
-          if (cols.length > pal.length && pal.every((s) => cols.some((c) => near(s.color, c)))) {
-            pal = paletteFromColors(cols); source = 'upgraded';
+          // Pages read by the older reader on a book drawn right down to its
+          // key got a few grays from the drawing: none of them is in the
+          // real key, and their codes are the starter ones (not typed in).
+          const gray = (h) => { const [r, g, bl] = hexToRgb(h); return Math.max(r, g, bl) - Math.min(r, g, bl) < 18; };
+          const misread = cols.length >= pal.length + 3 && pal.every((s, i) => gray(s.color) && s.code === (CODES[i] ?? String(i + 1)))
+            && pal.filter((s) => cols.some((c) => near(s.color, c))).length <= pal.length / 2;
+          // Same colors with starter codes (A, B, C...) where the key's own
+          // letters differ (lowercase, or skipped letters): use the key's.
+          const starter = pal.every((s, i) => s.code === (CODES[i] ?? String(i + 1)));
+          const read = starter && cols.length === pal.length ? legendPalette(p.pageData, false) : null;
+          const relabel = read?.length === pal.length && pal.every((s, i) => near(s.color, read[i].color)) && read.some((s, i) => s.code !== pal[i].code);
+          if (relabel) {
+            pal = pal.map((s, i) => ({ ...s, code: read[i].code })); source = 'upgraded';
+            dirtyRef.current = true;
+          } else if (misread || (cols.length > pal.length && pal.every((s) => cols.some((c) => near(s.color, c))))) {
+            pal = legendPalette(p.pageData, false); source = 'upgraded';
             dirtyRef.current = true;
           }
         }
         if (!pal?.length) {
           const key = b.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
-          const cols = key.length >= 3 ? [] : detectLegend(p.pageData, b.kind === 'photos');
+          const read = key.length >= 3 ? [] : legendPalette(p.pageData, b.kind === 'photos');
           if (key.length >= 3) { pal = key; source = 'detected'; }
-          else if (cols.length) { pal = paletteFromColors(cols); source = 'detected'; }
+          else if (read.length) { pal = read; source = 'detected'; }
           else { pal = paletteFromColors(FALLBACK_PALETTE); source = 'default'; }
         }
         paletteRef.current = pal;
@@ -689,7 +703,7 @@ export default function Editor({ bookId, page }) {
   const redetect = () => {
     const p = painterRef.current;
     let pal = book?.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
-    if (pal.length < 3) pal = paletteFromColors(detectLegend(p.pageData, book?.kind === 'photos'));
+    if (pal.length < 3) pal = legendPalette(p.pageData, book?.kind === 'photos');
     if (!pal.length) { showToast('No color key found at the bottom of this page.'); return; }
     setPal(pal);
     setPaletteSource('detected');

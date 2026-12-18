@@ -108,7 +108,7 @@ export async function hiResSampler(book, n, workW, workH) {
 
 // ---- difficulty: pages sorted by how many colors their key has ----
 
-const SCAN_VERSION = 4; // 3: key reader finds touching, pale and textured swatches; 4: covers aren't coloring pages
+const SCAN_VERSION = 5; // 3: key reader finds touching, pale and textured swatches; 4: covers aren't coloring pages; 5: a drawing that runs down to the key is no longer read as the key
 const scans = new Map(); // bookId -> promise
 
 /** Pages of a book that still need scanning. */
