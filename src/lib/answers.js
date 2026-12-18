@@ -53,12 +53,123 @@ export function bookAnswers(book) {
   return jobs.get(book.id);
 }
 
+// Which answer picture goes with which page. By default the k-th coloring
+// page gets the k-th picture, but a book can throw that count off (a picture
+// on the first answer page that isn't an answer, a coloring page read as
+// something else): each page's picture is then checked against the page
+// itself (see matchAnswer), and a shift found on one page carries on to the
+// pages after it.
+const mapKey = (bookId) => `${bookId}:answermap`;
+const maps = new Map(); // bookId -> { pages: { n: tile index }, shifts: [[from page, shift]] }
+
+async function answerMap(bookId) {
+  if (!maps.has(bookId)) {
+    const m = await dbGet('thumbs', mapKey(bookId)).catch(() => null);
+    maps.set(bookId, m && m.pages ? m : { pages: {}, shifts: [] });
+  }
+  return maps.get(bookId);
+}
+
+/** Index of the answer picture used for coloring page n, or -1. */
+export async function answerIndex(book, n) {
+  const a = await bookAnswers(book);
+  if (!a) return -1;
+  const k = a.coloring.indexOf(n);
+  if (k < 0) return -1;
+  const m = await answerMap(book.id);
+  if (m.pages[n] != null) return m.pages[n] < a.tiles.length ? m.pages[n] : -1;
+  // the shift found on the nearest page before this one
+  let shift = 0, from = -1;
+  for (const [p, s] of m.shifts) if (p <= n && p > from) { from = p; shift = s; }
+  const i = k + shift;
+  return i >= 0 && i < a.tiles.length ? i : -1;
+}
+
+/**
+ * Settle which answer picture is page n's: index i (chosen by matching, or
+ * by hand with `byHand`). Pages after it that haven't been settled follow
+ * the same shift.
+ */
+export async function setAnswerIndex(book, n, i, byHand = false) {
+  const a = await bookAnswers(book);
+  if (!a) return;
+  const k = a.coloring.indexOf(n);
+  if (k < 0 || i < 0 || i >= a.tiles.length) return;
+  const m = await answerMap(book.id);
+  m.pages[n] = i;
+  if (byHand) (m.hand ||= {})[n] = 1;
+  m.shifts = m.shifts.filter(([p]) => p !== n);
+  m.shifts.push([n, i - k]);
+  await dbPut('thumbs', mapKey(book.id), m).catch(() => {});
+}
+
+/** Has page n's answer picture been settled (checked or picked by hand)? */
+export async function answerSettled(book, n) {
+  const m = await answerMap(book.id);
+  return m.pages[n] != null;
+}
+
+/** How many answer pictures the book has (0 when none). */
+export async function answerCount(book) {
+  const a = await bookAnswers(book);
+  return a ? a.tiles.length : 0;
+}
+
 /** The answer picture for coloring page n: { page, x, y, w, h } or null. */
 export async function answerTile(book, n) {
   const a = await bookAnswers(book);
   if (!a) return null;
+  const i = await answerIndex(book, n);
+  return i >= 0 ? a.tiles[i] : null;
+}
+
+/** Answer picture i of the book as a canvas, about `px` on its long side. */
+export async function answerTileCanvas(book, i, px = 900) {
+  const a = await bookAnswers(book);
+  const t = a?.tiles[i];
+  if (!t) return null;
+  const blob = await dbGet('files', book.id);
+  const doc = await openPdf(book.id, blob);
+  return renderPdfRegion(doc, t.page, t, Math.min(6000, px / Math.max(t.w, t.h, 0.05)));
+}
+
+/**
+ * Check that page n has the right answer picture: try the pictures around
+ * the one it would get, and keep the one that lines up with the page's
+ * shapes clearly best (fit(canvas) gives how well, 0 to 1). Settles the
+ * page either way, so this runs once per page. Returns true if the picture
+ * changed.
+ */
+export async function matchAnswer(book, n, fit, span = 3) {
+  const a = await bookAnswers(book);
+  if (!a || a.coloring.indexOf(n) < 0) return false;
+  if (await answerSettled(book, n)) return false;
+  const cur = await answerIndex(book, n);
   const k = a.coloring.indexOf(n);
-  return k >= 0 && k < a.tiles.length ? a.tiles[k] : null;
+  const mid = cur >= 0 ? cur : Math.min(a.tiles.length - 1, k);
+  const score = new Map();
+  const tryOne = async (i) => {
+    if (i < 0 || i >= a.tiles.length || score.has(i)) return score.get(i) ?? -1;
+    const c = await answerTileCanvas(book, i);
+    let v = -1;
+    try { v = c ? fit(c) : -1; } finally { if (c) c.width = c.height = 0; }
+    score.set(i, v);
+    return v;
+  };
+  const here = await tryOne(mid);
+  // a clear fit: nothing more to look at
+  if (here >= 0.86) { await setAnswerIndex(book, n, mid); return false; }
+  let best = mid, bv = here;
+  for (let d = 1; d <= span; d++) {
+    for (const i of [mid - d, mid + d]) {
+      const v = await tryOne(i);
+      if (v > bv) { bv = v; best = i; }
+    }
+    if (bv >= 0.86 && best !== mid) break;
+  }
+  const pick = best !== mid && bv >= 0.8 && bv - Math.max(0, here) >= 0.06 ? best : mid;
+  await setAnswerIndex(book, n, pick);
+  return pick !== mid;
 }
 
 /**
@@ -83,6 +194,7 @@ export async function answerCanvas(book, n, edge = 0) {
   page.width = page.height = 0;
   return c;
 }
+
 
 const mineKey = (bookId, n) => `${bookId}:answer:${n}`;
 

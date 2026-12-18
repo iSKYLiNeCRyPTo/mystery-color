@@ -504,15 +504,99 @@ export class Painter {
     c.width = this.W;
     c.height = this.H;
     const ctx = c.getContext('2d');
-    const img = ctx.createImageData(this.W, this.H), d = img.data, src = this.cleanGray;
-    const lo = 110, hi = 225;
-    for (let i = 0; i < keep.length; i++) {
-      if (keep[i] !== 2) continue;
-      const s = src[i] <= lo ? 0 : src[i] >= hi ? 255 : ((src[i] - lo) * 255) / (hi - lo);
-      const v = Math.max(0, Math.min(255, Math.round(255 - (255 - s) * k)));
-      d[i * 4 + 3] = 255 - v;
+    const W = this.W, H = this.H;
+    const img = ctx.createImageData(W, H), d = img.data;
+    // A clean solid with a smooth edge (the scan's ragged, speckled edge
+    // is not kept), drawn as strong as the lines.
+    const m = this.solidMask();
+    const top = Math.round(255 * Math.min(1, k));
+    for (let y = 0; y < H; y++) {
+      const y0 = y > 0 ? -W : 0, y1 = y < H - 1 ? W : 0;
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        // 3x3 average: an even, anti-aliased edge
+        const x0 = x > 0 ? -1 : 0, x1 = x < W - 1 ? 1 : 0;
+        let n = 0;
+        for (const dy of [y0, 0, y1]) for (const dx of [x0, 0, x1]) n += m[i + dy + dx];
+        if (n) d[i * 4 + 3] = Math.round((top * n) / 9);
+      }
     }
     ctx.putImageData(img, 0, 0);
+  }
+
+  /**
+   * Solid black print as a clean mask (1 = solid): the print's solid parts,
+   * with their specks and nicks closed, plus the thin slivers of paper
+   * squeezed between a solid and a drawn line. In the scan those slivers are
+   * ragged white bits along a thick black band, which no color can reach;
+   * on a clean page the band is simply black there.
+   */
+  solidMask() {
+    const W = this.W, H = this.H, N = W * H, keep = this.keepKinds(), src = this.cleanGray;
+    const m = new Uint8Array(N);
+    let any = 0;
+    for (let i = 0; i < N; i++) if (keep[i] === 2 && src[i] < 168) { m[i] = 1; any++; }
+    if (!any || !this.trace) return m;
+    const w = this.trace.width || 3;
+    // close the specks and nicks in the print (a pixel or two)
+    {
+      const r = Math.max(1, Math.round(w * 0.4)), t = new Uint8Array(m);
+      dilate(t, W, H, r);
+      const back = new Uint8Array(N);
+      for (let i = 0; i < N; i++) back[i] = t[i] ? 0 : 1;
+      dilate(back, W, H, r);
+      for (let i = 0; i < N; i++) if (!back[i]) m[i] = 1;
+    }
+    // paper: neither drawn line nor solid print
+    const core = this.lineCore();
+    const paper = new Uint8Array(N);
+    for (let i = 0; i < N; i++) paper[i] = (core && core[i]) || keep[i] === 2 || m[i] ? 0 : 1;
+    // the paper that's too thin to color: gone after an opening as wide as a line
+    const r = Math.max(1, Math.ceil(w * 0.65));
+    const op = new Uint8Array(N);
+    for (let i = 0; i < N; i++) op[i] = paper[i] ? 0 : 1;
+    dilate(op, W, H, r);
+    for (let i = 0; i < N; i++) op[i] = op[i] ? 0 : 1;
+    dilate(op, W, H, r);
+    const near = new Uint8Array(m);
+    dilate(near, W, H, Math.ceil(w * 1.5));
+    const thin = new Uint8Array(N);
+    for (let i = 0; i < N; i++) if (paper[i] && !op[i] && near[i]) thin[i] = 1;
+    // each thin piece that touches a solid joins it (not a long thin shape)
+    const maxArea = Math.max(200, Math.round(60 * w * w));
+    const seen = new Uint8Array(N), q = new Int32Array(N);
+    for (let s = 0; s < N; s++) {
+      if (!thin[s] || seen[s]) continue;
+      let qh = 0, qt = 0, touch = false;
+      q[qt++] = s; seen[s] = 1;
+      while (qh < qt) {
+        const i = q[qh++], x = i % W;
+        const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i >= W ? i - W : -1, i < N - W ? i + W : -1];
+        for (const j of nb) {
+          if (j < 0) continue;
+          if (m[j]) touch = true;
+          if (thin[j] && !seen[j]) { seen[j] = 1; q[qt++] = j; }
+        }
+      }
+      if (touch && qt <= maxArea) for (let k = 0; k < qt; k++) m[q[k]] = 1;
+    }
+    // seal the seam with the line: the solid reaches a pixel into the line, and
+    // pinholes boxed in by solid and line go dark too
+    {
+      const g = new Uint8Array(m);
+      dilate(g, W, H, 1);
+      for (let i = 0; i < N; i++) {
+        if (m[i] || !g[i]) continue;
+        if (core && core[i]) { m[i] = 2; continue; }
+        const x = i % W;
+        let shut = 0;
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i >= W ? i - W : -1, i < N - W ? i + W : -1])
+          if (j < 0 || m[j] || (core && core[j])) shut++;
+        if (shut >= 3) m[i] = 2;
+      }
+      for (let i = 0; i < N; i++) if (m[i]) m[i] = 1;
+    }
+    return m;
   }
 
   /** The paint as a mask for hiding the sharp ink (solid black print excluded). */
@@ -654,6 +738,66 @@ export class Painter {
   }
 
   /**
+   * Where a typed number of ink size iw x ih, centered at (cx, cy) in shape
+   * `region`, sits clear of the drawn lines: the nearest spot (within about
+   * half its height) where its box plus a pixel touches no line and stays in
+   * its shape, at full size or a little smaller. { cx, cy, scale }.
+   */
+  fitNumber(cx, cy, iw, ih, region) {
+    const core = this.lineCore(), L = this.part?.label, W = this.W, H = this.H;
+    const keepIt = { cx, cy, scale: 1 };
+    if (!core || !L) return keepIt;
+    // (only go by the shape when the number really sits in it)
+    if (region) {
+      let inIt = 0;
+      for (let y = Math.max(0, Math.round(cy - ih / 2)); y <= Math.min(H - 1, Math.round(cy + ih / 2)); y++) {
+        for (let x = Math.max(0, Math.round(cx - iw / 2)); x <= Math.min(W - 1, Math.round(cx + iw / 2)); x++) if (L[y * W + x] === region) inIt++;
+      }
+      if (inIt < iw * ih * 0.25) region = 0;
+    }
+    const at = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 1 : core[y * W + x] || (region && L[y * W + x] !== region) ? 1 : 0);
+    const R = Math.ceil(ih * 0.6) + 2;
+    const hw0 = Math.ceil(iw / 2) + 1, hh0 = Math.ceil(ih / 2) + 1;
+    const x0 = Math.floor(cx - hw0 - R), y0 = Math.floor(cy - hh0 - R);
+    const ww = 2 * (hw0 + R) + 2, hh = 2 * (hh0 + R) + 2;
+    // blocked pixels around it, summed for quick box counts
+    const S = new Int32Array((ww + 1) * (hh + 1));
+    for (let y = 0; y < hh; y++) {
+      let row = 0;
+      for (let x = 0; x < ww; x++) {
+        row += at(x0 + x, y0 + y);
+        S[(y + 1) * (ww + 1) + x + 1] = S[y * (ww + 1) + x + 1] + row;
+      }
+    }
+    const box = (ax, ay, bx, by) => { // inclusive local coords
+      ax = Math.max(0, ax); ay = Math.max(0, ay); bx = Math.min(ww - 1, bx); by = Math.min(hh - 1, by);
+      if (bx < ax || by < ay) return 1e9;
+      return S[(by + 1) * (ww + 1) + bx + 1] - S[ay * (ww + 1) + bx + 1] - S[(by + 1) * (ww + 1) + ax] + S[ay * (ww + 1) + ax];
+    };
+    const blockedAt = (px, py, hw, hh2) => box(Math.round(px - hw) - x0, Math.round(py - hh2) - y0, Math.round(px + hw) - x0, Math.round(py + hh2) - y0);
+    const here = blockedAt(cx, cy, iw / 2 + 1, ih / 2 + 1);
+    if (!here) return keepIt;
+    let least = null; // too narrow even when smaller: the spot that touches least
+    for (const sc of [1, 0.88, 0.76, 0.66]) {
+      const hw = (iw * sc) / 2 + 1, h2 = (ih * sc) / 2 + 1;
+      let best = null;
+      for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+        const d = dx * dx + dy * dy;
+        if (d > R * R || (best && d >= best.d)) continue;
+        const n = blockedAt(cx + dx, cy + dy, hw, h2);
+        if (!n) best = { d, dx, dy };
+        else if (sc === 0.66) {
+          const v = n * 4 + Math.sqrt(d); // touch the least, without wandering off
+          if (!least || v < least.v) least = { n, v, dx, dy };
+        }
+      }
+      if (best) return { cx: cx + best.dx, cy: cy + best.dy, scale: sc };
+    }
+    if (least && least.n < here) return { cx: cx + least.dx, cy: cy + least.dy, scale: 0.66 };
+    return keepIt;
+  }
+
+  /**
    * Retype the printed numbers that were read with confidence, in a clean
    * font at the same size and place. Anything else stays as printed (cleaned),
    * so a number that might be misread never looks confidently wrong.
@@ -691,10 +835,16 @@ export class Painter {
       const size = (100 * Math.max(4, gh - 2)) / inkH;
       const r = size / 100;
       const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+      const iw = (m.actualBoundingBoxRight + m.actualBoundingBoxLeft) * r, ih = inkH * r;
+      const mid = ((m.actualBoundingBoxRight - m.actualBoundingBoxLeft) * r) / 2; // ink center, from the text's x
+      // A number printed up against a line (thin strips) is moved off it,
+      // and made a little smaller if the strip is too narrow for it.
+      const fit = this.fitNumber(cx, cy, iw, ih, g.region);
+      const f = fit.scale;
       out.push({
-        code: g.code, size, region: g.region,
-        x: cx - ((m.actualBoundingBoxRight - m.actualBoundingBoxLeft) * r) / 2,
-        y: cy + ((m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) * r) / 2,
+        code: g.code, size: size * f, region: g.region,
+        x: fit.cx - mid * f,
+        y: fit.cy + ((m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) * r * f) / 2,
       });
       for (let y = Math.max(0, g.y - 1); y < Math.min(H, g.y + g.h + 1); y++) {
         for (let x = Math.max(0, g.x - 1); x < Math.min(W, g.x + g.w + 1); x++) if (keep[y * W + x] === 1) mask[y * W + x] = 1;
@@ -839,6 +989,11 @@ export class Painter {
     c.width = c.height = 0;
     const m = new Uint8Array(this.W * this.H);
     for (let i = 0; i < m.length; i++) if (d[i * 4 + 3] >= 128) m[i] = 1;
+    // Solid black print is a wall too: a shape never reaches round a solid
+    // piece into the paper on its far side (that left white pockets next to
+    // thick black bands once the shape beside them was filled).
+    const keep = this.trace.keep ? this.keepKinds() : null;
+    if (keep) for (let i = 0; i < m.length; i++) if (keep[i] === 2) m[i] = 1;
     this.coreMask = m; this.coreTrace = this.trace; this.coreHidden = this.hiddenPolys;
     return m;
   }

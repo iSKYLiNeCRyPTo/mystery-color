@@ -69,7 +69,7 @@ function trimWhite(img, bottom) {
  * Returns { code: Int16Array per shape (-1 = unknown), how many read, fit }
  * or null when the answer can't be lined up.
  */
-export function readAnswer(tile, page, palette) {
+export function fitAnswer(tile, page) {
   const TW = tile.width, TH = tile.height;
   const img = tile.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, TW, TH);
   const pic = pictureRect(img);
@@ -211,7 +211,14 @@ export function readAnswer(tile, page, palette) {
     }
   }
   fit = best;
-  // (how well it fits is judged below, by whether shapes come out one color)
+  return { fit, img, td, TW, TH, pic };
+}
+
+export function readAnswer(tile, page, palette) {
+  const F = fitAnswer(tile, page);
+  if (F.fail) return F;
+  const { fit, img, td, TW, TH } = F;
+  const { W, H, label, regions, lineMask } = page;
 
   // The answer's own printed key colors (same order as the page's key);
   // otherwise the page key's colors.

@@ -321,3 +321,5 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .keypick-frame canvas { display: block; width: 100%; height: auto; background: #fff; touch-action: none; cursor: crosshair; border-radius: 6px; }
 .keypick-box { position: absolute; border: 2px solid var(--accent); background: rgba(10, 132, 255, .16); border-radius: 3px; pointer-events: none; }
 .keypick-actions { justify-content: space-between; }
+.answer-step { align-items: center; flex-wrap: wrap; }
+.answer-step small { flex: 1 1 100%; }
