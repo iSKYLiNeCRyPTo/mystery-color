@@ -93,75 +93,179 @@ export function makeBarrier(gray, w, h, threshold, gap) {
  */
 export function detectLegend(img, tolerant = false, frame = null, info = null) {
   // frame: { top, height } when img is only a strip of a taller page
-  // info: optional object that receives { y, med, runs } of the key row found
+  // info: optional object that receives { y, med, runs, y0, y1 } of the key found
+  //
+  // The key is found as a band of swatches, not a single row: a row through
+  // the white digits inside the swatches would cut each one in two, and a
+  // light, textured or tightly packed swatch shouldn't drop out.
   const { width: W, data } = img;
   const top = frame ? frame.top : 0;
   const H = frame ? frame.height : img.height;
-  const thr = tolerant ? 236 : 244;
-  const stdMax = tolerant ? 22 : 10;
-  const minW = 0.012 * W, maxW = 0.08 * W;
-  const y0 = Math.max(0, Math.floor(H * 0.88) - top), y1 = Math.min(img.height - 3, Math.floor(H * 0.995) - 3 - top);
-  const nw = new Uint8Array(W);
-  let best = { score: 0, runs: null };
+  const ya = Math.max(0, Math.floor(H * 0.86) - top), yb = Math.min(img.height, Math.floor(H * 0.997) - top);
+  if (yb - ya < 8) return [];
 
-  for (let y = y0; y < y1; y++) {
-    for (let x = 0; x < W; x++) {
-      let ok = 1;
-      for (let r = 0; r < 3; r++) {
-        const i = ((y + r) * W + x) * 4;
-        if (data[i] + data[i + 1] + data[i + 2] >= thr * 3) { ok = 0; break; }
-      }
-      nw[x] = ok;
-    }
-    let good = [];
-    let x = 0;
+  // Paper brightness: a high percentile of this area's darkest channel.
+  const hist = new Uint32Array(256);
+  for (let y = ya; y < yb; y += 2) for (let x = 0; x < W; x += 2) {
+    const i = (y * W + x) * 4;
+    hist[Math.min(data[i], data[i + 1], data[i + 2])]++;
+  }
+  let tot = 0; for (const v of hist) tot += v;
+  let paper = 255;
+  for (let v = 255, c = 0; v >= 0; v--) { c += hist[v]; if (c >= tot * 0.25) { paper = v; break; } }
+  const dark = Math.min(paper - (tolerant ? 16 : 14), 236);
+  const satMin = tolerant ? 26 : 20;
+  const ink = (i) => {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
+    return mn < dark || mx - mn > satMin;
+  };
+
+  // 1) Rows: how much of each row is covered by swatch-sized runs of ink.
+  const minW = 0.009 * W, maxW = 0.09 * W;
+  const rowScore = new Float32Array(yb);
+  for (let y = ya; y < yb; y++) {
+    let x = 0, sc = 0;
     while (x < W) {
-      if (!nw[x]) { x++; continue; }
+      if (!ink((y * W + x) * 4)) { x++; continue; }
       const s = x;
-      while (x < W && nw[x]) x++;
-      const e = x, w = e - s;
-      if (w < minW || w > maxW) continue;
-      const st = runStats(data, W, y, s, e);
-      if (st.maxStd > stdMax) continue;
-      good.push({ s, e, color: st.mean });
+      while (x < W && ink((y * W + x) * 4)) x++;
+      const w = x - s;
+      if (w >= minW * 0.4 && w <= W * 0.95) sc += w;
     }
-    if (good.length < 3) continue;
-    const widths = good.map((g) => g.e - g.s).sort((a, b) => a - b);
-    const med = widths[widths.length >> 1];
-    good = good.filter((g) => g.e - g.s >= 0.75 * med && g.e - g.s <= 1.33 * med);
-    if (good.length < 3) continue;
-    const score = good.reduce((a, g) => a + g.e - g.s, 0);
-    if (score > best.score) best = { score, runs: good, y, med };
+    rowScore[y] = sc;
   }
-  if (!best.runs) return [];
+  // Smooth over a tall window (a thin frame line or a line of drawing
+  // can't win) and take the best band.
+  const hw = Math.max(2, Math.round(H * 0.004));
+  let bestY = -1, best = 0, acc = 0;
+  for (let y = ya; y < yb; y++) {
+    acc += rowScore[y];
+    if (y - ya >= 2 * hw + 1) acc -= rowScore[y - 2 * hw - 1];
+    if (y - ya >= 2 * hw && acc > best) { best = acc; bestY = y - hw; }
+  }
+  const nW = 2 * hw + 1;
+  if (bestY < 0 || best / nW < W * 0.05) return [];
+  const peak = Math.max(...rowScore.subarray(bestY - hw, bestY + hw + 1));
+  let y0 = bestY, y1 = bestY;
+  while (y0 > ya && rowScore[y0 - 1] >= peak * 0.45) y0--;
+  while (y1 < yb - 1 && rowScore[y1 + 1] >= peak * 0.45) y1++;
+  if (y1 - y0 + 1 < H * 0.006) return [];
+  const bandH = y1 - y0 + 1;
+  if (bandH < 4) return [];
 
-  // Second pass on the winning row with relaxed rules, to pick up swatches
-  // that are very light, very dark or have print texture.
-  const { y, med } = best;
-  const lthr = (thr + 6) * 3;
+  // 2) Columns: share of the band's rows that are ink, and the column's
+  // middle color (a median, so the white digits barely move it).
+  const colInk = new Float32Array(W);
+  const colRGB = new Float32Array(W * 3);
+  const edgeH = Math.max(1, Math.round(bandH * 0.2));
+  const tmp = [new Uint8Array(bandH), new Uint8Array(bandH), new Uint8Array(bandH)];
   for (let x = 0; x < W; x++) {
-    let ok = 1;
-    for (let r = 0; r < 3; r++) {
-      const i = ((y + r) * W + x) * 4;
-      if (data[i] + data[i + 1] + data[i + 2] >= lthr) { ok = 0; break; }
+    let n = 0, ne = 0;
+    for (let y = y0; y <= y1; y++) {
+      const i = (y * W + x) * 4, j = y - y0;
+      // only the swatch's top and bottom edges: the digits never reach them
+      if (j < edgeH || j > bandH - 1 - edgeH) { ne++; if (ink(i)) n++; }
+      tmp[0][j] = data[i]; tmp[1][j] = data[i + 1]; tmp[2][j] = data[i + 2];
     }
-    nw[x] = ok;
+    colInk[x] = n / ne;
+    for (let c = 0; c < 3; c++) {
+      const e = [...tmp[c].subarray(0, edgeH), ...tmp[c].subarray(bandH - edgeH)].sort((a, b) => a - b);
+      colRGB[x * 3 + c] = e[e.length >> 1];
+    }
   }
-  const relaxed = [];
+  const win = (a, b) => { // mean color of columns a..b and its largest step
+    const m = [0, 0, 0];
+    for (let k = a; k <= b; k++) for (let c = 0; c < 3; c++) m[c] += colRGB[k * 3 + c];
+    for (let c = 0; c < 3; c++) m[c] /= b - a + 1;
+    let dev = 0;
+    for (let k = a; k <= b; k++) dev = Math.max(dev, Math.hypot(colRGB[k * 3] - m[0], colRGB[k * 3 + 1] - m[1], colRGB[k * 3 + 2] - m[2]));
+    return { m, dev };
+  };
+  const L = Math.max(3, Math.round(W * 0.003));
+
+  // 3) Spans of solid columns, split where the color steps from one steady
+  // color to another (swatches that touch).
+  const spans = [];
   let x = 0;
   while (x < W) {
-    if (!nw[x]) { x++; continue; }
-    const s = x;
-    while (x < W && nw[x]) x++;
-    const e = x, w = e - s;
-    if (w < 0.75 * med || w > 1.33 * med) continue;
-    const st = runStats(data, W, y, s, e);
-    if (st.maxStd > stdMax * 3) continue;
-    relaxed.push({ s, e, color: st.mean });
+    if (colInk[x] < 0.55) { x++; continue; }
+    let s = x;
+    while (x < W && colInk[x] >= 0.55) {
+      if (x - s >= L + 1 && x + L + 1 < W && colInk[x + L + 1] >= 0.55) {
+        const l = win(x - L - 1, x - 2), r = win(x + 2, x + L + 1);
+        const d = Math.hypot(l.m[0] - r.m[0], l.m[1] - r.m[1], l.m[2] - r.m[2]);
+        if (d > 30 && l.dev < 14 && r.dev < 14) {
+          spans.push({ s, e: x });
+          s = x + 1; x += L;
+          continue;
+        }
+      }
+      x++;
+    }
+    spans.push({ s, e: x });
   }
-  const runs = relaxed.length >= best.runs.length ? relaxed : best.runs;
-  if (info) Object.assign(info, { y: y + top, med, runs });
-  return runs.map((g) => rgbToHex(...g.color));
+  let cand = spans.filter((g) => g.e - g.s >= minW * 0.4 && g.e - g.s <= maxW);
+  if (cand.length < 3) return [];
+  let med = [...cand.map((g) => g.e - g.s)].sort((a, b) => a - b)[cand.length >> 1];
+  // Two touching halves (a split at a digit) make one swatch.
+  const joined = [];
+  for (let i = 0; i < cand.length; i++) {
+    const g = cand[i], h = cand[i + 1];
+    if (h && h.s - g.e <= 2 && g.e - g.s < 0.75 * med && h.e - h.s < 0.75 * med && h.e - g.s <= 1.3 * med) {
+      joined.push({ s: g.s, e: h.e }); i++;
+    } else joined.push(g);
+  }
+  cand = joined.filter((g) => g.e - g.s >= minW);
+  if (cand.length < 3) return [];
+  med = [...cand.map((g) => g.e - g.s)].sort((a, b) => a - b)[cand.length >> 1];
+  // Touching swatches of near colors come out as one piece two or three
+  // swatches wide: the key is evenly spaced, so cut it into equal parts.
+  cand = cand.flatMap((g) => {
+    const w = g.e - g.s, k = Math.round(w / med);
+    if (k < 2 || k > 4 || Math.abs(w - k * med) > 0.15 * med * k) return [g];
+    return Array.from({ length: k }, (_, i) => ({ s: Math.round(g.s + (w * i) / k), e: Math.round(g.s + (w * (i + 1)) / k) }));
+  }).filter((g) => g.e - g.s <= maxW);
+  cand = cand.filter((g) => g.e - g.s >= 0.6 * med && g.e - g.s <= 1.5 * med);
+
+  // 4) Each swatch: filled box, one color (digits and print texture allowed).
+  const runs = [];
+  for (const g of cand) {
+    const m = Math.max(1, Math.floor((g.e - g.s) * 0.12)), mv = Math.max(1, Math.floor(bandH * 0.12));
+    const px = [];
+    let n = 0, k = 0;
+    for (let y = y0 + mv; y <= y1 - mv; y++) for (let xx = g.s + m; xx < g.e - m; xx++) {
+      const i = (y * W + xx) * 4;
+      n++;
+      if (ink(i)) { k++; px.push(data[i], data[i + 1], data[i + 2]); }
+    }
+    if (!n || k / n < 0.5) continue; // a letter or the page number, not a swatch
+    const cnt = px.length / 3;
+    const med3 = [0, 1, 2].map((c) => {
+      const v = new Uint8Array(cnt);
+      for (let j = 0; j < cnt; j++) v[j] = px[j * 3 + c];
+      v.sort();
+      return v[cnt >> 1];
+    });
+    // spread: share of the ink pixels close to the middle color
+    let near = 0;
+    for (let j = 0; j < cnt; j++) {
+      if (Math.abs(px[j * 3] - med3[0]) + Math.abs(px[j * 3 + 1] - med3[1]) + Math.abs(px[j * 3 + 2] - med3[2]) < 90) near++;
+    }
+    if (near / cnt < 0.6) continue; // a bit of drawing, not one flat color
+    runs.push({ s: g.s, e: g.e, color: med3 });
+  }
+  if (runs.length < 3) return [];
+  // The key is one row of evenly spaced swatches: drop strays far off it.
+  const kept = [runs[0]];
+  for (let i = 1; i < runs.length; i++) {
+    const gap = runs[i].s - runs[i - 1].e;
+    if (gap > med * 4 && i === runs.length - 1) continue;
+    kept.push(runs[i]);
+  }
+  const yMid = Math.round((y0 + y1) / 2);
+  if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top });
+  return kept.map((g) => rgbToHex(...g.color));
 }
 
 function runStats(data, W, y, s, e) {

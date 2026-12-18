@@ -28,7 +28,7 @@ export default function App() {
   }, []);
 
   switch (route.view) {
-    case 'editor': return <Editor bookId={route.bookId} page={route.page} />;
+    case 'editor': return <Editor key={`${route.bookId}:${route.page}`} bookId={route.bookId} page={route.page} />;
     case 'book': return <BookView key={route.bookId} bookId={route.bookId} />;
     case 'photo': return <PhotoImport key={route.bookId || 'new'} bookId={route.bookId} />;
     default: return <Library />;

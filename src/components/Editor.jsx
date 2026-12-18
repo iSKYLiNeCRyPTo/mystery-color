@@ -286,6 +286,17 @@ export default function Editor({ bookId, page }) {
 
         let pal = prog?.palette;
         let source = 'saved';
+        if (pal?.length && b.kind !== 'photos') {
+          // Pages saved before the key reader caught every swatch: if the
+          // key now shows more colors and the saved ones are all among them
+          // (nothing added by hand), switch to the full key.
+          const cols = detectLegend(p.pageData, false);
+          const near = (a, c) => { const x = hexToRgb(a), y = hexToRgb(c); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) < 48; };
+          if (cols.length > pal.length && pal.every((s) => cols.some((c) => near(s.color, c)))) {
+            pal = paletteFromColors(cols); source = 'upgraded';
+            dirtyRef.current = true;
+          }
+        }
         if (!pal?.length) {
           const key = b.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
           const cols = key.length >= 3 ? [] : detectLegend(p.pageData, b.kind === 'photos');
@@ -304,6 +315,7 @@ export default function Editor({ bookId, page }) {
           showToast('Tap a shape to fill it, or switch to Brush to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
           markHintSeen();
         } else if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
+        else if (source === 'upgraded') showToast(`Updated the colors: this page's key has ${pal.length}.`);
         else if (source === 'default') showToast('No color key found on this page, using a starter palette.');
       } catch (e) {
         console.error(e);
@@ -909,7 +921,7 @@ export default function Editor({ bookId, page }) {
           <p className="muted small">
             Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
             A ✓ on a swatch means every shape with that number is colored.
-            Palette: {paletteSource === 'detected' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
+            Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
           </p>
           <p className="muted small">Version {__BUILD__}</p>
         </div>

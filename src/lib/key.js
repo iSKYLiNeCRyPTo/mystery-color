@@ -373,17 +373,19 @@ export function keyTop(img, photo = false) {
     return strip.length >= 3 ? Math.min(...strip.map((b) => b.y)) : null;
   }
   const { width: W, data } = img;
-  let top = info.y;
+  // Start at the top of the key band and follow each swatch up near its
+  // side (away from the digit) in case the key is printed a little tilted.
+  let top = info.y0 ?? info.y;
   for (const r of info.runs) {
-    const x = (r.s + r.e) >> 1;
-    let y = info.y;
+    const x = Math.min(r.e - 1, r.s + Math.max(2, ((r.e - r.s) * 0.15) | 0));
+    let y = info.y0 ?? info.y;
     while (y > 0) {
       const i = ((y - 1) * W + x) * 4;
       if (data[i] + data[i + 1] + data[i + 2] >= 236 * 3) break;
       y--;
-      if (info.y - y > info.med * 3) break; // not a swatch (ran into the drawing)
+      if ((info.y0 ?? info.y) - y > info.med * 0.6) break; // not a swatch (ran into the drawing)
     }
-    if (info.y - y <= info.med * 3) top = Math.min(top, y);
+    if ((info.y0 ?? info.y) - y <= info.med * 0.6) top = Math.min(top, y);
   }
   return top;
 }
