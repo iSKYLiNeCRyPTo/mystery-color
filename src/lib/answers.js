@@ -74,10 +74,10 @@ async function answerMap(bookId) {
 export async function answerIndex(book, n) {
   const a = await bookAnswers(book);
   if (!a) return -1;
-  const k = a.coloring.indexOf(n);
-  if (k < 0) return -1;
   const m = await answerMap(book.id);
   if (m.pages[n] != null) return m.pages[n] < a.tiles.length ? m.pages[n] : -1;
+  const k = a.coloring.indexOf(n);
+  if (k < 0) return -1;
   // the shift found on the nearest page before this one
   let shift = 0, from = -1;
   for (const [p, s] of m.shifts) if (p <= n && p > from) { from = p; shift = s; }
@@ -94,12 +94,13 @@ export async function setAnswerIndex(book, n, i, byHand = false) {
   const a = await bookAnswers(book);
   if (!a) return;
   const k = a.coloring.indexOf(n);
-  if (k < 0 || i < 0 || i >= a.tiles.length) return;
+  if (i < 0 || i >= a.tiles.length) return;
   const m = await answerMap(book.id);
   m.pages[n] = i;
   if (byHand) (m.hand ||= {})[n] = 1;
   m.shifts = m.shifts.filter(([p]) => p !== n);
-  m.shifts.push([n, i - k]);
+  // (a page that wasn't counted as a coloring page keeps its pick to itself)
+  if (k >= 0) m.shifts.push([n, i - k]);
   await dbPut('thumbs', mapKey(book.id), m).catch(() => {});
 }
 
