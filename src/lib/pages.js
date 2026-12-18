@@ -108,7 +108,7 @@ export async function hiResSampler(book, n, workW, workH) {
 
 // ---- difficulty: pages sorted by how many colors their key has ----
 
-const SCAN_VERSION = 3; // 3: key reader finds touching, pale and textured swatches
+const SCAN_VERSION = 4; // 3: key reader finds touching, pale and textured swatches; 4: covers aren't coloring pages
 const scans = new Map(); // bookId -> promise
 
 /** Pages of a book that still need scanning. */
@@ -178,13 +178,17 @@ export function scanBook(bookId, onProgress) {
   return p;
 }
 
+/** A book's page facts from the current scan (empty until it's rescanned). */
+export const pageFacts = (book) => (book.scanV === SCAN_VERSION ? book.pageInfo || {} : {});
+
 /** Fixed difficulty levels by number of colors in the page's key. */
 export const LEVEL_RANGES = { easy: '1–8', medium: '9–16', hard: '17+' };
 export const levelOf = (colors) => (colors <= 8 ? 'easy' : colors <= 16 ? 'medium' : 'hard');
 
 /** A book's coloring pages with their color counts, and the fixed levels. */
 export function difficultyOf(book) {
-  const info = book.pageInfo || {};
+  // Counts from an older scan aren't shown; the rescan fills them in.
+  const info = book.scanV === SCAN_VERSION ? book.pageInfo || {} : {};
   const pages = Object.entries(info)
     .filter(([, v]) => v.coloring)
     .map(([n, v]) => ({ page: Number(n), colors: v.colors }));

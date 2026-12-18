@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { dbGet, dbKeys, dbPut, deleteBook } from '../lib/db.js';
 import { closePdf } from '../lib/pdf.js';
-import { pageKey, scanBook, needsScan, difficultyOf, isColoringPage } from '../lib/pages.js';
+import { pageKey, scanBook, needsScan, difficultyOf, isColoringPage, pageFacts } from '../lib/pages.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -79,7 +79,7 @@ export default function BookView({ bookId }) {
   if (!book) return <div className="screen center"><span className="spinner" /></div>;
 
   const diff = difficultyOf(book);
-  const info = book.pageInfo || {};
+  const info = pageFacts(book);
   const all = Array.from({ length: book.pageCount }, (_, i) => i + 1);
   const coloring = all.filter((n) => isColoringPage(book, n));
   const other = all.filter((n) => !isColoringPage(book, n));

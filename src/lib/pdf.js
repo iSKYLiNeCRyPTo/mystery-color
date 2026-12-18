@@ -166,12 +166,19 @@ export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThu
     const tctx = t.getContext('2d', { willReadFrequently: true });
     tctx.fillStyle = '#fff'; tctx.fillRect(0, 0, t.width, t.height);
     await page.render({ canvasContext: tctx, viewport: tvp }).promise;
-    const colorful = colorfulShare(tctx.getImageData(0, 0, t.width, t.height));
+    const tdata = tctx.getImageData(0, 0, t.width, t.height);
+    const colorful = colorfulShare(tdata);
+    // A coloring page is mostly white paper; a cover or a picture isn't.
+    let white = 0;
+    for (let i = 0; i < tdata.data.length; i += 4) {
+      if (Math.min(tdata.data[i], tdata.data[i + 1], tdata.data[i + 2]) > 215) white++;
+    }
+    const whiteShare = white / (tdata.data.length / 4);
     const thumb = await makeThumb(t, 300);
     t.width = t.height = 0;
 
     let colors = 0, lineShare = 0;
-    if (colorful < 0.05) {
+    if (colorful < 0.05 && whiteShare > 0.6) {
       const s = 2800 / Math.max(vp1.width, vp1.height);
       const vp = page.getViewport({ scale: s });
       const fullH = Math.round(vp.height), top = Math.floor(fullH * 0.85);
@@ -196,7 +203,7 @@ export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThu
       lineShare = total ? lines / total : 0;
       c.width = c.height = 0;
     }
-    return { colors, coloring: colorful < 0.05 && colors >= 3 && lineShare > 0.06, thumb };
+    return { colors, coloring: colorful < 0.05 && whiteShare > 0.6 && colors >= 3 && lineShare > 0.06, thumb };
   } finally {
     page.cleanup();
   }
