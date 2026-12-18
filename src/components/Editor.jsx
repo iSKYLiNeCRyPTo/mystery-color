@@ -635,6 +635,7 @@ export default function Editor({ bookId, page }) {
         }
       }
       const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
+      if (split && p.seamsAdded) p.updateLines(); // the gaps are drawn closed
       const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
       if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
@@ -672,6 +673,10 @@ export default function Editor({ bookId, page }) {
       p.useAnalysis(an);
       const touched = p.useTouchMarks(an); // numbers the redraw had drawn as line
       if (window.__mc) window.__mc.lastTouched = touched;
+      // every edge between two shapes gets a drawn line over it
+      const sealed = p.sealSeams();
+      if (sealed) p.updateLines();
+      if (window.__mc) window.__mc.lastSealed = sealed;
       if (p.trace) {
         // clearly read numbers, in a clean font; the rest as printed
         const sure = confidentGlyphs(an, paletteRef.current);
