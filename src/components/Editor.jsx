@@ -9,6 +9,7 @@ import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas } from
 import { readAnswer, settleWithAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox } from '../lib/key.js';
 import KeyPicker from './KeyPicker.jsx';
+import SpotsLeft from './SpotsLeft.jsx';
 import {
   detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
@@ -782,6 +783,7 @@ export default function Editor({ bookId, page }) {
   const saveLabel = { saved: 'Saved', saving: 'Saving…', unsaved: 'Edited', error: 'Save failed' }[saveState];
   const pctLabel = pct > 0 && pct < 0.01 ? '<1%' : `${Math.min(100, Math.floor(pct * 100))}%`;
   const done = pct >= DONE_AT;
+  const pickedSwatch = palette.find((s) => s.color.toLowerCase() === color.toLowerCase());
 
   return (
     <div className="editor">
@@ -859,6 +861,10 @@ export default function Editor({ bookId, page }) {
           <Icon.redo />
         </button>
       </div>
+
+      {!smooth && !editPalette && pickedSwatch && (
+        <SpotsLeft painter={p} statusRef={statusRef} code={pickedSwatch.code} color={pickedSwatch.color} left={codeInfo?.remaining[pickedSwatch.code] || 0} />
+      )}
 
       <footer className="palette-bar">
         {settings && (

@@ -321,3 +321,10 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .keypick-frame canvas { display: block; width: 100%; height: auto; background: #fff; touch-action: none; cursor: crosshair; border-radius: 6px; }
 .keypick-box { position: absolute; border: 2px solid var(--accent); background: rgba(10, 132, 255, .16); border-radius: 3px; pointer-events: none; }
 .keypick-actions { justify-content: space-between; }
+
+/* "7 left · Next" for the picked color: jumps to the next spot still to color. */
+.spots-left { position: absolute; right: 16px; bottom: calc(var(--safe-b) + 102px); z-index: 4; display: flex; align-items: center; gap: 7px; height: 48px; padding: 0 8px 0 14px; border: 0; border-radius: 24px; background: rgba(44, 44, 46, .94); color: #fff; font-size: 15px; box-shadow: 0 6px 22px rgba(0, 0, 0, .5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.spots-left b { font-size: 18px; }
+.spots-dot { width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35); flex: none; }
+.spots-next { margin-left: 4px; padding: 7px 12px; border-radius: 16px; background: var(--accent); font-weight: 700; font-size: 14px; }
+.spots-left:active { transform: scale(.96); }
