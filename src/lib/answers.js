@@ -5,11 +5,11 @@
 // reading each shape's real color).
 
 import { dbGet, dbPut, dbDel } from './db.js';
-import { loadPageCanvas, isColoringPage } from './pages.js';
+import { loadPageCanvas, isColoringPage, needsScan } from './pages.js';
 import { openPdf, renderPdfRegion } from './pdf.js';
 import { canvasToBlob, fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper } from './imageproc.js';
 
-const ANSWERS_VERSION = 3;
+const ANSWERS_VERSION = 4; // 4: answers anywhere after the first coloring page, one per page, wide pictures
 const DETECT_EDGE = 1000;  // long edge used to find the pictures on an answer page
 const SHOW_EDGE = 3000;    // long edge an answer page is drawn at for showing one picture
 
@@ -26,6 +26,9 @@ const jobs = new Map(); // bookId -> promise of the answer list
  */
 export function bookAnswers(book) {
   if (book.kind !== 'pdf' || !book.pageInfo) return Promise.resolve(null);
+  // Until every page has been sorted, which pages are coloring pages isn't
+  // known: don't look yet (and don't remember "none").
+  if (needsScan(book)) return Promise.resolve(null);
   if (!jobs.has(book.id)) {
     const p = (async () => {
       const coloring = [];
@@ -34,17 +37,35 @@ export function bookAnswers(book) {
       const sig = `${ANSWERS_VERSION}:${coloring.length}:${coloring[0]}:${coloring[coloring.length - 1]}`;
       const cached = await dbGet('thumbs', key(book.id)).catch(() => null);
       if (cached?.sig === sig) return cached.tiles ? { tiles: cached.tiles, coloring } : null;
-      const tiles = [];
-      const last = coloring[coloring.length - 1];
-      for (let n = last + 1; n <= book.pageCount; n++) {
-        const info = book.pageInfo[n];
-        if (!info || info.coloring) continue;
-        const c = await loadPageCanvas(book, n, DETECT_EDGE);
-        try {
-          for (const t of findTiles(c)) tiles.push({ page: n, ...t });
-        } finally { c.width = c.height = 0; }
-      }
-      const ok = tiles.length >= Math.min(4, coloring.length);
+      // Usually the answers follow the last coloring page. But a page after
+      // them can look like a coloring page (an ad, a notes page), so when
+      // nothing turns up there, look at every other page after the first
+      // coloring page too.
+      const first = coloring[0], last = coloring[coloring.length - 1];
+      const read = async (from, to) => {
+        const found = [];
+        for (let n = from; n <= to; n++) {
+          const info = book.pageInfo[n];
+          if (!info || info.coloring || n === book.pageCount) continue; // the last page is the back cover
+          const c = await loadPageCanvas(book, n, DETECT_EDGE);
+          try {
+            const t = findTiles(c);
+            if (t.length) found.push({ page: n, tiles: t });
+          } finally { c.width = c.height = 0; }
+        }
+        return found;
+      };
+      const pick = (found) => {
+        // Pages with several pictures are answer pages for sure; a page with
+        // one picture counts only in a run of them (one answer per page).
+        const multi = found.filter((f) => f.tiles.length >= 2);
+        const use = multi.length ? multi : found.length >= 4 ? found : [];
+        return use.flatMap((f) => f.tiles.map((t) => ({ page: f.page, ...t })));
+      };
+      const enough = (t) => t.length >= Math.min(4, coloring.length);
+      let tiles = pick(await read(last + 1, book.pageCount));
+      if (!enough(tiles)) tiles = pick(await read(first + 1, book.pageCount));
+      const ok = enough(tiles);
       await dbPut('thumbs', key(book.id), { sig, tiles: ok ? tiles : null }).catch(() => {});
       return ok ? { tiles, coloring } : null;
     })().catch((e) => { console.warn('Could not read the answer pages', e); jobs.delete(book.id); return null; });
@@ -306,9 +327,11 @@ function findTiles(canvas) {
       const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
       if (x1 < 0 || n < bw * bh * 0.3) continue;
       const a = bw / bh;
-      if (a < 0.45 || a > 1.1) continue;
+      if (a < 0.45 || a > 1.7) continue;
       out.push({ x: (x0 * S) / W, y: (y0 * S) / H, w: (bw * S) / W, h: (bh * S) / H });
     }
   }
-  return out.length >= 2 ? out : [];
+  // one picture alone has to be a big one (a whole answer page)
+  if (out.length === 1 && out[0].w * out[0].h < 0.3) return [];
+  return out;
 }
