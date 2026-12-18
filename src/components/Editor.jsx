@@ -7,7 +7,8 @@ import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer } from '../lib/answercodes.js';
-import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox } from '../lib/key.js';
+import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes } from '../lib/key.js';
+import { readSmallPage } from '../lib/keyread.js';
 import KeyPicker from './KeyPicker.jsx';
 import SpotsLeft from './SpotsLeft.jsx';
 import {
@@ -573,8 +574,13 @@ export default function Editor({ bookId, page }) {
         if (srcPx < 7.5) {
           for (const g of an.glyphs) { g.tpl = null; g.ruled = true; }
           an.tooSmall = true;
-          if (window.__mc) window.__mc.lastTooSmall = srcPx;
-          showToast('The numbers in this image are too small to read for sure, so they stay as printed. A larger copy of the page gives clear numbers.', 6500);
+          // The clearest ones can still be read against the key's own lettering.
+          let byKey = 0;
+          try { byKey = readSmallPage(p, an, keyBoxes, paletteRef.current.length, info.srcScale); } catch (e) { console.warn('Reading small numbers from the key failed', e); }
+          if (window.__mc) { window.__mc.lastTooSmall = srcPx; window.__mc.lastByKey = byKey; }
+          showToast(byKey
+            ? `The numbers in this image are very small. ${byKey} clear ones were read from the color key; the rest stay as printed. A larger copy of the page gives clear numbers.`
+            : 'The numbers in this image are too small to read for sure, so they stay as printed. A larger copy of the page gives clear numbers.', 6500);
         }
       }
       const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
