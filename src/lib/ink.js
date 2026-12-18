@@ -199,7 +199,7 @@ const meets = (b, v, pad) => b.x1 >= v.x0 - pad && b.x0 <= v.x1 + pad && b.y1 >=
  * the screen. vis = visible page rectangle { x0, y0, x1, y1 }.
  *   marks: outlines to fill (already filtered for hiding), tone: CSS color
  */
-export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, markTone, lineTone }) {
+export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, markTone, lineTone, segVis = null }) {
   const pad = (trace?.width || 2) * 2;
   // kept print
   ctx.fillStyle = markTone;
@@ -223,15 +223,28 @@ export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, m
     for (const g of tiles) {
       if (!meets(g.box, vis, pad)) continue;
       const q = g.polys;
-      for (let k = 0; k < q.length; k += 2) {
-        const a = q[k], b = q[k + 1];
-        // a smooth curve through the midpoints, bending at each traced point
+      // a smooth curve through the midpoints, bending at each traced point
+      const run = (a, b) => {
         ctx.moveTo(p[a * 2], p[a * 2 + 1]);
-        if (b - a === 2) { ctx.lineTo(p[a * 2 + 2], p[a * 2 + 3]); continue; }
+        if (b - a === 2) { ctx.lineTo(p[a * 2 + 2], p[a * 2 + 3]); return; }
         for (let j = a + 1; j < b - 1; j++) {
           ctx.quadraticCurveTo(p[j * 2], p[j * 2 + 1], (p[j * 2] + p[j * 2 + 2]) / 2, (p[j * 2 + 1] + p[j * 2 + 3]) / 2);
         }
         ctx.lineTo(p[(b - 1) * 2], p[(b - 1) * 2 + 1]);
+      };
+      for (let k = 0; k < q.length; k += 2) {
+        const a = q[k], b = q[k + 1];
+        if (!segVis) { run(a, b); continue; }
+        // only the stretches still shown (segment j joins points j and j + 1)
+        let j = a;
+        while (j < b - 1) {
+          while (j < b - 1 && !segVis[j]) j++;
+          if (j >= b - 1) break;
+          let e = j;
+          while (e < b - 1 && segVis[e]) e++;
+          run(j, e + 1);
+          j = e;
+        }
       }
     }
     ctx.stroke();

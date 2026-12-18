@@ -759,6 +759,7 @@ export default function Editor({ bookId, page }) {
           <canvas ref={colorRef} className="layer paint" />
           <canvas className="layer focus-layer" width="1" height="1" />
           <canvas ref={lineRef} className="layer lines" />
+          <canvas className="layer outline-layer" width="1" height="1" />
           <canvas className="layer solids-layer" width="1" height="1" />
           <div className="layer grain-layer" />
           <canvas ref={smoothRef} className="layer smooth-layer" />

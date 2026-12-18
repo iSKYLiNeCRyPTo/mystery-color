@@ -42,7 +42,7 @@ export function markerTile() {
       band /= tot; // -1..1
       // grain: averaged with its neighbours (wrapping), so it isn't pixel noise
       const n = (noise[y * S + x] * 2 + noise[y * S + ((x + 1) % S)] + noise[((y + 1) % S) * S + x]) / 4;
-      const v = 128 + band * 9 + n * 10;
+      const v = 128 + band * 15 + n * 16;
       const o = (y * S + x) * 4;
       d[o] = d[o + 1] = d[o + 2] = Math.round(v); d[o + 3] = 255;
     }
@@ -106,6 +106,9 @@ export class Painter {
     this.inkGeo = null;
     // Print that paint never covers (solid black areas), drawn above the paint.
     this.solidsCanvas = stage.querySelector('.solids-layer');
+    // The lines over the paint: each line stays until both shapes it divides are colored.
+    this.outlineCanvas = stage.querySelector('.outline-layer');
+    this.paintVer = 0;
     this.grainLayer = stage.querySelector('.grain-layer');
     this.anim = null;
     this.bind();
@@ -137,6 +140,7 @@ export class Painter {
     for (const c of [this.backup, this.strokeC]) if (c) { c.width = 0; c.height = 0; }
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.inkRaf);
+    cancelAnimationFrame(this.outlineRaf);
     clearTimeout(this.inkTimer);
     this.inkGeo = null;
     if (this.inkCanvas) { this.inkCanvas.width = this.inkCanvas.height = 0; }
@@ -232,6 +236,9 @@ export class Painter {
     this.solidsSig = null;
     this.coverC = null;
     this.coverDirty = true;
+    this.segVis = null;
+    this.lineOnly = null;
+    this.paintVer++;
     const fc = this.focusCanvas || (this.focusCanvas = this.stage.querySelector('.focus-layer'));
     if (fc) { fc.width = 1; fc.height = 1; }
     // Fills stop at the redrawn lines (and at the printed marks, as before).
@@ -281,7 +288,7 @@ export class Painter {
   }
 
   /** Draw the redrawn lines on a canvas (for the barrier or for the screen). */
-  strokeTrace(ctx, style) {
+  strokeTrace(ctx, style, segVis = null) {
     const { coords: p, starts, width } = this.trace;
     ctx.save();
     ctx.lineWidth = width;
@@ -293,8 +300,18 @@ export class Painter {
     for (let k = 0; k < starts.length - 1; k++) {
       const a = starts[k], b = starts[k + 1];
       if (b - a < 2 || (hidden && hidden.has(k))) continue;
-      ctx.moveTo(p[a * 2], p[a * 2 + 1]);
-      for (let j = a + 1; j < b; j++) ctx.lineTo(p[j * 2], p[j * 2 + 1]);
+      if (!segVis) {
+        ctx.moveTo(p[a * 2], p[a * 2 + 1]);
+        for (let j = a + 1; j < b; j++) ctx.lineTo(p[j * 2], p[j * 2 + 1]);
+        continue;
+      }
+      // only the stretches still shown (segment j joins points j and j + 1)
+      let on = false;
+      for (let j = a; j < b - 1; j++) {
+        if (!segVis[j]) { on = false; continue; }
+        if (!on) { ctx.moveTo(p[j * 2], p[j * 2 + 1]); on = true; }
+        ctx.lineTo(p[j * 2 + 2], p[j * 2 + 3]);
+      }
     }
     ctx.stroke();
     ctx.restore();
@@ -334,7 +351,69 @@ export class Painter {
     this.drawLines();
     this.drawSolids();
     this.coverDirty = true;
+    this.outlineDirty = true;
+    this.drawOutline();
     this.requestInk();
+  }
+
+  /**
+   * Which stretches of the redrawn lines still show: a line disappears once
+   * the shapes on both sides of it are colored (the colors meet there), and
+   * stays, whole and crisp, next to a shape still to color.
+   * Returns a flag per traced point: segment j (point j to j + 1) shows.
+   */
+  lineVis() {
+    if (this.segVis && this.segVer === this.paintVer && this.segTrace === this.trace) return this.segVis;
+    const { coords: p, starts, width } = this.trace;
+    const W = this.W, H = this.H;
+    const a = this.cctx.getImageData(0, 0, W, H).data;
+    const vis = this.segVis && this.segVis.length === p.length / 2 ? this.segVis : new Uint8Array(p.length / 2);
+    const off = width / 2 + 1.5;
+    const painted = (x, y) => {
+      const xi = Math.round(x), yi = Math.round(y);
+      return xi >= 0 && yi >= 0 && xi < W && yi < H && a[(yi * W + xi) * 4 + 3] >= 128;
+    };
+    for (let k = 0; k < starts.length - 1; k++) {
+      const s0 = starts[k], s1 = starts[k + 1];
+      for (let j = s0; j < s1 - 1; j++) {
+        const x0 = p[j * 2], y0 = p[j * 2 + 1], x1 = p[j * 2 + 2], y1 = p[j * 2 + 3];
+        const len = Math.hypot(x1 - x0, y1 - y0);
+        if (len < 1e-6) { vis[j] = 1; continue; }
+        const nx = (y0 - y1) / len, ny = (x1 - x0) / len, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        vis[j] = painted(mx + nx * off, my + ny * off) && painted(mx - nx * off, my - ny * off) ? 0 : 1;
+      }
+    }
+    this.segVis = vis;
+    this.segVer = this.paintVer;
+    this.segTrace = this.trace;
+    return vis;
+  }
+
+  /** The lines over the paint, at page resolution (shown while the view moves). */
+  drawOutline() {
+    const c = this.outlineCanvas;
+    if (!c) return;
+    const on = this.coverOn() && !this.settings.showOriginal;
+    this.stage.classList.toggle('outlined', on);
+    if (!on) { c.width = 1; c.height = 1; this.outlineDirty = false; return; }
+    if (c.width !== this.W || c.height !== this.H) { c.width = this.W; c.height = this.H; }
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, this.W, this.H);
+    const k = this.photo ? this.settings.lineStrength * 0.3 : this.settings.lineStrength / 2.2;
+    const tone = Math.max(0, Math.min(200, Math.round(255 - 235 * k)));
+    this.strokeTrace(ctx, `rgb(${tone},${tone},${tone})`, this.lineVis());
+    this.outlineDirty = false;
+  }
+
+  /** The redrawn lines as a mask (to leave them alone while paint goes on). */
+  lineOnlyMask() {
+    if (this.lineOnly && this.lineOnlyTrace === this.trace && this.lineOnlyHidden === this.hiddenPolys) return this.lineOnly;
+    const c = this.lineOnly || (this.lineOnly = makeCanvas(1, 1));
+    c.width = this.W; c.height = this.H;
+    this.strokeTrace(c.getContext('2d'), '#000');
+    this.lineOnlyTrace = this.trace;
+    this.lineOnlyHidden = this.hiddenPolys;
+    return c;
   }
 
   /**
@@ -402,7 +481,12 @@ export class Painter {
   /** The paint changed: the ink over it is redrawn to match. */
   paintChanged() {
     this.coverDirty = true;
-    if (this.coverOn()) this.requestInk();
+    this.paintVer++;
+    if (!this.coverOn()) return;
+    this.outlineDirty = true;
+    cancelAnimationFrame(this.outlineRaf);
+    this.outlineRaf = requestAnimationFrame(() => { if (this.outlineDirty) this.drawOutline(); });
+    this.requestInk();
   }
 
   /**
@@ -1513,16 +1597,21 @@ export class Painter {
     const retyped = hideRegion ? (this.retyped || []).filter((t) => !hideRegion[t.region]) : this.retyped;
     const k = this.settings.lineStrength / 2.2;
     const tone = (a) => { const v = Math.max(0, Math.min(200, Math.round(255 - a * k))); return `rgb(${v},${v},${v})`; };
-    drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
-      markTone: tone(245), lineTone: tone(235) });
     this.inkXf = { dpr, x, y, s };
     if (this.coverOn()) {
-      // colored shapes cover their numbers and their side of the lines
+      // colored shapes cover their numbers; each line stays until both
+      // shapes it divides are colored
+      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
       ctx.globalCompositeOperation = 'destination-out';
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(this.coverMask(), 0, 0);
       ctx.globalCompositeOperation = 'source-over';
+      drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
+        markTone: tone(245), lineTone: tone(235), segVis: this.lineVis() });
+    } else {
+      drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
+        markTone: tone(245), lineTone: tone(235) });
     }
     this.viewport.classList.add('inked');
   }
@@ -1791,11 +1880,10 @@ export class Painter {
     c.drawImage(t, 0, 0, r.w, r.h, r.x, r.y, r.w, r.h);
     if (inkCover) {
       // the marker covers the print under it as it goes
-      if (this.solidsCanvas && this.solidsCanvas.width === this.W) {
-        tc.globalCompositeOperation = 'destination-out';
-        tc.drawImage(this.solidsCanvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
-        tc.globalCompositeOperation = 'source-over';
-      }
+      tc.globalCompositeOperation = 'destination-out';
+      if (this.solidsCanvas && this.solidsCanvas.width === this.W) tc.drawImage(this.solidsCanvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+      tc.drawImage(this.lineOnlyMask(), r.x, r.y, r.w, r.h, 0, 0, r.w, r.h); // lines settle when the stroke ends
+      tc.globalCompositeOperation = 'source-over';
       this.eraseInk(t, 0, 0, r.w, r.h, r.x, r.y);
     }
   }
@@ -2025,10 +2113,9 @@ export class Painter {
         }
       }
       mctx.putImageData(md, 0, 0);
-      if (this.solidsCanvas && this.solidsCanvas.width === this.W) {
-        mctx.globalCompositeOperation = 'destination-out';
-        mctx.drawImage(this.solidsCanvas, x0, y0, bw, bh, 0, 0, bw, bh);
-      }
+      mctx.globalCompositeOperation = 'destination-out';
+      if (this.solidsCanvas && this.solidsCanvas.width === this.W) mctx.drawImage(this.solidsCanvas, x0, y0, bw, bh, 0, 0, bw, bh);
+      mctx.drawImage(this.lineOnlyMask(), x0, y0, bw, bh, 0, 0, bw, bh); // the lines settle when it ends
     }
     const fx = Math.min(Math.max(from.x, x0), x0 + bw), fy = Math.min(Math.max(from.y, y0), y0 + bh);
     const maxR = Math.max(Math.hypot(fx - x0, fy - y0), Math.hypot(fx - x0 - bw, fy - y0), Math.hypot(fx - x0, fy - y0 - bh), Math.hypot(fx - x0 - bw, fy - y0 - bh)) + 2;
@@ -2336,6 +2423,8 @@ export class Painter {
       ctx.drawImage(this.lineCanvas, 0, 0, w, h);
       ctx.globalCompositeOperation = 'source-over';
       ctx.drawImage(this.colorCanvas, 0, 0, w, h);
+      if (this.outlineDirty) this.drawOutline();
+      if (this.outlineCanvas && this.outlineCanvas.width === this.W) ctx.drawImage(this.outlineCanvas, 0, 0, w, h);
       if (this.solidsCanvas && this.solidsCanvas.width === this.W) ctx.drawImage(this.solidsCanvas, 0, 0, w, h);
     } else {
       ctx.drawImage(this.colorCanvas, 0, 0, w, h);
