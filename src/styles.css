@@ -328,3 +328,5 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .spots-dot { width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .35); flex: none; }
 .spots-next { margin-left: 4px; padding: 7px 12px; border-radius: 16px; background: var(--accent); font-weight: 700; font-size: 14px; }
 .spots-left:active { transform: scale(.96); }
+.answer-step { align-items: center; flex-wrap: wrap; }
+.answer-step small { flex: 1 1 100%; }

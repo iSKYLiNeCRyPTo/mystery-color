@@ -5,8 +5,8 @@ import { loadPageCanvas, pageKey, hiResSampler, stepPage, isColoringPage } from 
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
-import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas } from '../lib/answers.js';
-import { readAnswer, settleWithAnswer } from '../lib/answercodes.js';
+import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
+import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox } from '../lib/key.js';
 import KeyPicker from './KeyPicker.jsx';
 import SpotsLeft from './SpotsLeft.jsx';
@@ -369,6 +369,29 @@ export default function Editor({ bookId, page }) {
     return () => { cancelled = true; };
   }, [wantAnswer, answer, loading, book, page]);
   useEffect(() => () => { if (answer?.src) URL.revokeObjectURL(answer.src); }, [answer]);
+  // which of the book's answer pictures is shown, for stepping to the next one
+  const [answerAt, setAnswerAt] = useState(null);
+  useEffect(() => {
+    setAnswerAt(null);
+    if (!answer?.src || answer.mine || book?.kind !== 'pdf') return;
+    let cancelled = false;
+    (async () => {
+      const [i, n] = [await answerIndex(book, page), await answerCount(book)];
+      if (!cancelled && i >= 0) setAnswerAt({ i, n });
+    })().catch(() => {});
+    return () => { cancelled = true; };
+  }, [answer, book, page]);
+  // Wrong picture: step to the one before or after. Kept for this page, and
+  // the pages after it follow the same step.
+  const stepAnswer = async (d) => {
+    if (!answerAt) return;
+    setAnswerBusy(true);
+    try {
+      await setAnswerIndex(book, page, answerAt.i + d, true);
+      setAnswer(null);
+      if (settingsRef.current?.useAnswer !== false) runAnalysis();
+    } finally { setAnswerBusy(false); }
+  };
 
   // Adding your own answer picture (a photo of the finished picture from the
   // back of the book, or any saved image of it).
@@ -581,6 +604,19 @@ export default function Editor({ bookId, page }) {
       const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
       if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
+      // Make sure this page has its own answer picture (the count of answer
+      // pictures can be off by a few in a book): checked once per page.
+      if (b.kind === 'pdf' && !an.tooSmall) {
+        try {
+          let lm = null;
+          try { lm = p.numberLines()?.mask; } catch { /* use the barrier */ }
+          const pg = { W: p.W, H: p.H, label: p.part.label, regions: p.part.regions, lineMask: lm || p.barrier };
+          const moved = await matchAnswer(b, pageNo, (c) => { const r = fitAnswer(c, pg); return r.fail ? -1 : r.fit.v; });
+          if (window.__mc) window.__mc.lastMatch = { moved, index: await answerIndex(b, pageNo) };
+          if (moved && token === analysisToken.current) setAnswer(null); // show the right one
+        } catch (e) { console.warn('Checking the answer picture failed', e); }
+        if (token !== analysisToken.current || painterRef.current !== p) return;
+      }
       // The book's answer picture settles the numbers (8 or B...) and gives
       // a number to shapes that had none.
       if (b.kind === 'pdf' && settingsRef.current?.useAnswer !== false && !an.tooSmall) {
@@ -949,6 +985,13 @@ export default function Editor({ bookId, page }) {
               ) : answer?.src ? (
                 <>
                   <img src={answer.src} alt="The finished picture for this page" />
+                  {book.kind === 'pdf' && !answer.mine && answerAt && (
+                    <div className="settings-row answer-step">
+                      <small className="muted">Not this page's picture?</small>
+                      <button className="pill" onClick={() => stepAnswer(-1)} disabled={answerBusy || answerAt.i <= 0}>Previous</button>
+                      <button className="pill" onClick={() => stepAnswer(1)} disabled={answerBusy || answerAt.i >= answerAt.n - 1}>Next</button>
+                    </div>
+                  )}
                   <label className="check"><input type="checkbox" checked={!!settings.showAnswer} onChange={(e) => updateSettings({ showAnswer: e.target.checked })} /> Show it beside the page</label>
                   {book.kind === 'pdf' && !answer.mine && (
                     <label className="check"><input type="checkbox" checked={settings.useAnswer !== false} onChange={(e) => { updateSettings({ useAnswer: e.target.checked }); runAnalysis(); }} /> Use it to read the numbers (settles look-alikes like 8 and B)</label>
