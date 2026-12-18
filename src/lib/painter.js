@@ -1500,6 +1500,11 @@ export class Painter {
       // A clean page's finished look is the picture alone: no numbers.
       const c = this.withNumbers('none', () => finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask()));
       if (paint !== this.colorCanvas) { paint.width = paint.height = 0; }
+      // Solid black print (eyes, dark areas) stays on top of the colors, as on screen.
+      if (this.coverOn()) this.drawSolids();
+      if (this.coverOn() && this.solidsCanvas && this.solidsCanvas.width === this.W) {
+        c.getContext('2d').drawImage(this.solidsCanvas, 0, 0);
+      }
       // Frame it: crop to the picture (no color key, page number or margins).
       const f = this.frame || { x: 0, y: 0, w: this.W, h: this.H };
       this.smoothCanvas.width = f.w;
