@@ -355,9 +355,12 @@ export default function Editor({ bookId, page }) {
         // Who's coloring: asked right away (while the page loads), or carried
         // over from the page before.
         const names = s.artists || [];
-        const carried = carryKid && names.includes(carryKid) ? carryKid : null;
+        // (A reload of this same page, like after a settings change, keeps
+        // whoever is coloring it.)
+        const was = artistRef.current || carryKid;
+        const carried = was && names.includes(was) ? was : null;
         carryKid = null;
-        const kidP = !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : askKid(bookId, page, names);
+        const kidP = !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : names.length === 1 ? Promise.resolve(names[0]) : askKid(bookId, page, names);
         setLoading(b.kind === 'pdf' ? 'Rendering page…' : 'Loading photo page…');
         const canvas = await loadPageCanvas(b, page, s.quality);
         if (cancelled) { canvas.width = canvas.height = 0; return; }
