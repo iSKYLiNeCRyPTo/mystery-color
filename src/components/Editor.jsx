@@ -53,6 +53,7 @@ export default function Editor({ bookId, page }) {
   const lineRef = useRef(null);
   const smoothRef = useRef(null);
   const painterRef = useRef(null);
+  const wrongTapRef = useRef(null); // last shape tapped with another number's color
   const keyRef = useRef(null);
   const dirtyRef = useRef(false);
   const saveTimer = useRef(0);
@@ -313,6 +314,26 @@ export default function Editor({ bookId, page }) {
         },
         onSpread: (n) => showToast(`Also filled ${n} touching shape${n === 1 ? '' : 's'} with the same number.`, 2200),
         // (coloring books have big shapes on purpose: no warning there)
+        onAlreadyColored: () => showToast('Already colored! Tap Undo to take a color back.', 1800),
+        allowFill: (region, tap) => {
+          // A shape whose number was read for sure, tapped with another
+          // number's color: say which number it is. A second tap on it right
+          // away fills it anyway (the reader can be wrong).
+          const s = settingsRef.current, st = statusRef.current, pal = paletteRef.current;
+          if (!s || s.rightColorOnly === false || isFreeBook(bookRef.current) || !st || !st.sure?.[region]) return true;
+          const want = st.regionCode[region];
+          const using = (painterRef.current?.color || colorRef2.current || '').toLowerCase();
+          const cur = pal.findIndex((x) => x.color.toLowerCase() === using);
+          if (want < 0 || want >= pal.length || cur < 0 || cur === want || pal[want].color.toLowerCase() === using) return true;
+          // only once the reading has learned this number from shapes already
+          // colored with it (a first read can mix up look-alikes like 5 and 6)
+          if ((st.learned?.get(want) || 0) < 3) return true;
+          const last = wrongTapRef.current;
+          if (last && last.region === region && Date.now() - last.t < 4000) { wrongTapRef.current = null; return true; }
+          wrongTapRef.current = { region, t: Date.now() };
+          showToast(`That one is ${pal[want].code}. Tap it again to use this color anyway.`, 2600);
+          return false;
+        },
         onLeak: () => { if (!isFreeBook(bookRef.current)) showToast('That fill spread over a big area. If it leaked, tap Undo and raise "Close line gaps" in Settings.', 4500); },
       },
     );
@@ -1224,6 +1245,8 @@ export default function Editor({ bookId, page }) {
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
           <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>
+          {!free && <label className="check"><input type="checkbox" checked={settings.rightColorOnly !== false} onChange={(e) => updateSettings({ rightColorOnly: e.target.checked })} /> Check the color: a shape with a clear number asks before taking another number's color</label>}
+          <label className="check"><input type="checkbox" checked={!!settings.tapToClear} onChange={(e) => updateSettings({ tapToClear: e.target.checked })} /> Tap a colored shape again to clear it (off: only Undo takes colors back)</label>
           <label className="check"><input type="checkbox" checked={settings.keepBrushed !== false} onChange={(e) => updateSettings({ keepBrushed: e.target.checked })} /> Brushed colors stay put: a fill never covers what you colored with the brush (for fixing spots where the lines are wrong)</label>
           {!free && <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>}
           {!free && <label className="check"><input type="checkbox" checked={settings.fillNumbers !== false} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Colors cover the numbers, like markers (outlines always stay)</label>}
@@ -1261,7 +1284,7 @@ export default function Editor({ bookId, page }) {
             <button className="pill danger" onClick={startOver}><Icon.trash /> {pct >= DONE_AT || smooth ? 'Start over' : 'Clear page'}</button>
           </div>
           <p className="muted small">
-            Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Brushed colors stay put, so if a fill spills into the wrong number, brush the right color over that part and later fills leave it alone. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            Fill mode: tap a shape or its number (Undo takes a color back). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Brushed colors stay put, so if a fill spills into the wrong number, brush the right color over that part and later fills leave it alone. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
             {free ? 'Coloring book: tap the big color circle or More colors to pick any color; your latest colors stay in the bar.' : <>
             A ✓ on a swatch means every shape with that number is colored. The white swatch at the end is for spots the key leaves out.
             Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.</>}

@@ -2595,6 +2595,12 @@ export class Painter {
       if (isSame) same++;
     }
     const erase = total > 0 && same / total >= 0.8;
+    // Tapping a shape that's already this color clears it only when that's
+    // turned on (kids tap twice by accident; Undo is there for real mistakes).
+    if (erase && !this.settings.tapToClear) { this.cb.onAlreadyColored?.(); return false; }
+    // The editor can stop a color going on a shape surely numbered for
+    // another color (asks the kid to check; tapping again fills anyway).
+    if (!erase && this.cb.allowFill && !this.cb.allowFill(id, tap)) return false;
 
     const masks = [reg];
     // A thin strip (an outline) fills through the cuts in it, so it comes
@@ -2719,9 +2725,40 @@ export class Painter {
    * right next to it already has the current color, that's the one meant
    * (tapping again clears it); otherwise use the tap as is.
    */
+  /** A point inside the shape whose printed number is at (x, y), or null. */
+  numberAt(x, y) {
+    const an = this.analysis;
+    if (!an?.glyphs || !this.part || x < 0 || y < 0 || x >= this.W || y >= this.H) return null;
+    if (!this.barrier?.[y * this.W + x]) return null; // on paper already: the tap is plain
+    const pad = 2;
+    for (const g of an.glyphs) {
+      if (!g.region || x < g.x - pad || x > g.x + g.w + pad || y < g.y - pad || y > g.y + g.h + pad) continue;
+      const R = this.part.regions[g.region];
+      if (!R) continue;
+      // the shape's pixel nearest the number
+      const L = this.part.label;
+      let best = null, bd = Infinity;
+      const r0 = Math.max(g.w, g.h) * 2;
+      for (let yy = Math.max(0, y - r0); yy <= Math.min(this.H - 1, y + r0); yy++) {
+        for (let xx = Math.max(0, x - r0); xx <= Math.min(this.W - 1, x + r0); xx++) {
+          if (L[yy * this.W + xx] !== g.region || this.barrier[yy * this.W + xx]) continue;
+          const d = (xx - x) ** 2 + (yy - y) ** 2;
+          if (d < bd) { bd = d; best = [xx, yy]; }
+        }
+      }
+      if (best) return best;
+      return R.seed != null ? [R.seed % this.W, Math.floor(R.seed / this.W)] : null;
+    }
+    return null;
+  }
+
   pickTapPoint(x, y) {
     const W = this.W, H = this.H;
     const xi = Math.round(x), yi = Math.round(y);
+    // A tap on a printed number means the shape the number is in (kids tap
+    // the numbers), never the colored shape next door.
+    const own = this.numberAt(xi, yi);
+    if (own) return own;
     if (xi < 0 || yi < 0 || xi >= W || yi >= H || !this.barrier[yi * W + xi]) return [x, y];
     const [r, g, b] = hexToRgb(this.color);
     const R = 10;

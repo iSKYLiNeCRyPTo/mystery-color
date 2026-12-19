@@ -490,32 +490,60 @@ export function codeStatus(an, paint, palette) {
 
   // Confirmed examples: marks inside shapes painted with a swatch color.
   const examples = [];
+  const byCode = new Map();
   for (let r = 1; r < nR; r++) {
     if (paintedCode[r] < 0 || !regions[r]) continue;
-    for (const g of regions[r].glyphs) examples.push({ vec: g.vec, code: paintedCode[r] });
+    for (const g of regions[r].glyphs) {
+      if (!g.vec) continue;
+      if (!byCode.has(paintedCode[r])) byCode.set(paintedCode[r], []);
+      byCode.get(paintedCode[r]).push({ vec: g.vec, code: paintedCode[r] });
+    }
+  }
+  // A few dozen examples of each code are plenty, and keep this quick on a
+  // big page (every mark is compared with every example after each fill).
+  const PER_CODE = 24;
+  const picked = new Map();
+  for (const [code, list] of byCode) {
+    const keep = list.length <= PER_CODE ? list : Array.from({ length: PER_CODE }, (_, k) => list[Math.floor((k * list.length) / PER_CODE)]);
+    picked.set(code, keep);
+    examples.push(...keep);
   }
 
   // A mark's code, and whether it was read with confidence (a clear match to a
   // colored example, or a clear template read).
   const glyphCode = (g) => {
-    if (examples.length) {
-      let best = -1, bestS = -1, other = -1;
-      for (const e of examples) {
-        const s = dot(e.vec, g.vec);
-        if (s > bestS) {
-          if (best >= 0 && e.code !== best) other = Math.max(other, bestS);
-          bestS = s; best = e.code;
-        } else if (e.code !== best && s > other) other = s;
-      }
-      if (bestS >= 0.82 && bestS - other >= 0.02) {
-        // A clear read from the book's own key that disagrees with the colored
-        // examples (5 and 8 look alike in some fonts): trust neither, so the
-        // shape keeps its printed number and is never shown as another color.
-        if (sureRead(g) && g.tpl !== best) return { c: best, sure: false };
-        return { c: best, sure: bestS - other >= 0.06 || (sureRead(g) && g.tpl === best) };
-      }
+    const plain = { c: g.tpl ?? -1, sure: sureRead(g) };
+    if (!examples.length) return plain;
+    // only the examples of the codes this mark could be (its few best
+    // template matches): far fewer comparisons on a page with many colors
+    let pool = examples, memo = null;
+    if (g.scores) {
+      const top = g._top || (g._top = g.scores.map((v, i) => [v, i]).sort((x, y) => y[0] - x[0]).slice(0, 5).map((x) => x[1]));
+      pool = [];
+      for (const c of top) { const l = picked.get(c); if (l) pool.push(...l); }
+      if (!pool.length) return plain;
+      // same examples as last time (no shape of these codes colored since): same answer
+      memo = top.map((c) => byCode.get(c)?.length || 0).join(',');
+      if (g._ex && g._ex.key === memo) return g._ex.res;
     }
-    return { c: g.tpl ?? -1, sure: sureRead(g) };
+    let best = -1, bestS = -1, other = -1;
+    for (const e of pool) {
+      const s = dot(e.vec, g.vec);
+      if (s > bestS) {
+        if (best >= 0 && e.code !== best) other = Math.max(other, bestS);
+        bestS = s; best = e.code;
+      } else if (e.code !== best && s > other) other = s;
+    }
+    let res = plain;
+    if (bestS >= 0.82 && bestS - other >= 0.02) {
+      // A clear read from the book's own key that disagrees with the colored
+      // examples (5 and 8 look alike in some fonts): trust neither, so the
+      // shape keeps its printed number and is never shown as another color.
+      if (sureRead(g) && g.tpl !== best) res = { c: best, sure: false };
+      else res = { c: best, sure: bestS - other >= 0.06 || (sureRead(g) && g.tpl === best) };
+    }
+    if (memo) g._ex = { key: memo, res };
+    return res;
   };
 
   const regionCode = new Int16Array(nR).fill(-1);
@@ -551,7 +579,9 @@ export function codeStatus(an, paint, palette) {
   }
   const done = new Set();
   for (const [code, list] of remaining) if (!list.length && anyFilled.has(code)) done.add(code);
-  return { regionCode, filled, remaining, done, sure, examples: examples.length };
+  // how many colored marks of each code the reading has learned from
+  const learned = new Map([...byCode].map(([c, l]) => [c, l.length]));
+  return { regionCode, filled, remaining, done, sure, examples: examples.length, learned };
 }
 
 /** Region ids that touch region r across a line (within `reach` px). */
