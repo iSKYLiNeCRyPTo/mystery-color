@@ -20,7 +20,19 @@ export const MARKER_ROWS = [
 export const STARTER_COLORS = ['#f44336', '#ff9800', '#ffeb3b', '#4caf50', '#1e88e5', '#7e57c2',
   '#ff5c8a', '#00bfa5', '#8d5a36', '#f4c7a3', '#8a8a8a', '#1a1a1a'];
 
-export default function ColorPicker({ color, onPick, onAny, onClose }) {
+/** Ready-made color sets for coloring books. */
+export const PALETTE_SETS = [
+  { name: 'Rainbow', colors: STARTER_COLORS },
+  { name: 'Pastel', colors: ['#ffb3c7', '#ffd6a5', '#fdffb6', '#caffbf', '#9bf6ff', '#a0c4ff', '#bdb2ff', '#ffc6ff', '#f1e3d3', '#d4c1ec', '#b8e0d2', '#fbe7c6'] },
+  { name: 'Cozy autumn', colors: ['#9c3d1f', '#c8582a', '#e08a3c', '#f2b950', '#e9d29a', '#7a8b3a', '#4f6b3a', '#6b3e26', '#a36a43', '#d8b48a', '#8c2f39', '#3d2b1f'] },
+  { name: 'Candy', colors: ['#ff4f9a', '#ff8fc7', '#ffc2e2', '#b07cff', '#7ad7ff', '#5ef2c4', '#fff27a', '#ffb35c', '#ff6b6b', '#ffffff', '#c9a0ff', '#8ef08e'] },
+  { name: 'Winter', colors: ['#0b2545', '#13315c', '#1e5f9e', '#5aa9e6', '#a8dadc', '#e0f4ff', '#ffffff', '#c0c8d2', '#8d99ae', '#b5172f', '#2d6a4f', '#f1c453'] },
+  { name: 'Ocean', colors: ['#03045e', '#0077b6', '#00b4d8', '#90e0ef', '#caf0f8', '#2a9d8f', '#76c893', '#f4a261', '#e9c46a', '#ffb4a2', '#ff7f50', '#f8f1e5'] },
+  { name: 'Skin & hair', colors: ['#fde3cf', '#f6c9a8', '#e8b08a', '#c98d64', '#a0694a', '#6e4630', '#3e2a20', '#f5d06a', '#c4772d', '#7a3b1d', '#2b1d16', '#b6b6b6'] },
+  { name: 'Forest', colors: ['#1b4332', '#2d6a4f', '#40916c', '#74c69d', '#b7e4c7', '#d8f3dc', '#6f4e37', '#a47148', '#e0c097', '#f2e8cf', '#bc4749', '#f4a259'] },
+];
+
+export default function ColorPicker({ color, onPick, onAny, onClose, onSet }) {
   const cur = (color || '').toLowerCase();
   return (
     <div className="color-picker-back" onClick={onClose}>
@@ -35,6 +47,19 @@ export default function ColorPicker({ color, onPick, onAny, onClose }) {
               onClick={() => onPick(c)} aria-label={c} />
           )))}
         </div>
+        {onSet && (
+          <>
+            <b className="set-title">Color sets</b>
+            <div className="color-sets">
+              {PALETTE_SETS.map((set) => (
+                <button key={set.name} className="color-set" onClick={() => onSet(set.colors)}>
+                  <span className="set-strip">{set.colors.slice(0, 8).map((c) => <i key={c} style={{ background: c }} />)}</span>
+                  <span>{set.name}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         <button className="pill any-color" onClick={onAny}>
           <span className="rainbow" /> Any color…
         </button>

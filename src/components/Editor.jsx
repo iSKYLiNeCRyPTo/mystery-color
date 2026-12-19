@@ -3,6 +3,7 @@ import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
 import { loadPageCanvas, pageKey, kidKey, hiResSampler, stepPage, isColoringPage, isFreeBook } from '../lib/pages.js';
 import ColorPicker, { STARTER_COLORS } from './ColorPicker.jsx';
+import { PATTERNS } from '../lib/media.js';
 import { analyzePage, codeStatus, confidentGlyphs, readWithKey } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
@@ -25,6 +26,37 @@ const DONE_AT = 0.97; // share of the page colored that counts as finished
 let carryKid = null;
 const HINT_KEY = 'mc-hint-v2';
 const WHITE = '#ffffff'; // extra swatch for spots the color key leaves out
+
+/** Coloring-book tools on the left rail. */
+const TOOLS = [
+  { id: 'fill', label: 'Fill', icon: 'fill', tip: 'Tap a shape to fill it' },
+  { id: 'pattern', label: 'Patterns', icon: 'pattern', tip: 'Fill a shape with dots, stripes, hearts, glitter…' },
+  { id: 'marker', label: 'Marker', icon: 'marker', tip: 'Alcohol marker: color over it again to make it darker' },
+  { id: 'watercolor', label: 'Paint', icon: 'water', tip: 'Watercolor: see-through, darker at the edges and where it overlaps' },
+  { id: 'pencil', label: 'Pencil', icon: 'pencil', tip: 'Colored pencil: press harder for darker' },
+  { id: 'brush', label: 'Crayon', icon: 'brush', tip: 'Solid color that snaps to the shape' },
+  { id: 'eraser', label: 'Eraser', icon: 'eraser', tip: 'Rub out color' },
+];
+
+/** The picture on a mat inside a frame in the kid's color. */
+async function framed(blob, frame) {
+  const img = await createImageBitmap(blob);
+  const pad = Math.round(Math.max(img.width, img.height) * 0.05), mat = Math.round(pad * 0.6);
+  const c = document.createElement('canvas');
+  c.width = img.width + 2 * (pad + mat);
+  c.height = img.height + 2 * (pad + mat);
+  const x = c.getContext('2d');
+  x.fillStyle = frame;
+  x.fillRect(0, 0, c.width, c.height);
+  // a lighter inner bevel
+  x.strokeStyle = 'rgba(255,255,255,0.45)';
+  x.lineWidth = Math.max(2, pad * 0.18);
+  x.strokeRect(pad * 0.5, pad * 0.5, c.width - pad, c.height - pad);
+  x.fillStyle = '#fffdf7';
+  x.fillRect(pad, pad, c.width - 2 * pad, c.height - 2 * pad);
+  x.drawImage(img, pad + mat, pad + mat);
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('no blob'))), 'image/jpeg', 0.9));
+}
 
 function textOn(hex) {
   const [r, g, b] = hexToRgb(hex);
@@ -97,6 +129,7 @@ export default function Editor({ bookId, page }) {
   const [artist, setArtistState] = useState(null); // who's coloring (each has their own progress on a page)
   const artistRef = useRef(null);
   const [showPicker, setShowPicker] = useState(false); // coloring books: the box of colors
+  const [cheer, setCheer] = useState(false); // confetti after "I'm done!"
   const [kidAsk, setKidAsk] = useState(null);      // { pct: { name: share colored } } while asking who's coloring
   const kidResolve = useRef(null);
   const [reading, setReading] = useState(false);   // reading the printed numbers
@@ -296,6 +329,25 @@ export default function Editor({ bookId, page }) {
     p.clearPaint();
     measure(false);
     if (finished) showToast('Saved to the Gallery. The page is ready to color again.', 3500);
+  };
+
+  /** Coloring books: frame the picture in the kid's color and put it in the Gallery. */
+  const imDone = async () => {
+    const p = painterRef.current;
+    if (!p?.W) return;
+    try {
+      const art = await framed(await p.artBlob(), kidColor(settingsRef.current, artistRef.current) || '#ff5c8a');
+      // one framed picture per page and kid: pressing again updates it
+      await dbPut('gallery', `done-${bookId}-${page}-${artistRef.current || ''}`, {
+        bookId, bookName: book?.name || '', page, art, artist: artistRef.current, when: Date.now(), framed: true,
+      });
+      setCheer(true);
+      setTimeout(() => setCheer(false), 2600);
+      showToast('Framed and hung in the Gallery!', 3000);
+    } catch (e) {
+      console.error(e);
+      showToast("Couldn't save the picture. Try again.", 3000);
+    }
   };
 
   // ------------------------------------------------------------- painter
@@ -726,7 +778,16 @@ export default function Editor({ bookId, page }) {
   useEffect(() => {
     const p = painterRef.current;
     if (!p || !settings) return;
-    p.mode = settings.mode === 'brush' ? 'brush' : 'fill';
+    if (p.free) {
+      // coloring books: the tool on the left rail
+      const tool = TOOLS.some((t) => t.id === settings.tool) ? settings.tool : 'fill';
+      p.mode = tool === 'fill' || tool === 'pattern' ? 'fill' : 'brush';
+      p.medium = ['marker', 'watercolor', 'pencil', 'eraser'].includes(tool) ? tool : null;
+      p.pattern = tool === 'pattern' ? settings.pattern || 'dots' : null;
+    } else {
+      p.mode = settings.mode === 'brush' ? 'brush' : 'fill';
+      p.medium = p.pattern = null;
+    }
     p.brushScreen = BRUSH[settings.brush] || BRUSH.s;
     p.brushClip = settings.brushClip !== false;
   }, [settings, loading]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1039,13 +1100,15 @@ export default function Editor({ bookId, page }) {
 
   const free = isFreeBook(book);
   const p = painterRef.current;
+  const tool = TOOLS.some((t) => t.id === settings?.tool) ? settings.tool : 'fill';
+  const brushy = free ? !['fill', 'pattern'].includes(tool) : settings?.mode === 'brush';
   const saveLabel = { saved: 'Saved', saving: 'Saving…', unsaved: 'Edited', error: 'Save failed' }[saveState];
   const pctLabel = pct > 0 && pct < 0.01 ? '<1%' : `${Math.min(100, Math.floor(pct * 100))}%`;
   const done = pct >= DONE_AT;
   const pickedSwatch = palette.find((s) => s.color.toLowerCase() === color.toLowerCase());
 
   return (
-    <div className="editor">
+    <div className={`editor${free ? ' free' : ''}`}>
       <header className="topbar editor-top">
         <button className="icon-btn" onClick={() => { saveNow(); go(`/book/${bookId}`); }} title="Back to pages"><Icon.back /></button>
         <div className="page-nav">
@@ -1123,6 +1186,45 @@ export default function Editor({ bookId, page }) {
         )}
       </div>
 
+      {free && settings && !loading && (
+        <aside className="tool-rail" aria-label="Tools">
+          {TOOLS.map((t) => {
+            const I = Icon[t.icon];
+            return (
+              <button key={t.id} className={`tool ${tool === t.id ? 'on' : ''}`} onClick={() => updateSettings({ tool: t.id })} title={t.tip} aria-pressed={tool === t.id}>
+                <I width={24} height={24} /><span>{t.label}</span>
+                {tool === t.id && t.id !== 'eraser' && <i className="tool-ink" style={{ background: color }} />}
+              </button>
+            );
+          })}
+          {brushy && (
+            <div className="rail-sizes" aria-label="Size">
+              {['xs', 's', 'm', 'l'].map((k) => (
+                <button key={k} className={(BRUSH[settings.brush] ? settings.brush : 's') === k ? 'on' : ''} onClick={() => updateSettings({ brush: k })} title={{ xs: 'Tiny', s: 'Small', m: 'Medium', l: 'Big' }[k]}>
+                  <span style={{ width: { xs: 4, s: 7, m: 11, l: 17 }[k], height: { xs: 4, s: 7, m: 11, l: 17 }[k] }} />
+                </button>
+              ))}
+            </div>
+          )}
+          <button className="tool done-tool" onClick={imDone} title="Frame it and put it in the Gallery">
+            <Icon.star width={24} height={24} /><span>I'm done!</span>
+          </button>
+        </aside>
+      )}
+
+      {free && tool === 'pattern' && settings && !loading && (
+        <div className="pattern-pick" aria-label="Patterns">
+          {PATTERNS.map((pt) => (
+            <button key={pt.id} className={(settings.pattern || 'dots') === pt.id ? 'on' : ''} onClick={() => updateSettings({ pattern: pt.id })}>
+              <span className={`pat-chip pat-${pt.id}`} style={{ '--c': color }} />
+              <span>{pt.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {cheer && <div className="cheer" aria-hidden="true">{Array.from({ length: 24 }, (_, i) => <i key={i} style={{ '--i': i, '--k': kidColor(settings, artist) || '#ff5c8a' }} />)}</div>}
+
       <div className="undo-dock">
         <button className="undo-big" disabled={!hist.canUndo || smooth} onClick={() => p?.undo()} title="Undo (two-finger tap)" aria-label="Undo">
           <Icon.undo width={30} height={30} />
@@ -1137,7 +1239,7 @@ export default function Editor({ bookId, page }) {
       )}
 
       <footer className="palette-bar">
-        {settings && (
+        {settings && !free && (
           <div className="mode-box">
             <div className="mode-toggle" role="radiogroup" aria-label="Coloring mode">
               <button className={settings.mode !== 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'fill' })} title="Tap a shape to fill it" aria-pressed={settings.mode !== 'brush'}>
@@ -1187,7 +1289,7 @@ export default function Editor({ bookId, page }) {
           )}
           {editPalette && <button className="swatch add" onClick={addSwatch} title="Add color"><Icon.plus /></button>}
         </div>
-        {free && <button className="pill more-colors" onClick={() => setShowPicker(true)}><Icon.plus /> More colors</button>}
+        {free && <button className="pill more-colors" onClick={() => setShowPicker(true)}><Icon.palette /> More colors</button>}
         {!free && <div className="palette-actions">
           {editPalette && <button className="pill" onClick={redetect} title="Read the key from the page again"><Icon.refresh /> Re-read key</button>}
           <button className={`pill ${editPalette ? 'on' : ''}`} onClick={() => setEditPalette((v) => !v)}>
@@ -1200,6 +1302,15 @@ export default function Editor({ bookId, page }) {
       {showPicker && (
         <ColorPicker color={color} onClose={() => setShowPicker(false)}
           onPick={(c) => { useFreeColor(c); setShowPicker(false); }}
+          onSet={(colors) => {
+            const mine = colors.map((c) => c.toLowerCase());
+            updateSettings({ freeColors: mine });
+            const pal = mine.map((x) => ({ code: '', color: x }));
+            paletteRef.current = pal;
+            setPalette(pal);
+            setColor(mine[0]);
+            setShowPicker(false);
+          }}
           onAny={() => { setShowPicker(false); customColor(); }} />
       )}
 

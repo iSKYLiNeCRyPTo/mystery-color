@@ -24,5 +24,11 @@ export const Icon = {
   sparkle: (p) => <svg {...base} {...p}><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" /><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z" /></svg>,
   bulb: (p) => <svg {...base} {...p}><path d="M9 18h6" /><path d="M10 22h4" /><path d="M12 2a7 7 0 00-4 12.7c.6.5 1 1.3 1 2.1V17h6v-.2c0-.8.4-1.6 1-2.1A7 7 0 0012 2z" /></svg>,
   star: (p) => <svg {...base} {...p}><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z" /></svg>,
+  marker: (p) => <svg {...base} {...p}><path d="M14.5 4.5l5 5L10 19H5v-5z" /><path d="M12 7l5 5" /><path d="M3 22h8" /></svg>,
+  water: (p) => <svg {...base} {...p}><path d="M12 2.7s6 6.4 6 11a6 6 0 01-12 0c0-4.6 6-11 6-11z" /><path d="M9 14.5a3 3 0 003 3" /></svg>,
+  pencil: (p) => <svg {...base} {...p}><path d="M17 3l4 4L8 20l-5 1 1-5z" /><path d="M4 16l4 4" /><path d="M15 5l4 4" /></svg>,
+  pattern: (p) => <svg {...base} {...p}><rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" /><circle cx="15.5" cy="8.5" r="1.3" fill="currentColor" /><circle cx="8.5" cy="15.5" r="1.3" fill="currentColor" /><circle cx="15.5" cy="15.5" r="1.3" fill="currentColor" /></svg>,
+  palette: (p) => <svg {...base} {...p}><path d="M12 22a10 10 0 110-20c5.5 0 10 4 10 9a5 5 0 01-5 5h-1.8a1.7 1.7 0 00-1.2 2.9 1.7 1.7 0 01-1.2 3.1z" /><circle cx="7.5" cy="11" r="1.2" fill="currentColor" /><circle cx="10.5" cy="7" r="1.2" fill="currentColor" /><circle cx="15.5" cy="7.5" r="1.2" fill="currentColor" /></svg>,
+  check: (p) => <svg {...base} {...p}><path d="M20 6L9 17l-5-5" /></svg>,
   refresh: (p) => <svg {...base} {...p}><path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10" /></svg>,
 };
