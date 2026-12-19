@@ -224,7 +224,45 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
   rows.sort((a, b) => a.y0 - b.y0);
   const med = bestRead.med;
   const y0 = rows[0].y0, y1 = rows[rows.length - 1].y1;
-  const kept = rows.flatMap((r) => tidy(r.runs, r.med));
+  const kept = rows.flatMap((r) => fillGaps(tidy(r.runs, r.med), r.y0, r.y1));
+  // A swatch the paper's color (white, the palest cream) doesn't stand out
+  // and is missed, and every code after it would shift. Keys are evenly
+  // spaced: a gap two (or more) steps wide has swatches in it, so they're
+  // put back with the color of their slot.
+  function fillGaps(rs, ry0, ry1) {
+    if (rs.length < 4) return rs;
+    const steps = [];
+    for (let i = 1; i < rs.length; i++) steps.push(rs[i].s - rs[i - 1].s);
+    const pitch = [...steps].sort((a, b) => a - b)[steps.length >> 1];
+    const out = [rs[0]];
+    for (let i = 1; i < rs.length; i++) {
+      const d = rs[i].s - rs[i - 1].s, k = Math.round(d / pitch);
+      if (k >= 2 && k <= 4 && Math.abs(d - k * pitch) <= pitch * 0.2 * k) {
+        const w = Math.round((rs[i - 1].e - rs[i - 1].s + rs[i].e - rs[i].s) / 2);
+        for (let j = 1; j < k; j++) {
+          const s0 = Math.round(rs[i - 1].s + j * (d / k));
+          const slot = sampleSlot(s0, s0 + w, ry0, ry1);
+          if (slot) out.push({ s: s0, e: s0 + w, color: slot, fill: 1, y0: ry0, y1: ry1, filled: true });
+        }
+      }
+      out.push(rs[i]);
+    }
+    return out;
+  }
+  // The slot's color, if something is printed there (its outline or label).
+  function sampleSlot(xs, xe, sy0, sy1) {
+    const ch = [[], [], []];
+    let printed = 0, n = 0;
+    for (let y = sy0; y <= sy1; y++) for (let x = Math.max(0, xs); x < Math.min(W, xe); x++) {
+      const i = (y * W + x) * 4;
+      n++;
+      if (Math.min(data[i], data[i + 1], data[i + 2]) < paper - 60) printed++;
+      const inner = x > xs + (xe - xs) * 0.2 && x < xe - (xe - xs) * 0.2 && y > sy0 + (sy1 - sy0) * 0.15 && y < sy1 - (sy1 - sy0) * 0.15;
+      if (inner) for (let c = 0; c < 3; c++) ch[c].push(data[i + c]);
+    }
+    if (!n || printed / n < 0.01 || !ch[0].length) return null;
+    return ch.map((v) => v.sort((a, b) => a - b)[Math.floor(v.length * 0.7)]);
+  }
   const yMid = Math.round((y0 + y1) / 2);
   if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top });
   return kept.map((g) => rgbToHex(...g.color));
@@ -299,6 +337,29 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
   }
   // Wide spans stay for now: on a scan (JPEG) the step between touching
   // swatches can blur too much to split on, leaving a run of several.
+  // Shaped swatches (stars, flowers): the points come out as separate
+  // pieces of the same color with paper between them. Join pieces that
+  // together are no wider than the band is tall.
+  // (a star's height, not the band's: the band can be just its middle)
+  const yMidB = (y0 + y1) >> 1;
+  const tallAt = (x) => {
+    let a = yMidB, b = yMidB;
+    const lim = bandH * 3;
+    while (a > Math.max(0, yMidB - lim) && ink(((a - 1) * W + x) * 4)) a--;
+    while (b < Math.min(img.height - 1, yMidB + lim) && ink(((b + 1) * W + x) * 4)) b++;
+    return b - a + 1;
+  };
+  const sizeOf = (g) => Math.max(bandH, tallAt((g.s + g.e) >> 1));
+  for (let i = 0; i + 1 < spans.length;) {
+    const g = spans[i], h = spans[i + 1];
+    const gap = h.s - g.e;
+    const size = Math.max(sizeOf(g), sizeOf(h), bandH, tallAt((g.s + h.e) >> 1));
+    if (gap >= 1 && gap <= size * 0.35 && h.e - g.s <= size * 1.25 && h.e - g.s > Math.max(g.e - g.s, h.e - h.s)) {
+      const a = win(g.s, g.e - 1).m, b = win(h.s, h.e - 1).m;
+      if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 70) { spans.splice(i, 2, { s: g.s, e: h.e, shaped: true }); continue; }
+    }
+    i++;
+  }
   let cand = spans.filter((g) => g.e - g.s >= minW * 0.4);
   const single = (arr) => arr.filter((g) => g.e - g.s <= maxW);
   const medOf = (arr) => [...arr.map((g) => g.e - g.s)].sort((a, b) => a - b)[arr.length >> 1];

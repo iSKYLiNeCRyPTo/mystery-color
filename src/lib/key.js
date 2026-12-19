@@ -200,7 +200,7 @@ export function findKeyStrip(img) {
  * that would leave nothing, as with a label that fills the box).
  */
 function dropFrame(ink, w, h) {
-  const seen = new Uint8Array(w * h), edge = [];
+  const seen = new Uint8Array(w * h), edge = [], inner = [];
   let kept = 0, total = 0;
   const stack = [];
   for (let i = 0; i < w * h; i++) {
@@ -219,27 +219,68 @@ function dropFrame(ink, w, h) {
       }
     }
     total += comp.length;
-    if (touches) edge.push(comp); else kept += comp.length;
+    if (touches) edge.push(comp); else { kept += comp.length; inner.push(comp); }
   }
-  if (kept < total * 0.25) return; // the label itself reaches the edges
+  // specks of print noise: tiny pieces next to the label's strokes
+  const big = Math.max(0, ...inner.map((c) => c.length));
+  for (const comp of inner) if (comp.length < Math.max(4, big * 0.04)) { for (const j of comp) ink[j] = 0; kept -= comp.length; }
+  if (kept < total * 0.08) return; // the label itself reaches the edges
   for (const comp of edge) for (const j of comp) ink[j] = 0;
 }
 
+/**
+ * Straight lines across the whole crop (the edge of the next swatch in a
+ * strip of touching swatches) aren't part of the label: clear them.
+ */
+function dropRules(ink, w, h) {
+  const cols = [], rows = [];
+  for (let x = 0; x < w; x++) { let n = 0; for (let y = 0; y < h; y++) if (ink[y * w + x]) n++; if (n > h * 0.85) cols.push(x); }
+  for (let y = 0; y < h; y++) { let n = 0; for (let x = 0; x < w; x++) if (ink[y * w + x]) n++; if (n > w * 0.85) rows.push(y); }
+  for (const x of cols) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx >= 0 && xx < w) for (let y = 0; y < h; y++) ink[y * w + xx] = 0; }
+  for (const y of rows) for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy >= 0 && yy < h) ink.fill(0, yy * w, yy * w + w); }
+}
+
 /** How well the label inside a swatch matches each candidate character. */
-function labelScores(img, b, chars, heights = null) {
+function labelScores(img, b, chars, heights = null, parts = null) {
   const { width: W, data } = img;
   const mx = Math.max(1, Math.floor(b.w * 0.12)), my = Math.max(1, Math.floor(b.h * 0.08));
   const w = b.w - 2 * mx, h = b.h - 2 * my;
   const ink = new Float32Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const p = ((b.y + my + y) * W + b.x + mx + x) * 4;
-    const d = Math.hypot(data[p] - b.color[0], data[p + 1] - b.color[1], data[p + 2] - b.color[2]);
-    ink[y * w + x] = d > 40 ? d : 0;
+    ink[y * w + x] = Math.hypot(data[p] - b.color[0], data[p + 1] - b.color[1], data[p + 2] - b.color[2]);
   }
+  // Ink: well away from the swatch's color. A textured or noisy print
+  // shifts the whole swatch a little, so the bar rises with that noise
+  // (the label covers well under half of the swatch).
+  const sorted = Float32Array.from(ink).sort();
+  const bar = Math.max(40, sorted[Math.floor(sorted.length * 0.6)] + 30);
+  for (let i = 0; i < ink.length; i++) if (ink[i] <= bar) ink[i] = 0;
   dropFrame(ink, w, h);
+  dropRules(ink, w, h);
   let gy0 = h, gy1 = -1;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (ink[y * w + x]) { if (y < gy0) gy0 = y; gy1 = y; }
   heights?.push(gy1 >= gy0 ? gy1 - gy0 + 1 : 0);
+  if (parts) {
+    // side-by-side pieces of the label (a two-digit number has two)
+    // (a column counts when a good share of the label's height is inked
+    // there, so specks of scan noise don't make extra pieces)
+    const gh = Math.max(1, gy1 - gy0 + 1);
+    const col = new Uint8Array(w);
+    for (let x = 0; x < w; x++) {
+      let n = 0;
+      for (let y = 0; y < h; y++) if (ink[y * w + x] > 60) n++;
+      col[x] = n >= Math.max(2, gh * 0.12) ? 1 : 0;
+    }
+    let runs = 0;
+    for (let x = 0; x < w;) {
+      if (!col[x]) { x++; continue; }
+      const s0 = x;
+      while (x < w && col[x]) x++;
+      if (x - s0 >= Math.max(2, w * 0.04)) runs++;
+    }
+    parts.push(runs);
+  }
   const g = describeGlyph(ink, w, h);
   const T = templatesFor(chars);
   return chars.map((_, i) => (g ? T[i].reduce((m, v) => Math.max(m, dot(v, g.vec)), -1) : 0));
@@ -250,45 +291,91 @@ function labelScores(img, b, chars, heights = null) {
  * from the swatches, in alphabetical order (lowercase or uppercase, with
  * skipped letters allowed).
  */
+// The ways keys go on after 9 (books leave out letters that look like
+// digits, each book its own way).
+const RUNS = [
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'ABCDEFGHJKLMNPQRSTUVWXYZ', 'ABCDEFGHJKLMNOPQRSTUVWXYZ',
+  'abcdefghijklmnopqrstuvwxyz', 'abcdefhjkmnpqrstuvwxyz', 'abcdefghjkmnpqrstuvwxyz',
+];
+
 export function readKeyLabels(img, boxes) {
-  const n = boxes.length;
-  const codes = boxes.map((_, i) => (i < 10 ? DIGITS[i] : null));
-  const rest = boxes.slice(10);
+  // 1 to 9 first; after 9 a key goes on with 0 then letters, with letters
+  // straight away, or with 10, 11, 12... Each is tried on all the labels
+  // together and the best read wins: one blurry label can't derail it.
+  const codes = boxes.map((_, i) => (i < 9 ? DIGITS[i] : null));
+  const rest = boxes.slice(9);
   if (!rest.length) return codes;
-  const heights = [];
-  const lower = rest.map((b) => labelScores(img, b, LOWER, heights));
+  const heights = [], parts = [];
+  const lower = rest.map((b) => labelScores(img, b, LOWER, heights, parts));
   const upper = rest.map((b) => labelScores(img, b, UPPER));
-  // Lowercase keys leave out i, l and o (they read like 1, 0 and each
-  // other), so on a blurry scan those lose a close call.
-  const lowerAdj = lower.map((s) => s.map((v, l) => ('ilo'.includes(LOWER[l]) ? v - 0.12 : v)));
-  // Each case's best run of letters, skips included: a key that reads
-  // A B C D E straight through beats one that needs a skipped letter.
-  const a = bestLetters(lowerAdj), b = bestLetters(upper);
-  if (!a && !b) return boxes.map((_, i) => CODES[i]);
+  const zero = labelScores(img, rest[0], ['0'])[0];
   // Lowercase runs mix short letters (a, c, e) with tall ones (b, d, f);
   // labels all the same height are capitals, whatever the font.
-  const hs = heights.filter((v) => v > 0);
+  const hs = heights.slice(1).filter((v) => v > 0);
   const medH = [...hs].sort((x, y) => x - y)[hs.length >> 1];
   const even = hs.length >= 3 && hs.filter((v) => Math.abs(v - medH) <= medH * 0.12).length >= hs.length * 0.8;
-  const useLower = a && !(even && b) && (!b || a.score > b.score);
-  const pick = useLower ? a : b, ABC = useLower ? LOWER : UPPER;
-  pick.seq.forEach((l, i) => { codes[10 + i] = ABC[l]; });
+  const score = (i, ch) => {
+    const lo = LOWER.indexOf(ch);
+    return lo >= 0 ? lower[i][lo] : upper[i][UPPER.indexOf(ch)];
+  };
+  const choices = [];
+  for (const run of RUNS) {
+    if (even && run[0] === 'a') continue;
+    for (const withZero of [true, false]) {
+      const n = rest.length - (withZero ? 1 : 0);
+      if (n > run.length) continue;
+      let sc = withZero ? zero : 0;
+      const cs = withZero ? ['0'] : [];
+      for (let k = 0; k < n; k++) { const ch = run[k]; sc += score(k + (withZero ? 1 : 0), ch); cs.push(ch); }
+      choices.push({ score: sc, codes: cs });
+    }
+  }
+  // 10, 11, 12... (only when the labels are two pieces side by side, as
+  // numbers are, and read clearly as them: small blurry letters can come
+  // out in two pieces too)
+  const twoPiece = parts.filter((v) => v === 2).length >= Math.max(1, rest.length * 0.6);
+  if (twoPiece) {
+    const nums = rest.map((_, i) => String(10 + i));
+    const sc = rest.reduce((t, b, i) => t + labelScores(img, b, [nums[i]])[0], 0);
+    if (sc / rest.length >= 0.4) choices.push({ score: sc, codes: nums });
+  }
+  // A key that skips letters its own way: read letter by letter, taken
+  // only when it reads clearly better than every usual run.
+  const lowerAdj = lower.map((s) => s.map((v, l) => ('ilo'.includes(LOWER[l]) ? v - 0.12 : v)));
+  const free = [];
+  for (const withZero of [true, false]) {
+    const from = withZero ? 1 : 0;
+    if (rest.length - from < 1) { if (withZero) free.push({ score: zero, codes: ['0'] }); continue; }
+    const a = even ? null : bestLetters(lowerAdj.slice(from), 'gilo'), b = bestLetters(upper.slice(from), 'io');
+    for (const [r, ABC] of [[a, LOWER], [b, UPPER]]) {
+      if (r) free.push({ score: r.score + (withZero ? zero : 0), codes: [...(withZero ? ['0'] : []), ...r.seq.map((l) => ABC[l])] });
+    }
+  }
+  if (!choices.length && !free.length) return boxes.map((_, i) => CODES[i]);
+  let best = choices.reduce((x, y) => (!x || y.score > x.score ? y : x), null);
+  const bestFree = free.reduce((x, y) => (!x || y.score > x.score ? y : x), null);
+  if (bestFree && (!best || bestFree.score > best.score + 0.25 * rest.length)) best = bestFree;
+  best.codes.forEach((c, i) => { codes[9 + i] = c; });
   return codes;
 }
 
 /** Best increasing sequence of letters for the label scores S (dynamic programming). */
-function bestLetters(S) {
+function bestLetters(S, cheap = '') {
   const m = S.length, L = 26;
+  // Keys skip letters that look like digits (lowercase g, i, l, o; capital
+  // I, O): those skips cost little. Any other skip is rare.
+  const cost = new Float64Array(L + 1);
+  for (let l = 0; l < L; l++) cost[l + 1] = cost[l] + (cheap.includes(String.fromCharCode(97 + l)) ? 0.05 : 0.45);
+  const skipped = (from, to) => cost[to] - cost[from]; // letters from..to-1 left out
   const best = Array.from({ length: m }, () => new Float64Array(L).fill(-Infinity));
   const from = Array.from({ length: m }, () => new Int16Array(L).fill(-1));
   // Keys start at a and skip a letter only now and then: each skipped
   // letter costs a little, so blurry labels fall back to a, b, c...
-  const SKIP = 0.3;
-  for (let l = 0; l < L; l++) best[0][l] = S[0][l] - SKIP * l;
+  for (let l = 0; l < L; l++) best[0][l] = S[0][l] - skipped(0, l);
   for (let i = 1; i < m; i++) {
     for (let l = 1; l < L; l++) {
       for (let k = 0; k < l; k++) {
-        const v = best[i - 1][k] - SKIP * (l - k - 1) + S[i][l];
+        const v = best[i - 1][k] - skipped(k + 1, l) + S[i][l];
         if (v > best[i][l]) { best[i][l] = v; from[i][l] = k; }
       }
     }
@@ -475,7 +562,7 @@ export function legendPalette(img, tolerant = false, area = null, labelImg = img
   const cols = detectLegend(img, tolerant, null, info, area);
   if (!cols.length) return [];
   let codes = null;
-  if (cols.length > 10 && info.runs?.length === cols.length) {
+  if (cols.length >= 10 && info.runs?.length === cols.length) {
     try {
       const boxes = info.runs.map((r) => tightBox(labelImg, { x: r.s, y: r.y0 ?? info.y0, w: r.e - r.s, h: (r.y1 ?? info.y1) - (r.y0 ?? info.y0) + 1, color: r.color }));
       codes = readKeyLabels(labelImg, boxes);
@@ -564,7 +651,7 @@ function readBox(img, paper, x0, x1, y0, y1) {
     if (!cols.length) continue;
     // labels are read on the page itself, where they may sit just outside the box
     let codes = null;
-    if (cols.length > 10 && info.runs?.length === cols.length) {
+    if (cols.length >= 10 && info.runs?.length === cols.length) {
       try {
         const boxes = info.runs.map((r) => tightBox(img, { x: r.s, y: (r.y0 ?? info.y0 - ta) + ta, w: r.e - r.s, h: (r.y1 ?? info.y1 - ta) - (r.y0 ?? info.y0 - ta) + 1, color: r.color }));
         codes = readKeyLabels(img, boxes);

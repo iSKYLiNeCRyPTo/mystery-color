@@ -135,11 +135,13 @@ export function templatesFor(codes) {
   const out = codes.map(() => []);
   for (const font of fonts) {
     for (const size of [16, 22]) {
+      // wide enough for two-digit codes (10, 11...)
+      const wide = Math.max(1, ...codes.map((c) => c.length));
       const big = document.createElement('canvas');
-      big.width = big.height = size * 4;
+      big.width = size * 4 * wide; big.height = size * 4;
       const bctx = big.getContext('2d', { willReadFrequently: true });
       const small = document.createElement('canvas');
-      small.width = small.height = Math.round((size * 4) / 3);
+      small.width = Math.round((size * 4 * wide) / 3); small.height = Math.round((size * 4) / 3);
       const sctx = small.getContext('2d', { willReadFrequently: true });
       codes.forEach((ch, ci) => {
         bctx.fillStyle = '#000';
@@ -291,6 +293,38 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
       for (let y = g.y; y < g.y + g.h; y++) for (let x = g.x; x < g.x + g.w; x++) if (comp[y * W + x] === id) g.px.push(y * W + x);
       glyphs.push(g);
     }
+  }
+
+  // 2c. Two-digit codes (10, 11...): the digits print as two marks side by
+  // side, so pairs like that in the same shape are read as one.
+  if (codes.some((c) => c.length > 1)) {
+    const byRegion = new Map();
+    for (const g of glyphs) { if (!byRegion.has(g.region)) byRegion.set(g.region, []); byRegion.get(g.region).push(g); }
+    const gone = new Set();
+    for (const list of byRegion.values()) {
+      list.sort((a, b) => a.x - b.x);
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        if (gone.has(a)) continue;
+        for (let j = i + 1; j < list.length; j++) {
+          const b = list[j];
+          if (gone.has(b)) continue;
+          const hMax = Math.max(a.h, b.h), hMin = Math.min(a.h, b.h);
+          const gap = b.x - (a.x + a.w);
+          if (gap > hMax * 0.6) break;
+          const overlap = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+          if (gap < -1 || hMin < hMax * 0.75 || overlap < hMin * 0.7 || b.x + b.w - a.x > hMax * 1.7) continue;
+          for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) if (comp[y * W + x] === b.id) comp[y * W + x] = a.id;
+          if (b.px) a.px = [...(a.px || []), ...b.px];
+          const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y);
+          a.w = Math.max(a.x + a.w, b.x + b.w) - x0; a.h = Math.max(a.y + a.h, b.y + b.h) - y0; a.x = x0; a.y = y0;
+          a.pair = true;
+          gone.add(b);
+          break;
+        }
+      }
+    }
+    if (gone.size) for (let i = glyphs.length - 1; i >= 0; i--) if (gone.has(glyphs[i])) glyphs.splice(i, 1);
   }
 
   // 3. Describe each mark (sharper crop if we can get one).
