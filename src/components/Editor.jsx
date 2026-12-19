@@ -198,12 +198,17 @@ export default function Editor({ bookId, page }) {
 
   /** Ask who's coloring this page; resolves with the name picked. */
   const askKid = useCallback(async (bid, n, names) => {
-    const pct = {};
+    // Each kid's own progress; a page colored before kids had their own
+    // shows its coloring for whoever will pick it up (see loadKidRecord).
+    const pct = {}, earlier = {};
+    const shared = await dbGet('progress', pageKey(bid, n)).catch(() => null);
     await Promise.all(names.map(async (k) => {
       const r = await dbGet('progress', kidKey(bid, n, k)).catch(() => null);
-      pct[k] = r?.progress || 0;
+      if (r) pct[k] = r.progress || 0;
+      else if (shared?.blob && (!shared.artist || shared.artist === k)) { pct[k] = shared.progress || 0; earlier[k] = true; }
+      else pct[k] = 0;
     }));
-    setKidAsk({ pct });
+    setKidAsk({ pct, earlier });
     return new Promise((res) => { kidResolve.current = res; });
   }, []);
   const pickKid = (name) => { setKidAsk(null); kidResolve.current?.(name); kidResolve.current = null; };
@@ -1022,6 +1027,7 @@ export default function Editor({ bookId, page }) {
                 <button key={n} className="kid-btn" style={{ '--kid': kidColor(settings, n) }} onClick={() => pickKid(n)}>
                   <span className="kid-name">{n}</span>
                   <span className="kid-pct">{kidAsk.pct[n] >= DONE_AT ? 'Finished ✓' : kidAsk.pct[n] > 0 ? `${Math.max(1, Math.floor(kidAsk.pct[n] * 100))}% colored` : 'Not started'}</span>
+                  {kidAsk.earlier?.[n] && <span className="kid-pct">(picks up the earlier coloring)</span>}
                 </button>
               ))}
             </div>
