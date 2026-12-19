@@ -390,19 +390,20 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .link-btn { border: 0; background: none; color: var(--accent); font-weight: 600; padding: 6px 2px; }
 
 /* Keep coloring: one swipeable row of big tiles */
-.strip { display: grid; grid-auto-flow: column; grid-auto-columns: clamp(150px, 38vw, 210px); gap: 16px; overflow-x: auto; padding: 6px 4px 10px; margin: -6px -4px 0; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.strip { display: grid; grid-auto-flow: column; grid-auto-columns: clamp(130px, 30vw, 160px); gap: 14px; overflow-x: auto; padding: 6px 4px 10px; margin: -6px -4px 0; scroll-snap-type: x mandatory; scrollbar-width: none; }
 .strip::-webkit-scrollbar { display: none; }
 .strip > * { scroll-snap-align: start; }
 
 /* Shelves of books: big covers */
-.shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(150px, 42vw, 220px), 1fr)); gap: 22px 18px; }
+.shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(130px, 30vw, 140px), 1fr)); gap: 16px 14px; }
+.shelf .thumb, .strip .thumb { aspect-ratio: 0.85; }
 .book-open { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; transition: transform .12s; }
 .book-open:active { transform: scale(.97); }
 .book-open img { -webkit-user-drag: none; pointer-events: none; }
 .cover-wrap { position: relative; }
 .cover-wrap .thumb { border-radius: 14px; box-shadow: 0 8px 22px rgba(0, 0, 0, .45); }
-.cover-badge { position: absolute; right: 8px; bottom: 8px; background: #34c759; color: #fff; font-weight: 800; font-size: 14px; border-radius: 999px; padding: 3px 10px; box-shadow: 0 2px 6px rgba(0, 0, 0, .4); }
-.library .book-meta b { font-size: 17px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25; }
+.cover-badge { position: absolute; right: 6px; bottom: 6px; background: #34c759; color: #fff; font-weight: 800; font-size: 12px; border-radius: 999px; padding: 2px 8px; box-shadow: 0 2px 6px rgba(0, 0, 0, .4); }
+.library .book-meta b { font-size: 15px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25; }
 .grownups { text-align: center; margin-top: 30px; }
 .grownups .footnote { margin-top: 12px; }
 
