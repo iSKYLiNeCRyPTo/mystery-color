@@ -354,7 +354,7 @@ export class Painter {
     const prev = this.settings;
     this.settings = { ...next };
     if (!this.W) return;
-    if (prev.lineStrength !== next.lineStrength || !!prev.showOriginal !== !!next.showOriginal || prev.sharpInk !== next.sharpInk
+    if (prev.lineStrength !== next.lineStrength || !!prev.showOriginal !== !!next.showOriginal || prev.showOriginalFree !== next.showOriginalFree || prev.sharpInk !== next.sharpInk
       || prev.fillNumbers !== next.fillNumbers || prev.markerTexture !== next.markerTexture) {
       this.updateLines();
       if (this.locked) this.setSmooth(true);
@@ -462,7 +462,7 @@ export class Painter {
   drawOutline() {
     const c = this.outlineCanvas;
     if (!c) return;
-    const on = this.coverOn() && !this.settings.showOriginal;
+    const on = this.coverOn() && !this.showOriginal();
     this.stage.classList.toggle('outlined', on);
     if (!on) { c.width = 1; c.height = 1; this.outlineDirty = false; return; }
     if (c.width !== this.W || c.height !== this.H) { c.width = this.W; c.height = this.H; }
@@ -491,6 +491,11 @@ export class Painter {
    * between two filled shapes disappears while a shape still to color keeps
    * its outline and its number. Clean pages only.
    */
+  /** Show the printed lines? Coloring books keep their own thick lines unless turned off. */
+  showOriginal() {
+    return this.free ? this.settings.showOriginalFree !== false : !!this.settings.showOriginal;
+  }
+
   coverOn() {
     return !!(this.trace && !this.asIs && this.W && !this.free && this.settings.fillNumbers !== false);
   }
@@ -722,7 +727,7 @@ export class Painter {
     if (this.asIs) { this.lctx.putImageData(this.lineData, 0, 0); return; } // exactly as uploaded
     // "Show the original page": the printed lines and numbers (made solid)
     // are what you see, while fills still stop at the clean redrawn lines.
-    if (!this.trace || this.settings.showOriginal) {
+    if (!this.trace || this.showOriginal()) {
       makeLineImage(this.lineData, k, out);
       this.lctx.putImageData(out, 0, 0);
       return;
@@ -1921,7 +1926,7 @@ export class Painter {
       // the picture is crisp at any zoom (the page-size picture with its own
       // lines still shows while the view moves).
       const sharp = !!(this.inkCanvas && this.bareCanvas && this.trace && !this.asIs
-        && !this.settings.showOriginal && this.settings.sharpInk !== false);
+        && !this.showOriginal() && this.settings.sharpInk !== false);
       // A clean page's finished look is the picture alone: no numbers.
       const c = this.withNumbers('none', () => finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask(), { bare: sharp }));
       if (paint !== this.colorCanvas) { paint.width = paint.height = 0; }
@@ -2016,7 +2021,7 @@ export class Painter {
   /** Whether the lines are drawn as sharp ink over the page right now. */
   inkActive() {
     return !!(this.inkCanvas && this.trace && this.W && !this.asIs && (!this.locked || this.fin)
-      && !this.settings.showOriginal && this.settings.sharpInk !== false);
+      && !this.showOriginal() && this.settings.sharpInk !== false);
   }
 
   /** Redraw the ink soon, for the same view (something on the page changed). */
