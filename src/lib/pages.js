@@ -61,6 +61,17 @@ export function bookName(file) {
 
 export async function listBooks() {
   const books = await dbAll('books');
+  // Books added before names were tidied keep their file's name ("765929333
+  // Coloriages Mysteres Famille CYDEM Disney"): tidy those once. A name that
+  // doesn't look like a file name (one typed in by hand) is left alone.
+  for (const b of books) {
+    if (b.tidied || !b.name) continue;
+    const looksLikeFile = /^\s*\d{5,}\b|\bcydem\b|\bcoloriages?\s+myst|\(\d+\)\s*$|^[^a-z]*[A-Z]{4,}[^a-z]*$/i.test(b.name) && (/\d{5,}|cydem|coloriages?|\(\d+\)/i.test(b.name) || b.name === b.name.toUpperCase());
+    const name = looksLikeFile ? bookName(b.name) : b.name;
+    b.tidied = true;
+    if (name !== b.name) b.name = name;
+    await dbPut('books', b.id, b).catch(() => {});
+  }
   return books.sort((a, b) => b.addedAt - a.addedAt);
 }
 
