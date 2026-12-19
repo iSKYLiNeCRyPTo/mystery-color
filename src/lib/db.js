@@ -92,6 +92,7 @@ export const DEFAULT_SETTINGS = {
   sharpInk: true,      // lines and numbers drawn crisp at screen resolution
   focus: true,         // the picked color's numbers and shapes only (others hidden)
   artists: ['Bentley', 'Kenzie'], // who colors: picked when a page is opened; each has their own progress
+  freeColors: null,    // coloring books: the latest colors picked (null = starter set)
   artistColors: { Bentley: '#2f7cf6', Kenzie: '#ff5fa8' }, // frame color of each one's finished pictures
   v: 5,                // settings version
 };

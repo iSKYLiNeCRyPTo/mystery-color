@@ -203,7 +203,10 @@ export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThu
       lineShare = total ? lines / total : 0;
       c.width = c.height = 0;
     }
-    return { colors, coloring: colorful < 0.05 && whiteShare > 0.6 && colors >= 3 && lineShare > 0.06, thumb };
+    // drawing: a line-art page (no color key needed): what a plain coloring book is made of
+    // (judged on the whole page: a plain coloring page has no key strip)
+    const drawing = colorful < 0.05 && whiteShare > 0.6 && whiteShare < 0.995;
+    return { colors, coloring: colorful < 0.05 && whiteShare > 0.6 && colors >= 3 && lineShare > 0.06, drawing, thumb };
   } finally {
     page.cleanup();
   }

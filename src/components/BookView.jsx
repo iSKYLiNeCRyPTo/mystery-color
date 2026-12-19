@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { dbGet, dbKeys, dbPut, deleteBook, loadSettings } from '../lib/db.js';
 import { DoneChips } from './Library.jsx';
 import { closePdf } from '../lib/pdf.js';
-import { pageKey, splitKey, scanBook, needsScan, difficultyOf, isColoringPage, pageFacts } from '../lib/pages.js';
+import { pageKey, splitKey, scanBook, needsScan, difficultyOf, isColoringPage, pageFacts, isFreeBook } from '../lib/pages.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -99,10 +99,10 @@ export default function BookView({ bookId }) {
         <button className="icon-btn" onClick={() => go('/')} title="Library"><Icon.back /></button>
         <h1 onClick={rename} title="Rename">{book.name}</h1>
         {book.kind === 'photos' && (
-          <button className="pill" onClick={() => go(`/photo/${book.id}`)}><Icon.camera /> Add photo page</button>
+          <button className="pill" onClick={() => go(`/${isFreeBook(book) ? 'drawing' : 'photo'}/${book.id}`)}><Icon.camera /> Add photo page</button>
         )}
       </header>
-      {book.pageCount > 0 && (
+      {book.pageCount > 0 && !isFreeBook(book) && (
         <div className="tabs small" role="tablist">
           {['all', 'easy', 'medium', 'hard'].map((f) => (
             <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
@@ -121,7 +121,7 @@ export default function BookView({ bookId }) {
             <button key={n} className={`page-tile ${thumbs[k] ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${n}`)}>
               <Thumb book={book} page={n} progressThumb={thumbs[k]} />
               <span className="page-num">{n}</span>
-              {info[n]?.coloring && <span className="colors-chip">{info[n].colors} colors</span>}
+              {info[n]?.coloring && !isFreeBook(book) && <span className="colors-chip">{info[n].colors} colors</span>}
               {doneKeys.has(k) && <DoneChips by={doneKeys.get(k)} settings={kidSettings} />}
             </button>
           );
@@ -130,7 +130,7 @@ export default function BookView({ bookId }) {
       {filter === 'all' && other.length > 0 && (
         <div className="other-pages">
           <button className="pill" onClick={() => setShowOther((v) => !v)}>
-            {showOther ? 'Hide other pages' : `Show other pages (${other.length}): cover, intro, answer key`}
+            {showOther ? 'Hide other pages' : `Show other pages (${other.length}): ${isFreeBook(book) ? 'cover and other pages' : 'cover, intro, answer key'}`}
           </button>
         </div>
       )}

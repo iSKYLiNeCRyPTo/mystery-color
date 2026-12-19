@@ -25,7 +25,7 @@ const jobs = new Map(); // bookId -> promise of the answer list
  * coloring: [page numbers] } or null when the book has no answers.
  */
 export function bookAnswers(book) {
-  if (book.kind !== 'pdf' || !book.pageInfo) return Promise.resolve(null);
+  if (book.kind !== 'pdf' || !book.pageInfo || book.style === 'free') return Promise.resolve(null);
   // Until every page has been sorted, which pages are coloring pages isn't
   // known: don't look yet (and don't remember "none").
   if (needsScan(book)) return Promise.resolve(null);

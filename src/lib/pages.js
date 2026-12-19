@@ -25,7 +25,11 @@ export async function loadPageCanvas(book, n, quality) {
   return blobToCanvas(blob);
 }
 
-export async function importPdf(file, onStatus) {
+/**
+ * Import a PDF. style 'free' = a plain coloring book (pick any color), else
+ * color by number.
+ */
+export async function importPdf(file, onStatus, style = null) {
   await requestPersistence();
   const id = newId();
   onStatus?.('Reading PDF…');
@@ -34,7 +38,7 @@ export async function importPdf(file, onStatus) {
   onStatus?.(`Saving ${Math.round(file.size / 1048576)} MB on this device…`);
   await dbPut('files', id, file);
   const name = file.name.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Coloring book';
-  const book = { id, name, kind: 'pdf', pageCount, addedAt: Date.now(), size: file.size };
+  const book = { id, name, kind: 'pdf', pageCount, addedAt: Date.now(), size: file.size, ...(style === 'free' ? { style: 'free' } : {}) };
   await dbPut('books', id, book);
   return book;
 }
@@ -44,9 +48,9 @@ export async function listBooks() {
   return books.sort((a, b) => b.addedAt - a.addedAt);
 }
 
-export async function createPhotoBook(name = 'Photo pages') {
+export async function createPhotoBook(name = 'Photo pages', style = null) {
   const id = newId();
-  const book = { id, name, kind: 'photos', pageCount: 0, addedAt: Date.now(), size: 0 };
+  const book = { id, name, kind: 'photos', pageCount: 0, addedAt: Date.now(), size: 0, ...(style === 'free' ? { style: 'free' } : {}) };
   await dbPut('books', id, book);
   return book;
 }
@@ -155,7 +159,7 @@ export function scanBook(bookId, onProgress) {
       try {
         if (doc) {
           const r = await scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb });
-          info[n] = { colors: r.colors, coloring: r.coloring };
+          info[n] = { colors: r.colors, coloring: r.coloring, drawing: r.drawing };
           if (!(await dbGet('thumbs', pageKey(bookId, n)))) await dbPut('thumbs', pageKey(bookId, n), r.thumb);
         } else {
           const blob = await dbGet('files', `${bookId}:img:${n}`);
@@ -212,8 +216,13 @@ export function isColoringPage(book, n) {
   if (book.kind !== 'pdf') return true;
   const info = book.scanV === SCAN_VERSION ? book.pageInfo?.[n] : null;
   if (!info) return true;
+  // a plain coloring book: any line-art page (no color key needed)
+  if (isFreeBook(book)) return !!(info.drawing ?? info.coloring);
   return !!info.coloring;
 }
+
+/** A plain coloring book: kids pick any color, no numbers. */
+export const isFreeBook = (book) => book?.style === 'free';
 
 /** Next / previous coloring page from n (dir = +1 or -1), or null. */
 export function stepPage(book, n, dir) {

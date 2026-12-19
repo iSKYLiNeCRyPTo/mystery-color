@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
-import { loadPageCanvas, pageKey, kidKey, hiResSampler, stepPage, isColoringPage } from '../lib/pages.js';
+import { loadPageCanvas, pageKey, kidKey, hiResSampler, stepPage, isColoringPage, isFreeBook } from '../lib/pages.js';
+import ColorPicker, { STARTER_COLORS } from './ColorPicker.jsx';
 import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
@@ -93,6 +94,7 @@ export default function Editor({ bookId, page }) {
   const [smoothing, setSmoothing] = useState(false);
   const [artist, setArtistState] = useState(null); // who's coloring (each has their own progress on a page)
   const artistRef = useRef(null);
+  const [showPicker, setShowPicker] = useState(false); // coloring books: the box of colors
   const [kidAsk, setKidAsk] = useState(null);      // { pct: { name: share colored } } while asking who's coloring
   const kidResolve = useRef(null);
   const [reading, setReading] = useState(false);   // reading the printed numbers
@@ -309,7 +311,8 @@ export default function Editor({ bookId, page }) {
           showToast('Only tiny bits crossed a line, so they were cleaned up. Color more of a shape to fill it.', 2600);
         },
         onSpread: (n) => showToast(`Also filled ${n} touching shape${n === 1 ? '' : 's'} with the same number.`, 2200),
-        onLeak: () => showToast('That fill spread over a big area. If it leaked, tap Undo and raise "Close line gaps" in Settings.', 4500),
+        // (coloring books have big shapes on purpose: no warning there)
+        onLeak: () => { if (!isFreeBook(bookRef.current)) showToast('That fill spread over a big area. If it leaked, tap Undo and raise "Close line gaps" in Settings.', 4500); },
       },
     );
     painter.getStatus = () => statusRef.current;
@@ -371,7 +374,7 @@ export default function Editor({ bookId, page }) {
         const asIs = b.kind === 'pdf' && !isColoringPage(b, page);
         const prepare = s.redraw !== false && !asIs
           ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); },
-            b.kind === 'pdf' ? () => findNumbersFirst(b, page, job.W, job.H) : null)
+            b.kind === 'pdf' && !isFreeBook(b) ? () => findNumbersFirst(b, page, job.W, job.H) : null)
           : null;
         // A saved image of a page (not a camera photo) is cleaned like a
         // scanned book page.
@@ -389,6 +392,20 @@ export default function Editor({ bookId, page }) {
         if (!(await showKidPaint(kid, prog, () => cancelled))) return;
         // a finished page stays in the finished look until switched back
 
+        if (isFreeBook(b)) {
+          // A plain coloring book: no key and no numbers, the kids' own colors.
+          const pal = (s.freeColors?.length ? s.freeColors : STARTER_COLORS).map((c) => ({ code: '', color: c }));
+          paletteRef.current = pal;
+          setPalette(pal);
+          setPaletteSource('free');
+          setColor(pal[0].color);
+          setLoading(null);
+          if (!asIs && !seenHint()) {
+            showToast('Tap the big color circle to pick any color, then tap a shape to fill it. Pinch to zoom, two-finger tap = undo.', 6500);
+            markHintSeen();
+          }
+          return;
+        }
         let pal = prog?.palette;
         let source = 'saved';
         if (pal?.length && b.kind !== 'photos') {
@@ -451,7 +468,7 @@ export default function Editor({ bookId, page }) {
 
   // The book's own answer picture for this page (from its "Solutions" pages),
   // fetched when Settings is open or it's shown beside the page.
-  const wantAnswer = !!book && (showSettings || !!settings?.showAnswer);
+  const wantAnswer = !!book && !isFreeBook(book) && (showSettings || !!settings?.showAnswer);
   useEffect(() => {
     setAnswer(null);
   }, [bookId, page]);
@@ -686,7 +703,7 @@ export default function Editor({ bookId, page }) {
   // Read the printed numbers in the background (shapes + codes).
   const runAnalysis = useCallback(async () => {
     const p = painterRef.current, b = bookRef.current;
-    if (!p?.W || !b) return;
+    if (!p?.W || !b || isFreeBook(b)) return; // a coloring book has no numbers to read
     const token = ++analysisToken.current;
     p.analysis = null;
     statusRef.current = null;
@@ -844,8 +861,20 @@ export default function Editor({ bookId, page }) {
     setColor(palette[i].color);
   };
 
+  /** Coloring books: use a color, and keep it at the front of the bar. */
+  const useFreeColor = (hex) => {
+    const c = hex.toLowerCase();
+    setColor(c);
+    const mine = [c, ...(settingsRef.current?.freeColors?.length ? settingsRef.current.freeColors : STARTER_COLORS).filter((x) => x.toLowerCase() !== c)].slice(0, 16);
+    updateSettings({ freeColors: mine });
+    const pal = mine.map((x) => ({ code: '', color: x }));
+    paletteRef.current = pal;
+    setPalette(pal);
+  };
+
   const onColorInput = (e) => {
     const hex = e.target.value;
+    if (free && editIndexRef.current === -1) { useFreeColor(hex); return; }
     const i = editIndexRef.current;
     if (i >= 0 && i < palette.length) {
       setPal(palette.map((s, j) => (j === i ? { ...s, color: hex } : s)));
@@ -953,6 +982,7 @@ export default function Editor({ bookId, page }) {
 
   const goPage = (n) => { saveNow(); carryKid = artistRef.current; go(`/book/${bookId}/page/${n}`); };
 
+  const free = isFreeBook(book);
   const p = painterRef.current;
   const saveLabel = { saved: 'Saved', saving: 'Saving…', unsaved: 'Edited', error: 'Save failed' }[saveState];
   const pctLabel = pct > 0 && pct < 0.01 ? '<1%' : `${Math.min(100, Math.floor(pct * 100))}%`;
@@ -1073,16 +1103,16 @@ export default function Editor({ bookId, page }) {
             )}
           </div>
         )}
-        <button className="current" style={{ background: color }} onClick={customColor} title="Pick any color" />
+        <button className={`current${free ? ' big-pick' : ''}`} style={{ background: color }} onClick={free ? () => setShowPicker(true) : customColor} title="Pick any color" />
         <div className="swatches">
           {palette.map((s, i) => (
             <div key={i} className={`swatch-wrap ${editPalette ? 'editing' : ''}`}>
               <button
                 className={`swatch ${!editPalette && s.color.toLowerCase() === color.toLowerCase() ? 'on' : ''} ${!editPalette && codeInfo?.done.has(s.code) ? 'done' : ''}`}
                 style={{ background: s.color, color: textOn(s.color) }}
-                onClick={() => pickSwatch(i)}
+                onClick={() => (free ? setColor(s.color) : pickSwatch(i))}
                 onDoubleClick={() => editPalette && relabel(i)}
-                title={editPalette ? 'Tap to change color, double-tap to change code' : codeInfo?.done.has(s.code) ? `${s.code}: all done` : `Code ${s.code}`}
+                title={free ? 'Color with this' : editPalette ? 'Tap to change color, double-tap to change code' : codeInfo?.done.has(s.code) ? `${s.code}: all done` : `Code ${s.code}`}
               >
                 {s.code}
                 {!editPalette && codeInfo?.done.has(s.code) && <span className="swatch-badge done">✓</span>}
@@ -1090,7 +1120,7 @@ export default function Editor({ bookId, page }) {
               {editPalette && <button className="swatch-x" onClick={() => removeSwatch(i)} title="Remove"><Icon.close width={12} height={12} /></button>}
             </div>
           ))}
-          {!editPalette && !palette.some((s) => s.color.toLowerCase() === WHITE) && (
+          {!free && !editPalette && !palette.some((s) => s.color.toLowerCase() === WHITE) && (
             <div className="swatch-wrap white-wrap">
               <button
                 className={`swatch white ${color.toLowerCase() === WHITE ? 'on' : ''}`}
@@ -1102,14 +1132,21 @@ export default function Editor({ bookId, page }) {
           )}
           {editPalette && <button className="swatch add" onClick={addSwatch} title="Add color"><Icon.plus /></button>}
         </div>
-        <div className="palette-actions">
+        {free && <button className="pill more-colors" onClick={() => setShowPicker(true)}><Icon.plus /> More colors</button>}
+        {!free && <div className="palette-actions">
           {editPalette && <button className="pill" onClick={redetect} title="Read the key from the page again"><Icon.refresh /> Re-read key</button>}
           <button className={`pill ${editPalette ? 'on' : ''}`} onClick={() => setEditPalette((v) => !v)}>
             {editPalette ? 'Done' : <><Icon.edit /> Edit</>}
           </button>
-        </div>
+        </div>}
         <input ref={colorInputRef} type="color" className="hidden-color" onChange={onColorInput} />
       </footer>
+
+      {showPicker && (
+        <ColorPicker color={color} onClose={() => setShowPicker(false)}
+          onPick={(c) => { useFreeColor(c); setShowPicker(false); }}
+          onAny={() => { setShowPicker(false); customColor(); }} />
+      )}
 
       {pickKey && painterRef.current?.pageData && (
         <KeyPicker pageData={painterRef.current.pageData} busy={pickBusy} onPick={readBoxedKey} onCancel={() => setPickKey(false)} />
@@ -1122,7 +1159,7 @@ export default function Editor({ bookId, page }) {
       {showSettings && settings && (
         <div className="settings-panel">
           <div className="settings-head"><b>Settings</b><button className="icon-btn sm" onClick={() => setShowSettings(false)}><Icon.close /></button></div>
-          {book && (
+          {book && !free && (
             <div className="answer-box">
               <b>Answer</b>
               {answerPick ? (
@@ -1181,11 +1218,11 @@ export default function Editor({ bookId, page }) {
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
           <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>
-          <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>
-          <label className="check"><input type="checkbox" checked={settings.fillNumbers !== false} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Colors cover the numbers, like markers (outlines always stay)</label>
+          {!free && <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>}
+          {!free && <label className="check"><input type="checkbox" checked={settings.fillNumbers !== false} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Colors cover the numbers, like markers (outlines always stay)</label>}
           <label className="check"><input type="checkbox" checked={settings.markerTexture !== false} onChange={(e) => updateSettings({ markerTexture: e.target.checked })} /> Marker texture on the colors</label>
-          <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Highlight the spots left for the picked color</label>
-          <label className="check"><input type="checkbox" checked={settings.showKey !== false} onChange={(e) => updateSettings({ showKey: e.target.checked })} /> Show the printed color key under the page</label>
+          {!free && <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Highlight the spots left for the picked color</label>}
+          {!free && <label className="check"><input type="checkbox" checked={settings.showKey !== false} onChange={(e) => updateSettings({ showKey: e.target.checked })} /> Show the printed color key under the page</label>}
           <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
           {settings.redraw !== false && (
             <label className="check"><input type="checkbox" checked={!!settings.showOriginal} onChange={(e) => updateSettings({ showOriginal: e.target.checked })} /> Show the original lines and numbers (fills still follow the clean lines)</label>
@@ -1218,8 +1255,9 @@ export default function Editor({ bookId, page }) {
           </div>
           <p className="muted small">
             Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            {free ? 'Coloring book: tap the big color circle or More colors to pick any color; your latest colors stay in the bar.' : <>
             A ✓ on a swatch means every shape with that number is colored. The white swatch at the end is for spots the key leaves out.
-            Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.
+            Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.</>}
           </p>
           <p className="muted small">Version {__BUILD__}</p>
         </div>

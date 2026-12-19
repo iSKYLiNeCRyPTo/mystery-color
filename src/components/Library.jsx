@@ -6,7 +6,8 @@ import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 
 const TABS = [
-  { id: 'books', label: 'Books' },
+  { id: 'books', label: 'Color by number' },
+  { id: 'coloring', label: 'Coloring books' },
   { id: 'wip', label: 'In progress' },
   { id: 'gallery', label: 'Gallery' },
   { id: 'easy', label: 'Easy' },
@@ -193,7 +194,7 @@ export default function Library() {
     if (!file) return;
     setError(null);
     try {
-      const book = await importPdf(file, setStatus);
+      const book = await importPdf(file, setStatus, tab === 'coloring' ? 'free' : null);
       setStatus(null);
       go(`/book/${book.id}`);
     } catch (err) {
@@ -203,11 +204,18 @@ export default function Library() {
     }
   };
 
+  // The books on this shelf: color by number, or plain coloring books.
+  const shelf = useMemo(() => {
+    if (!books || (tab !== 'books' && tab !== 'coloring')) return null;
+    return books.filter((b) => (b.style === 'free') === (tab === 'coloring'));
+  }, [books, tab]);
+
   // Pages for the difficulty tabs, easiest first.
   const levelPages = useMemo(() => {
     if (!books || !LEVELS.includes(tab)) return [];
     const out = [];
     for (const b of books) {
+      if (b.style === 'free') continue; // levels are for color by number
       const d = difficultyOf(b);
       for (const p of d.pages) if (d.level(p.colors) === tab) out.push({ book: b, page: p.page, colors: p.colors });
     }
@@ -236,14 +244,14 @@ export default function Library() {
         <div className="notice"><span className="spinner" /> Sorting pages of {scanning.name} by difficulty… {scanning.done} of {scanning.total}</div>
       )}
 
-      {tab === 'books' && (
+      {shelf && (
         <>
           <div className="lib-actions">
             <button className="big-btn" onClick={() => fileRef.current?.click()}>
-              <Icon.book /> <span><b>Import a PDF book</b><small>Scanned mystery coloring books work best</small></span>
+              <Icon.book /> <span><b>Import a PDF book</b><small>{tab === 'coloring' ? 'Any coloring book: pick your own colors' : 'Scanned mystery coloring books work best'}</small></span>
             </button>
-            <button className="big-btn" onClick={() => go('/photo')}>
-              <Icon.camera /> <span><b>Add a page from a photo</b><small>Snap a page you own, get its color key</small></span>
+            <button className="big-btn" onClick={() => go(tab === 'coloring' ? '/drawing' : '/photo')}>
+              <Icon.camera /> <span><b>Add a page from a photo</b><small>{tab === 'coloring' ? 'Snap a coloring page you own' : 'Snap a page you own, get its color key'}</small></span>
             </button>
             <input ref={fileRef} type="file" accept="application/pdf,.pdf" hidden onChange={onPdf} />
           </div>
@@ -251,16 +259,16 @@ export default function Library() {
           {status && <div className="notice"><span className="spinner" /> {status}</div>}
           {error && <div className="notice error">{error}</div>}
 
-          {books && books.length === 0 && !status && (
+          {shelf && shelf.length === 0 && !status && (
             <div className="empty">
-              <p>No books yet.</p>
+              <p>{tab === 'coloring' ? 'No coloring books yet. Add one to color with any colors you like.' : 'No books yet.'}</p>
               <p className="muted">Your books and coloring stay on this device. Nothing is uploaded.</p>
             </div>
           )}
 
           <div className="book-grid">
-            {books?.map((b) => {
-              const started = [...progress.keys()].filter((k) => k.startsWith(b.id + ':')).length;
+            {shelf?.map((b) => {
+              const started = [...progress.entries()].filter(([k, pr]) => k.startsWith(b.id + ':') && pr.started).length;
               return (
                 <div key={b.id} className="book-card">
                   <button className="book-open" onClick={() => go(`/book/${b.id}`)}>
@@ -372,7 +380,7 @@ export default function Library() {
         </>
       )}
 
-      {tab === 'books' && (
+      {shelf && (
         <p className="muted footnote">
           {usage && <>Using {formatSize(usage.usage)} of storage on this device. </>}
           Version {__BUILD__}

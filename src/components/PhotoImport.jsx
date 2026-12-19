@@ -22,7 +22,7 @@ function textOn(hex) {
   return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#111' : '#fff';
 }
 
-export default function PhotoImport({ bookId }) {
+export default function PhotoImport({ bookId, free: freeRoute = false }) {
   const [step, setStep] = useState('pick'); // pick | corners | working | review
   const [src, setSrc] = useState(null);
   const [quad, setQuad] = useState(null);
@@ -34,6 +34,8 @@ export default function PhotoImport({ bookId }) {
   const [turns, setTurns] = useState(0);
   const [busy, setBusy] = useState(null);
   const [digital, setDigital] = useState(false); // a saved image of a page, not a camera photo
+  // a plain coloring page (any colors), from the Coloring books section or a coloring book
+  const free = freeRoute || books.find((b) => b.id === (target || bookId))?.style === 'free';
   const camRef = useRef(null);
   const libRef = useRef(null);
 
@@ -41,9 +43,11 @@ export default function PhotoImport({ bookId }) {
     listBooks().then((all) => {
       const photoBooks = all.filter((b) => b.kind === 'photos');
       setBooks(photoBooks);
-      if (!bookId && photoBooks.length) setTarget(photoBooks[0].id);
+      // a new page goes to a book of the same kind (coloring book or color by number)
+      const same = photoBooks.filter((b) => (b.style === 'free') === freeRoute);
+      if (!bookId) setTarget(same.length ? same[0].id : '__new');
     });
-  }, [bookId]);
+  }, [bookId, freeRoute]);
 
   useEffect(() => () => { if (result?.url) URL.revokeObjectURL(result.url); }, [result]);
 
@@ -141,9 +145,9 @@ export default function PhotoImport({ bookId }) {
       let id = target;
       if (!id || id === '__new') {
         const name = prompt('Name for this collection of photo pages', 'Photo pages') || 'Photo pages';
-        id = (await createPhotoBook(name.trim() || 'Photo pages')).id;
+        id = (await createPhotoBook(name.trim() || (free ? 'My coloring pages' : 'Photo pages'), free ? 'free' : null)).id;
       }
-      const n = await addPhotoPage(id, result.canvas, result.palette, result.info);
+      const n = await addPhotoPage(id, result.canvas, free ? [] : result.palette, result.info);
       result.canvas.width = result.canvas.height = 0;
       go(`/book/${id}/page/${n}`);
     } catch (err) {
@@ -197,18 +201,18 @@ export default function PhotoImport({ bookId }) {
         <div className="review">
           <img className="review-img" src={result.url} alt="Straightened page" />
           <div className="review-side">
-            <h3>Color key</h3>
-            {result.palette.length
+            {!free && <h3>Color key</h3>}
+            {free ? <p className="muted">A coloring page: pick any colors you like while coloring.</p> : result.palette.length
               ? <div className="swatches wrap">{result.palette.map((s) => <span key={s.code} className="swatch static" style={{ background: s.color, color: textOn(s.color) }}>{s.code}</span>)}</div>
               : <p className="muted">No color key found. You can still color it and add your own colors in the editor.</p>}
-            {result.info?.srcH < SMALL_PAGE && (
+            {!free && result.info?.srcH < SMALL_PAGE && (
               <p className="notice small">This image is small ({result.info.srcH} pixels tall), so its printed numbers are only a few pixels high. They stay as printed, and coloring by number may need a closer look. A larger copy of the page, or a photo of the printed page, gives clear numbers.</p>
             )}
-            <p className="muted small">The letters are read from the key. If one is wrong, fix it in the editor under Edit (double-tap a swatch to change its code).</p>
+            {!free && <p className="muted small">The letters are read from the key. If one is wrong, fix it in the editor under Edit (double-tap a swatch to change its code).</p>}
             <label className="field">Save to
               <select value={target} onChange={(e) => setTarget(e.target.value)}>
-                {books.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                <option value="__new">New photo collection…</option>
+                {books.filter((b) => (b.style === 'free') === free).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                <option value="__new">{free ? 'New coloring book…' : 'New photo collection…'}</option>
               </select>
             </label>
             <div className="photo-bar">
