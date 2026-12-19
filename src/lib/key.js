@@ -194,8 +194,39 @@ export function findKeyStrip(img) {
   return boxes;
 }
 
+/**
+ * A swatch with a printed outline: the outline reaches the box's edges and
+ * isn't part of the label, so ink touching the edges is dropped (unless
+ * that would leave nothing, as with a label that fills the box).
+ */
+function dropFrame(ink, w, h) {
+  const seen = new Uint8Array(w * h), edge = [];
+  let kept = 0, total = 0;
+  const stack = [];
+  for (let i = 0; i < w * h; i++) {
+    if (!ink[i] || seen[i]) continue;
+    const comp = [];
+    let touches = false;
+    seen[i] = 1; stack.push(i);
+    while (stack.length) {
+      const j = stack.pop(); comp.push(j);
+      const x = j % w, y = (j / w) | 0;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) touches = true;
+      for (const k of [j - 1, j + 1, j - w, j + w]) {
+        if (k < 0 || k >= w * h || seen[k] || !ink[k]) continue;
+        if ((k === j - 1 && x === 0) || (k === j + 1 && x === w - 1)) continue;
+        seen[k] = 1; stack.push(k);
+      }
+    }
+    total += comp.length;
+    if (touches) edge.push(comp); else kept += comp.length;
+  }
+  if (kept < total * 0.25) return; // the label itself reaches the edges
+  for (const comp of edge) for (const j of comp) ink[j] = 0;
+}
+
 /** How well the label inside a swatch matches each candidate character. */
-function labelScores(img, b, chars) {
+function labelScores(img, b, chars, heights = null) {
   const { width: W, data } = img;
   const mx = Math.max(1, Math.floor(b.w * 0.12)), my = Math.max(1, Math.floor(b.h * 0.08));
   const w = b.w - 2 * mx, h = b.h - 2 * my;
@@ -205,6 +236,10 @@ function labelScores(img, b, chars) {
     const d = Math.hypot(data[p] - b.color[0], data[p + 1] - b.color[1], data[p + 2] - b.color[2]);
     ink[y * w + x] = d > 40 ? d : 0;
   }
+  dropFrame(ink, w, h);
+  let gy0 = h, gy1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (ink[y * w + x]) { if (y < gy0) gy0 = y; gy1 = y; }
+  heights?.push(gy1 >= gy0 ? gy1 - gy0 + 1 : 0);
   const g = describeGlyph(ink, w, h);
   const T = templatesFor(chars);
   return chars.map((_, i) => (g ? T[i].reduce((m, v) => Math.max(m, dot(v, g.vec)), -1) : 0));
@@ -220,16 +255,30 @@ export function readKeyLabels(img, boxes) {
   const codes = boxes.map((_, i) => (i < 10 ? DIGITS[i] : null));
   const rest = boxes.slice(10);
   if (!rest.length) return codes;
-  const lower = rest.map((b) => labelScores(img, b, LOWER));
+  const heights = [];
+  const lower = rest.map((b) => labelScores(img, b, LOWER, heights));
   const upper = rest.map((b) => labelScores(img, b, UPPER));
-  const sum = (S) => S.reduce((a, s) => a + Math.max(...s), 0);
-  const useLower = sum(lower) > sum(upper);
-  const ABC = useLower ? LOWER : UPPER;
   // Lowercase keys leave out i, l and o (they read like 1, 0 and each
   // other), so on a blurry scan those lose a close call.
-  const S = useLower ? lower.map((s) => s.map((v, l) => ('ilo'.includes(LOWER[l]) ? v - 0.12 : v))) : upper;
-  // best increasing sequence of letters (dynamic programming)
-  const m = rest.length, L = 26;
+  const lowerAdj = lower.map((s) => s.map((v, l) => ('ilo'.includes(LOWER[l]) ? v - 0.12 : v)));
+  // Each case's best run of letters, skips included: a key that reads
+  // A B C D E straight through beats one that needs a skipped letter.
+  const a = bestLetters(lowerAdj), b = bestLetters(upper);
+  if (!a && !b) return boxes.map((_, i) => CODES[i]);
+  // Lowercase runs mix short letters (a, c, e) with tall ones (b, d, f);
+  // labels all the same height are capitals, whatever the font.
+  const hs = heights.filter((v) => v > 0);
+  const medH = [...hs].sort((x, y) => x - y)[hs.length >> 1];
+  const even = hs.length >= 3 && hs.filter((v) => Math.abs(v - medH) <= medH * 0.12).length >= hs.length * 0.8;
+  const useLower = a && !(even && b) && (!b || a.score > b.score);
+  const pick = useLower ? a : b, ABC = useLower ? LOWER : UPPER;
+  pick.seq.forEach((l, i) => { codes[10 + i] = ABC[l]; });
+  return codes;
+}
+
+/** Best increasing sequence of letters for the label scores S (dynamic programming). */
+function bestLetters(S) {
+  const m = S.length, L = 26;
   const best = Array.from({ length: m }, () => new Float64Array(L).fill(-Infinity));
   const from = Array.from({ length: m }, () => new Int16Array(L).fill(-1));
   // Keys start at a and skip a letter only now and then: each skipped
@@ -246,9 +295,10 @@ export function readKeyLabels(img, boxes) {
   }
   let l = 0;
   for (let k = 1; k < L; k++) if (best[m - 1][k] > best[m - 1][l]) l = k;
-  if (!Number.isFinite(best[m - 1][l])) return boxes.map((_, i) => CODES[i]);
-  for (let i = m - 1; i >= 0; i--) { codes[10 + i] = ABC[l]; l = from[i][l]; }
-  return codes;
+  if (!Number.isFinite(best[m - 1][l])) return null;
+  const score = best[m - 1][l], seq = [];
+  for (let i = m - 1; i >= 0; i--) { seq[i] = l; l = from[i][l]; }
+  return { score, seq };
 }
 
 function sampleColor(img, b) {
@@ -427,7 +477,7 @@ export function legendPalette(img, tolerant = false, area = null, labelImg = img
   let codes = null;
   if (cols.length > 10 && info.runs?.length === cols.length) {
     try {
-      const boxes = info.runs.map((r) => tightBox(labelImg, { x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
+      const boxes = info.runs.map((r) => tightBox(labelImg, { x: r.s, y: r.y0 ?? info.y0, w: r.e - r.s, h: (r.y1 ?? info.y1) - (r.y0 ?? info.y0) + 1, color: r.color }));
       codes = readKeyLabels(labelImg, boxes);
       if (new Set(codes).size !== codes.length || codes.some((c) => !c)) codes = null;
     } catch (e) {
@@ -516,7 +566,7 @@ function readBox(img, paper, x0, x1, y0, y1) {
     let codes = null;
     if (cols.length > 10 && info.runs?.length === cols.length) {
       try {
-        const boxes = info.runs.map((r) => tightBox(img, { x: r.s, y: info.y0, w: r.e - r.s, h: info.y1 - info.y0 + 1, color: r.color }));
+        const boxes = info.runs.map((r) => tightBox(img, { x: r.s, y: (r.y0 ?? info.y0 - ta) + ta, w: r.e - r.s, h: (r.y1 ?? info.y1 - ta) - (r.y0 ?? info.y0 - ta) + 1, color: r.color }));
         codes = readKeyLabels(img, boxes);
         if (new Set(codes).size !== codes.length || codes.some((c) => !c)) codes = null;
       } catch { codes = null; }

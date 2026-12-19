@@ -180,22 +180,51 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
     bands.push({ y0, y1 });
   }
   let bestRead = null;
+  const reads = [];
   for (const b of bands) {
     const r = readBand(b.y0, b.y1);
     if (!r) continue;
     // Real swatches are solid boxes; bits of drawing are mostly paper.
     r.score = r.runs.reduce((a, g) => a + Math.max(0, (g.fill - 0.6) / 0.4) ** 2, 0);
+    for (const g of r.runs) { g.y0 = r.y0; g.y1 = r.y1; }
+    reads.push(r);
     if (!bestRead || r.score > bestRead.score * 1.05) bestRead = r;
   }
   if (!bestRead) return [];
-  const { runs, med, y0, y1 } = bestRead;
   // The key is one row of evenly spaced swatches: drop strays far off it.
-  const kept = [runs[0]];
-  for (let i = 1; i < runs.length; i++) {
-    const gap = runs[i].s - runs[i - 1].e;
-    if (gap > med * 4 && i === runs.length - 1) continue;
-    kept.push(runs[i]);
+  const tidy = (rs, med) => {
+    const out = [rs[0]];
+    for (let i = 1; i < rs.length; i++) {
+      const gap = rs[i].s - rs[i - 1].e;
+      if (gap > med * 4 && i === rs.length - 1) continue;
+      out.push(rs[i]);
+    }
+    return out;
+  };
+  // A key printed in two or three rows: rows of the same size swatches
+  // right above or below this one, as solid, read top row first.
+  const rows = [bestRead];
+  const each = (r) => r.score / r.runs.length;
+  for (let added = true; added && rows.length < 3;) {
+    added = false;
+    const top = Math.min(...rows.map((r) => r.y0)), bot = Math.max(...rows.map((r) => r.y1));
+    const xs = bestRead.runs[0].s, xe = bestRead.runs[bestRead.runs.length - 1].e, med0 = bestRead.med;
+    let pick = null;
+    for (const r of reads) {
+      if (rows.includes(r) || r.y1 >= top && r.y0 <= bot) continue;
+      const gap = r.y0 > bot ? r.y0 - bot : top - r.y1;
+      if (gap > (bestRead.y1 - bestRead.y0 + 1) * 1.2) continue;
+      if (Math.abs(r.med - med0) > med0 * 0.25 || Math.abs((r.y1 - r.y0) - (bestRead.y1 - bestRead.y0)) > (bestRead.y1 - bestRead.y0) * 0.35) continue;
+      if (each(r) < each(bestRead) * 0.6) continue;
+      if (r.runs[0].s < xs - med0 * 3 || r.runs[r.runs.length - 1].e > xe + med0 * 3) continue;
+      if (!pick || r.score > pick.score) pick = r;
+    }
+    if (pick) { rows.push(pick); added = true; }
   }
+  rows.sort((a, b) => a.y0 - b.y0);
+  const med = bestRead.med;
+  const y0 = rows[0].y0, y1 = rows[rows.length - 1].y1;
+  const kept = rows.flatMap((r) => tidy(r.runs, r.med));
   const yMid = Math.round((y0 + y1) / 2);
   if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top });
   return kept.map((g) => rgbToHex(...g.color));
@@ -218,8 +247,22 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
       tmp[0][j] = data[i]; tmp[1][j] = data[i + 1]; tmp[2][j] = data[i + 2];
     }
     colInk[x] = n / ne;
+    // A big digit can reach the swatch's top and bottom too: leave out the
+    // near-black (or near-white) pixels when most of the column is something
+    // else, so the digit's columns keep the swatch's color.
+    let keepIdx = null;
+    {
+      const idx = [];
+      for (let j = 0; j < bandH; j++) if (j < edgeH || j > bandH - 1 - edgeH) idx.push(j);
+      const lum = (j) => (tmp[0][j] * 77 + tmp[1][j] * 150 + tmp[2][j] * 29) >> 8;
+      const notDark = idx.filter((j) => lum(j) > 70);
+      const mid = notDark.filter((j) => Math.min(tmp[0][j], tmp[1][j], tmp[2][j]) < 232);
+      if (mid.length >= idx.length * 0.4) keepIdx = mid;
+      else if (notDark.length >= idx.length * 0.4) keepIdx = notDark;
+      else keepIdx = idx;
+    }
     for (let c = 0; c < 3; c++) {
-      const e = [...tmp[c].subarray(0, edgeH), ...tmp[c].subarray(bandH - edgeH)].sort((a, b) => a - b);
+      const e = keepIdx.map((j) => tmp[c][j]).sort((a, b) => a - b);
       colRGB[x * 3 + c] = e[e.length >> 1];
     }
   }
@@ -270,7 +313,13 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
   const joined = [];
   for (let i = 0; i < cand.length; i++) {
     const g = cand[i], h = cand[i + 1];
-    if (h && h.s - g.e <= 2 && g.e - g.s < 0.75 * med && h.e - h.s < 0.75 * med && h.e - g.s <= 1.3 * med) {
+    // (a white letter's stem can run the swatch's full height, leaving a
+    // thin gap between the halves: same color on both sides)
+    const near = h && h.s - g.e <= Math.max(2, 0.15 * med) && (h.s - g.e <= 2 || (() => {
+      const a = win(g.s, g.e - 1).m, b = win(h.s, h.e - 1).m;
+      return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 40;
+    })());
+    if (near && g.e - g.s < 0.75 * med && h.e - h.s < 0.75 * med && h.e - g.s <= 1.3 * med) {
       joined.push({ s: g.s, e: h.e }); i++;
     } else joined.push(g);
   }
