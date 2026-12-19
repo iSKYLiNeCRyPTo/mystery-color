@@ -9,7 +9,7 @@ import { loadPageCanvas, isColoringPage, needsScan } from './pages.js';
 import { openPdf, renderPdfRegion } from './pdf.js';
 import { canvasToBlob, fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper } from './imageproc.js';
 
-const ANSWERS_VERSION = 4; // 4: answers anywhere after the first coloring page, one per page, wide pictures
+const ANSWERS_VERSION = 5; // 5: pictures packed close together, pairs that ran together cut apart
 const DETECT_EDGE = 1000;  // long edge used to find the pictures on an answer page
 const SHOW_EDGE = 3000;    // long edge an answer page is drawn at for showing one picture
 
@@ -55,7 +55,17 @@ export function bookAnswers(book) {
         }
         return found;
       };
-      const pick = (found) => {
+      // A page whose pictures all ran together in pairs: cut them by the
+      // size the book's other answer pictures have.
+      const evenOut = (found) => {
+        const all = found.flatMap((f) => f.tiles);
+        if (all.length < 6) return found;
+        const mid = (arr) => [...arr].sort((a, b) => a - b)[arr.length >> 1];
+        const mw = mid(all.map((q) => q.w)), mh = mid(all.map((q) => q.h));
+        return found.map((f) => ({ ...f, tiles: cutBy(f.tiles, mw, mh) }));
+      };
+      const pick = (found0) => {
+        const found = evenOut(found0);
         // Pages with several pictures are answer pages for sure; a page with
         // one picture counts only in a run of them (one answer per page).
         const multi = found.filter((f) => f.tiles.length >= 2);
@@ -86,7 +96,8 @@ const maps = new Map(); // bookId -> { pages: { n: tile index }, shifts: [[from 
 async function answerMap(bookId) {
   if (!maps.has(bookId)) {
     const m = await dbGet('thumbs', mapKey(bookId)).catch(() => null);
-    maps.set(bookId, m && m.pages ? m : { pages: {}, shifts: [] });
+    // a map made from an older reading of the answer pages points at the wrong pictures
+    maps.set(bookId, m && m.pages && m.v === ANSWERS_VERSION ? m : { pages: {}, shifts: [], v: ANSWERS_VERSION });
   }
   return maps.get(bookId);
 }
@@ -286,7 +297,22 @@ export async function removeAnswer(bookId, n) {
  * its key strip under it (joined across the small gap between them), as
  * shares of the page, in reading order.
  */
-function findTiles(canvas) {
+/** Cut pictures about twice the usual width (or height) mw x mh in two. */
+function cutBy(t, mw, mh) {
+  const out = [];
+  for (const q of t) {
+    const kx = q.w > mw * 1.7 && q.w < mw * 2.4 ? 2 : 1, ky = q.h > mh * 1.7 && q.h < mh * 2.4 ? 2 : 1;
+    const gx = kx > 1 ? Math.max(0, q.w - 2 * mw) : 0, gy = ky > 1 ? Math.max(0, q.h - 2 * mh) : 0;
+    for (let j = 0; j < ky; j++) for (let i = 0; i < kx; i++) {
+      const w = kx > 1 ? (q.w - gx) / 2 : q.w, h = ky > 1 ? (q.h - gy) / 2 : q.h;
+      out.push({ x: q.x + i * (w + gx), y: q.y + j * (h + gy), w, h });
+    }
+  }
+  // reading order: rows top to bottom, left to right in each
+  return out.sort((a, b) => (Math.abs(a.y - b.y) < mh * 0.5 ? a.x - b.x : a.y - b.y));
+}
+
+export function findTiles(canvas) {
   const W = canvas.width, H = canvas.height;
   const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
   // Work on a small grid: a cell is "print" if it holds clearly non-white ink.
@@ -302,11 +328,38 @@ function findTiles(canvas) {
   // between a picture and its key strip, are bridged), drop thin runs
   // (headings, captions), and take each grid cell's block of print.
   const isOn = (v) => v >= 3;
+  // Pictures packed close together (gutters a few pixels wide, captions
+  // between the rows) run into one block at the usual settings: then look
+  // again with smaller bridges and a higher bar for what counts as print.
+  // The reading with the most pictures wins, as long as they're about one
+  // size (a picture split into pieces wouldn't be).
+  let best = [];
+  for (const [bridgeShare, bar] of [[0.012, 0.03], [0.004, 0.12], [0, 0.25]]) {
+    const t = splitPairs(tilesWith(bridgeShare, bar));
+    if (t.length < 2) { if (!best.length && t.length) best = t; continue; }
+    const areas = t.map((q) => q.w * q.h).sort((a, b) => a - b);
+    const med = areas[areas.length >> 1];
+    const even = t.filter((q) => q.w * q.h >= med * 0.6 && q.w * q.h <= med * 1.6);
+    if (even.length >= 2 && even.length > (best.length >= 2 ? best.length : 1)) best = even;
+  }
+  // one picture alone has to be a big one (a whole answer page)
+  if (best.length === 1 && best[0].w * best[0].h < 0.3) return [];
+  return best;
+
+  // Two pictures run together (a gutter too thin to see) come out about
+  // twice as wide (or tall) as the others: cut them in two.
+  function splitPairs(t) {
+    if (t.length < 3) return t;
+    const mid = (arr) => [...arr].sort((a, b) => a - b)[arr.length >> 1];
+    return cutBy(t, mid(t.map((q) => q.w)), mid(t.map((q) => q.h)));
+  }
+
+  function tilesWith(bridgeShare, bar) {
   const runs = (prof, len, other, minShare) => {
-    const out = [], bridge = Math.max(1, Math.round(len * 0.012));
+    const out = [], bridge = bridgeShare ? Math.max(1, Math.round(len * bridgeShare)) : 0;
     let start = -1, lastOn = -1e9;
     for (let i = 0; i <= len; i++) {
-      const on = i < len && prof[i] > other * 0.03;
+      const on = i < len && prof[i] > other * bar;
       if (on) { if (start < 0 || i - lastOn > bridge) { if (start >= 0) out.push([start, lastOn]); start = i; } lastOn = i; }
     }
     if (start >= 0) out.push([start, lastOn]);
@@ -331,7 +384,6 @@ function findTiles(canvas) {
       out.push({ x: (x0 * S) / W, y: (y0 * S) / H, w: (bw * S) / W, h: (bh * S) / H });
     }
   }
-  // one picture alone has to be a big one (a whole answer page)
-  if (out.length === 1 && out[0].w * out[0].h < 0.3) return [];
   return out;
+  }
 }
