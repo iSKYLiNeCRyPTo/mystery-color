@@ -44,7 +44,7 @@ export default defineConfig({
         // it can never point at app files from a version that's gone (a stale
         // saved copy of it stopped the app from starting). Offline, the last
         // copy seen is used. The app's files themselves are saved as before.
-        globPatterns: ['**/*.{js,mjs,css,svg,png,woff2}'],
+        globPatterns: ['**/*.{js,mjs,css,svg,png,woff2,wasm}'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: null,
         runtimeCaching: [

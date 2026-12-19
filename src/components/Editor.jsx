@@ -318,6 +318,8 @@ export default function Editor({ bookId, page }) {
     );
     painter.getStatus = () => statusRef.current;
     painterRef.current = painter;
+    // test hook (?debug in the address): lets a test read the page's shapes and codes
+    if (new URLSearchParams(window.location.search).has('debug')) { window.__mcPainter = painter; window.__mcPalette = () => paletteRef.current; }
     if (window.location.search.includes('debug')) window.__mc = painter; // for testing
     const onResize = () => painter.fit();
     const onHide = () => { if (document.visibilityState === 'hidden') saveNow(); };

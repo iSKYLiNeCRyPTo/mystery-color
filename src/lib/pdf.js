@@ -17,6 +17,9 @@ function loadPdfjs() {
 
 const docs = new Map();
 
+/** Where pdf.js's own files are served (public/pdfjs, next to the app). */
+const assetUrl = (dir) => new URL(`pdfjs/${dir}`, document.baseURI).href;
+
 /**
  * Open a PDF stored as a Blob without reading the whole file into memory:
  * pdf.js asks for byte ranges and we answer with blob slices. This keeps
@@ -41,6 +44,12 @@ export function openPdf(key, blob) {
       disableStream: true,
       rangeChunkSize: 1 << 20,
       isEvalSupported: false,
+      // Decoders for JPEG 2000 and JBIG2 scans (some books are made of
+      // them: without these their pages come out blank white), color
+      // profiles and the standard fonts.
+      wasmUrl: assetUrl('wasm/'),
+      iccUrl: assetUrl('iccs/'),
+      standardFontDataUrl: assetUrl('standard_fonts/'),
     });
     return task.promise;
   })();
