@@ -168,7 +168,7 @@ export default function Editor({ bookId, page }) {
     dirtyRef.current = false;
     setSaveState('saving');
     // Paint is always saved at the full page's size (a clean page is a crop of it).
-    const record = { w: p.fullW || p.W, h: p.fullH || p.H, palette: paletteRef.current, progress: pctRef.current, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
+    const record = { w: p.fullW || p.W, h: p.fullH || p.H, hand: p.handData(), palette: paletteRef.current, progress: pctRef.current, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
     // toBlob snapshots the canvas immediately, so switching pages right after is safe.
     const paintP = p.paintBlob();
     const thumbP = p.thumbBlob();
@@ -243,6 +243,7 @@ export default function Editor({ bookId, page }) {
       const img = await blobToCanvas(prog.blob);
       if (isCancelled()) return false;
       p.loadPaint(img);
+      p.loadHand(prog.hand);
       img.width = img.height = 0;
     } else {
       p.loadPaint(null);
@@ -1221,6 +1222,7 @@ export default function Editor({ bookId, page }) {
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
           <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>
+          <label className="check"><input type="checkbox" checked={settings.keepBrushed !== false} onChange={(e) => updateSettings({ keepBrushed: e.target.checked })} /> Brushed colors stay put: a fill never covers what you colored with the brush (for fixing spots where the lines are wrong)</label>
           {!free && <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>}
           {!free && <label className="check"><input type="checkbox" checked={settings.fillNumbers !== false} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Colors cover the numbers, like markers (outlines always stay)</label>}
           <label className="check"><input type="checkbox" checked={settings.markerTexture !== false} onChange={(e) => updateSettings({ markerTexture: e.target.checked })} /> Marker texture on the colors</label>
@@ -1257,7 +1259,7 @@ export default function Editor({ bookId, page }) {
             <button className="pill danger" onClick={startOver}><Icon.trash /> {pct >= DONE_AT || smooth ? 'Start over' : 'Clear page'}</button>
           </div>
           <p className="muted small">
-            Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            Fill mode: tap a shape (tap again with the same color to clear it). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Brushed colors stay put, so if a fill spills into the wrong number, brush the right color over that part and later fills leave it alone. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
             {free ? 'Coloring book: tap the big color circle or More colors to pick any color; your latest colors stay in the bar.' : <>
             A ✓ on a swatch means every shape with that number is colored. The white swatch at the end is for spots the key leaves out.
             Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.</>}

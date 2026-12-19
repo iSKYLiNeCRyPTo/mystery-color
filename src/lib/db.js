@@ -85,6 +85,7 @@ export const DEFAULT_SETTINGS = {
   quality: 2800,       // working resolution (long edge in px)
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
   brushClip: true,     // the brush only colors inside the shape a stroke starts in
+  keepBrushed: true,   // fills leave pixels colored with the brush alone
   showAnswer: false,
   useAnswer: true,     // read each shape's code from the book's answer picture too
   answerWidth: null,   // size of the answer picture beside the page (null = default)   // show the book's answer picture beside the page

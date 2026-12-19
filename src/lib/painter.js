@@ -101,6 +101,10 @@ export class Painter {
     this.gesture = null;
     this.undoStack = [];
     this.redoStack = [];
+    // Brushed by hand: 1 per pixel colored with the brush. A fill leaves
+    // those pixels alone, so fixing a spot where the printed lines are wrong
+    // sticks (null until something is brushed).
+    this.hand = null;
     // Sharp ink drawn at screen resolution (see ink.js), when the page has one.
     this.inkCanvas = viewport.querySelector('.ink-layer');
     this.inkGeo = null;
@@ -274,6 +278,7 @@ export class Painter {
     this.setLocked(false);
     this.updateLines();
     this.updateBarrier();
+    this.hand = null;
     this.undoStack = [];
     this.redoStack = [];
     this.emitHistory();
@@ -1823,6 +1828,7 @@ export class Painter {
       if (outside) this.basePaint = full;
       else full.width = full.height = 0;
     }
+    this.hand = null; // loadHand() puts the saved one back
     this.undoStack = [];
     this.redoStack = [];
     this.emitHistory();
@@ -2463,7 +2469,8 @@ export class Painter {
         if (base[p + 3] === 255 && base[p] === cr && base[p + 1] === cg && base[p + 2] === cb) same++;
       }
       const coverage = n / R.area + (seen ? same / seen : 0);
-      if (coverage >= 0.5) fill.push(id);
+      // a shape already fixed by hand in another color keeps exactly what's brushed
+      if (coverage >= 0.5 && !this.handOtherColor(R, id, [cr, cg, cb], base)) fill.push(id);
       else if (n / total >= 0.2) keep.add(id);
       // else: a stray bit over a line, dropped
     }
@@ -2479,17 +2486,29 @@ export class Painter {
       const o = ((gy - U.y) * U.w + (gx - U.x)) * 4;
       d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = 255;
     };
+    const hand = this.keepsBrushed() ? this.hand : null;
+    const brushed = [];
     // kept strokes stay inside their own shape (never cross a line)
     for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
       if (sd[(y * r.w + x) * 4 + 3] < 40) continue;
       const gx = r.x + x, gy = r.y + y;
-      if (keep.has(L[gy * W + gx])) set(gx, gy);
+      const gi = gy * W + gx;
+      if (keep.has(L[gi])) { set(gx, gy); brushed.push(gi); }
     }
     for (const m of masks) {
-      for (let yy = 0; yy < m.h; yy++) for (let xx = 0; xx < m.w; xx++) if (m.mask[yy * m.w + xx]) set(m.x + xx, m.y + yy);
+      for (let yy = 0; yy < m.h; yy++) for (let xx = 0; xx < m.w; xx++) {
+        if (!m.mask[yy * m.w + xx]) continue;
+        const gx = m.x + xx, gy = m.y + yy;
+        if (hand && hand[gy * W + gx]) continue; // brushed before: stays
+        set(gx, gy);
+      }
     }
     this.cctx.putImageData(out, U.x, U.y);
     this.pushUndo({ ...U, before });
+    if (brushed.length) {
+      const h = this.hand || (this.hand = new Uint8Array(W * this.H));
+      for (const gi of brushed) h[gi] = 1;
+    }
     this.paintChanged();
     if (!fill.length && !keep.size) this.cb.onWrongPlace?.();
     this.cb.onChange?.();
@@ -2566,11 +2585,14 @@ export class Painter {
     // tapped (a finger often lands on a printed number or a line).
     const cur = this.cctx.getImageData(reg.x, reg.y, reg.w, reg.h).data;
     let total = 0, same = 0;
+    const hand = this.keepsBrushed() ? this.hand : null;
     for (let i = 0; i < reg.mask.length; i++) {
       if (!reg.mask[i]) continue;
-      total++;
       const o = i * 4;
-      if (cur[o + 3] === 255 && cur[o] === r && cur[o + 1] === g && cur[o + 2] === b) same++;
+      const isSame = cur[o + 3] === 255 && cur[o] === r && cur[o + 1] === g && cur[o + 2] === b;
+      if (hand && !isSame && hand[(reg.y + Math.floor(i / reg.w)) * W + reg.x + (i % reg.w)]) continue; // fixed by hand
+      total++;
+      if (isSame) same++;
     }
     const erase = total > 0 && same / total >= 0.8;
 
@@ -2599,17 +2621,29 @@ export class Painter {
     const before = this.cctx.getImageData(x0, y0, bw, bh);
     const after = new ImageData(new Uint8ClampedArray(before.data), bw, bh);
     const d = after.data;
+    // Pixels brushed by hand stay as they are; clearing a shape clears the
+    // ones in the color being cleared.
+    const hand = this.keepsBrushed() ? this.hand : null;
+    const [kr, kg, kb] = hexToRgb(this.color);
+    const unmark = [];
     for (const m of masks) {
       for (let yy = 0; yy < m.h; yy++) {
         for (let xx = 0; xx < m.w; xx++) {
           if (!m.mask[yy * m.w + xx]) continue;
           const o = ((m.y - y0 + yy) * bw + (m.x - x0 + xx)) * 4;
+          const gi = (m.y + yy) * this.W + m.x + xx;
+          if (hand && hand[gi]) {
+            if (rgb) continue;
+            if (!(d[o] === kr && d[o + 1] === kg && d[o + 2] === kb)) continue;
+            unmark.push(gi);
+          }
           if (rgb) { d[o] = rgb[0]; d[o + 1] = rgb[1]; d[o + 2] = rgb[2]; d[o + 3] = 255; }
           else { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; }
         }
       }
     }
     this.pushUndo({ x: x0, y: y0, w: bw, h: bh, before });
+    for (const gi of unmark) hand[gi] = 0;
     const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (rgb && from && bw * bh <= FILL_ANIM_MAX && !still) {
       this.spreadFill(after, masks, x0, y0, from);
@@ -2917,13 +2951,75 @@ export class Painter {
     const before = this.cctx.getImageData(0, 0, this.W, this.H);
     this.cctx.clearRect(0, 0, this.W, this.H);
     this.pushUndo({ x: 0, y: 0, w: this.W, h: this.H, before });
+    this.hand = null;
     this.paintChanged();
     this.cb.onChange?.();
+  }
+
+  // ---------------------------------------------------------------- brushed by hand
+
+  keepsBrushed() { return this.settings?.keepBrushed !== false; }
+
+  /** Does shape `id` have pixels brushed by hand in a color other than rgb? */
+  handOtherColor(R, id, rgb, data) {
+    const h = this.hand;
+    if (!h || !this.keepsBrushed()) return false;
+    const W = this.W, L = this.part.label;
+    for (let y = R.y0; y <= R.y1; y++) for (let x = R.x0; x <= R.x1; x++) {
+      const i = y * W + x;
+      if (!h[i] || L[i] !== id) continue;
+      const p = i * 4;
+      if (data[p + 3] && !(data[p] === rgb[0] && data[p + 1] === rgb[1] && data[p + 2] === rgb[2])) return true;
+    }
+    return false;
+  }
+
+  /** A copy of the hand marks in a rectangle (null when nothing is brushed). */
+  handRect({ x, y, w, h }) {
+    if (!this.hand) return null;
+    const out = new Uint8Array(w * h);
+    for (let yy = 0; yy < h; yy++) out.set(this.hand.subarray((y + yy) * this.W + x, (y + yy) * this.W + x + w), yy * w);
+    return out;
+  }
+
+  putHandRect({ x, y, w, h }, data) {
+    if (!data && !this.hand) return;
+    const hand = this.hand || (this.hand = new Uint8Array(this.W * this.H));
+    for (let yy = 0; yy < h; yy++) {
+      const row = (y + yy) * this.W + x;
+      if (data) hand.set(data.subarray(yy * w, yy * w + w), row);
+      else hand.fill(0, row, row + w);
+    }
+  }
+
+  /** The hand marks to save: runs of [start, length] (null when none). */
+  handData() {
+    const h = this.hand;
+    if (!h || !this.W) return null;
+    const runs = [];
+    for (let i = 0, N = h.length; i < N; i++) {
+      if (!h[i]) continue;
+      let j = i;
+      while (j < N && h[j]) j++;
+      runs.push(i, j - i);
+      i = j;
+    }
+    return runs.length ? { w: this.W, h: this.H, runs: Uint32Array.from(runs) } : null;
+  }
+
+  /** Put saved hand marks back (only if they were saved for this page size). */
+  loadHand(rec) {
+    this.hand = null;
+    if (!rec?.runs || rec.w !== this.W || rec.h !== this.H) return;
+    const h = new Uint8Array(this.W * this.H), r = rec.runs;
+    for (let k = 0; k + 1 < r.length; k += 2) h.fill(1, r[k], Math.min(h.length, r[k] + r[k + 1]));
+    this.hand = h;
   }
 
   // ---------------------------------------------------------------- history
 
   pushUndo(entry) {
+    if (entry.hand === undefined) entry.hand = this.handRect(entry);
     this.undoStack.push(entry);
     this.redoStack = [];
     let total = this.undoStack.reduce((n, e) => n + e.before.data.length, 0);
@@ -2937,8 +3033,10 @@ export class Painter {
     const e = from.pop();
     if (!e) return false;
     const cur = this.cctx.getImageData(e.x, e.y, e.w, e.h);
+    const curHand = this.handRect(e);
     this.cctx.putImageData(e.before, e.x, e.y);
-    to.push({ ...e, before: cur });
+    this.putHandRect(e, e.hand);
+    to.push({ ...e, before: cur, hand: curHand });
     this.emitHistory();
     this.paintChanged();
     this.cb.onChange?.();
