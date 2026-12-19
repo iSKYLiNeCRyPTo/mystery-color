@@ -104,10 +104,15 @@ function pump() {
   }
 }
 
+const blankChecked = new Set();
+
 export function getThumb(book, n) {
   const key = pageKey(book.id, n);
   return dbGet('thumbs', key).then((cached) => {
-    if (cached) return cached;
+    // A tiny cached picture is a blank white page: one saved before the app
+    // could decode JPEG 2000 scans. Those are drawn again (once).
+    if (cached && !(cached.size < 2500 && book.kind === 'pdf' && !blankChecked.has(key))) return cached;
+    blankChecked.add(key);
     if (book.kind !== 'pdf') return null;
     return new Promise((resolve, reject) => {
       queue.push(async () => {
