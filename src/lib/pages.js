@@ -37,10 +37,26 @@ export async function importPdf(file, onStatus, style = null) {
   const pageCount = doc.numPages;
   onStatus?.(`Saving ${Math.round(file.size / 1048576)} MB on this device…`);
   await dbPut('files', id, file);
-  const name = file.name.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Coloring book';
+  const name = bookName(file.name);
   const book = { id, name, kind: 'pdf', pageCount, addedAt: Date.now(), size: file.size, ...(style === 'free' ? { style: 'free' } : {}) };
   await dbPut('books', id, book);
   return book;
+}
+
+/**
+ * A short, readable name from the file's name: download ids, "(1)" copies
+ * and the series words that every book of a series shares are left out
+ * ("765929333-Coloriages-Mysteres-Famille-CYDEM-Disney.pdf" -> "Famille").
+ */
+export function bookName(file) {
+  let n = file.replace(/\.pdf$/i, '').replace(/\(\d+\)/g, ' ').replace(/[-_.]+/g, ' ');
+  n = n.replace(/^\s*\d{5,}\s*/, ' ');
+  const words = /\b(coloriages?|myst[eè]res?|cydem|disney|cm|cbn|colorear)\b/gi;
+  const short = n.replace(words, ' ').replace(/\s+/g, ' ').trim();
+  n = (short.length >= 3 ? short : n).replace(/\s+/g, ' ').trim();
+  // ALL CAPS reads as shouting on a shelf: Best Of Pixar
+  if (n === n.toUpperCase()) n = n.toLowerCase().replace(/(^|\s)(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+  return n ? n[0].toUpperCase() + n.slice(1) : 'Coloring book';
 }
 
 export async function listBooks() {

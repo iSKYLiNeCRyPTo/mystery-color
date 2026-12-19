@@ -210,8 +210,11 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
     const top = Math.min(...rows.map((r) => r.y0)), bot = Math.max(...rows.map((r) => r.y1));
     const xs = bestRead.runs[0].s, xe = bestRead.runs[bestRead.runs.length - 1].e, med0 = bestRead.med;
     let pick = null;
-    for (const r of reads) {
-      if (rows.includes(r) || r.y1 >= top && r.y0 <= bot) continue;
+    for (const r0 of reads) {
+      if (rows.includes(r0) || r0.y1 >= top && r0.y0 <= bot) continue;
+      // a row of shaped swatches can come out in pieces: join them to the
+      // size of this row's swatches before comparing
+      const r = r0.med < med0 * 0.8 ? joinPieces(r0, med0) : r0;
       const gap = r.y0 > bot ? r.y0 - bot : top - r.y1;
       if (gap > (bestRead.y1 - bestRead.y0 + 1) * 1.2) continue;
       if (Math.abs(r.med - med0) > med0 * 0.25 || Math.abs((r.y1 - r.y0) - (bestRead.y1 - bestRead.y0)) > (bestRead.y1 - bestRead.y0) * 0.35) continue;
@@ -219,9 +222,25 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
       if (r.runs[0].s < xs - med0 * 3 || r.runs[r.runs.length - 1].e > xe + med0 * 3) continue;
       if (!pick || r.score > pick.score) pick = r;
     }
-    if (pick) { rows.push(pick); added = true; }
+    if (pick) { rows.push(pick); reads[reads.indexOf(pick.src || pick)] = pick; added = true; }
   }
   rows.sort((a, b) => a.y0 - b.y0);
+  function joinPieces(r, size) {
+    const out = [];
+    for (const g of r.runs) {
+      const last = out[out.length - 1];
+      if (last && g.s - last.e <= size * 0.35 && g.e - last.s <= size * 1.25
+        && Math.hypot(g.color[0] - last.color[0], g.color[1] - last.color[1], g.color[2] - last.color[2]) < 70) {
+        const wa = last.e - last.s, wb = g.e - g.s;
+        last.color = last.color.map((v, c) => Math.round((v * wa + g.color[c] * wb) / (wa + wb)));
+        last.e = g.e; last.fill = Math.max(last.fill, g.fill);
+      } else out.push({ ...g, color: [...g.color] });
+    }
+    const ws = out.map((g) => g.e - g.s).sort((a, b) => a - b);
+    const j = { ...r, runs: out, med: ws[ws.length >> 1], src: r };
+    j.score = out.reduce((a, g) => a + Math.max(0, (g.fill - 0.6) / 0.4) ** 2, 0);
+    return j;
+  }
   const med = bestRead.med;
   const y0 = rows[0].y0, y1 = rows[rows.length - 1].y1;
   const kept = rows.flatMap((r) => fillGaps(tidy(r.runs, r.med), r.y0, r.y1));
