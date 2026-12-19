@@ -49,11 +49,88 @@ const at = (t, x, y) => t[((y & (T - 1)) * T) + (x & (T - 1))];
 
 /** How each medium lays down color. */
 export const MEDIA = {
-  marker: { label: 'Marker', opacity: 0.62 },
-  watercolor: { label: 'Watercolor', opacity: 0.42 },
-  pencil: { label: 'Pencil', opacity: 0.6 },
-  eraser: { label: 'Eraser' },
+  // alcohol marker: crisp edge, even and bold, every pass much darker
+  marker: { label: 'Marker', opacity: 0.55, edge: 0.08 },
+  // watercolor: pale and see-through, soft bleeding edge, pools darker at the rim
+  watercolor: { label: 'Watercolor', opacity: 0.38, edge: 0.45, bleed: 0.18 },
+  // colored pencil: grainy, follows the paper's tooth, fills in as you layer
+  pencil: { label: 'Pencil', opacity: 0.6, edge: 0.3 },
+  eraser: { label: 'Eraser', edge: 0.3 },
 };
+
+const TILE = 64;
+
+/**
+ * One stroke's wet paint. Going back over a spot without lifting adds
+ * another layer there (like a real marker), but the brush passing along
+ * doesn't stack up on itself: a spot only gets a new layer once the brush
+ * has moved well away from it and come back.
+ */
+export class WetStroke {
+  constructor(medium) {
+    this.medium = medium;
+    this.tiles = new Map();
+    this.dist = 0; // how far the brush has traveled
+  }
+
+  tile(tx, ty) {
+    const k = tx * 65536 + ty;
+    let t = this.tiles.get(k);
+    if (!t) {
+      t = { amt: new Float32Array(TILE * TILE), cur: new Float32Array(TILE * TILE), last: new Float32Array(TILE * TILE).fill(-1e9) };
+      this.tiles.set(k, t);
+    }
+    return t;
+  }
+
+  /** Brush from (x0, y0) to (x1, y1), w wide, at this level (0..1). */
+  seg(x0, y0, x1, y1, w, level, W, H) {
+    const r = w / 2, soft = Math.max(0.75, r * (MEDIA[this.medium]?.edge ?? 0.3));
+    const dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy, len = Math.sqrt(len2);
+    const gap = Math.max(3, 1.6 * r);
+    const bx0 = Math.max(0, Math.floor(Math.min(x0, x1) - r - 1)), by0 = Math.max(0, Math.floor(Math.min(y0, y1) - r - 1));
+    const bx1 = Math.min(W - 1, Math.ceil(Math.max(x0, x1) + r + 1)), by1 = Math.min(H - 1, Math.ceil(Math.max(y0, y1) + r + 1));
+    for (let y = by0; y <= by1; y++) {
+      const ty = (y / TILE) | 0, oy = (y - ty * TILE) * TILE;
+      for (let x = bx0; x <= bx1; x++) {
+        const px = x + 0.5 - x0, py = y + 0.5 - y0;
+        let t = len2 ? (px * dx + py * dy) / len2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = px - t * dx, ey = py - t * dy, d = Math.sqrt(ex * ex + ey * ey);
+        if (d >= r + 0.5) continue;
+        let c = (r + 0.5 - d) / soft;
+        if (c > 1) c = 1;
+        const v = c * level;
+        if (v <= 0.002) continue;
+        const tl = this.tile((x / TILE) | 0, ty), i = oy + (x - ((x / TILE) | 0) * TILE);
+        const here = this.dist + t * len;
+        // back over a spot the brush had left: that's a new layer
+        if (here - tl.last[i] > gap && tl.cur[i] > 0.02) { tl.amt[i] += tl.cur[i]; tl.cur[i] = 0; }
+        if (v > tl.cur[i]) tl.cur[i] = v;
+        tl.last[i] = here;
+      }
+    }
+    this.dist += len;
+  }
+
+  /** Paint amount (1 = one full layer, 2 = two...) over a rect. */
+  read(rx, ry, w, h) {
+    const out = new Float32Array(w * h);
+    for (let ty = (ry / TILE) | 0; ty * TILE < ry + h; ty++) {
+      for (let tx = (rx / TILE) | 0; tx * TILE < rx + w; tx++) {
+        const t = this.tiles.get(tx * 65536 + ty);
+        if (!t) continue;
+        const x0 = Math.max(rx, tx * TILE), x1 = Math.min(rx + w, tx * TILE + TILE);
+        const y0 = Math.max(ry, ty * TILE), y1 = Math.min(ry + h, ty * TILE + TILE);
+        for (let y = y0; y < y1; y++) {
+          const ti = (y - ty * TILE) * TILE - tx * TILE, oi = (y - ry) * w - rx;
+          for (let x = x0; x < x1; x++) out[oi + x] = t.amt[ti + x] + t.cur[ti + x];
+        }
+      }
+    }
+    return out;
+  }
+}
 
 /** The gray level a stroke draws its coverage with, for this pen pressure. */
 export function strokeLevel(medium, pressure, pen) {
@@ -80,31 +157,33 @@ export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false) {
   const [cr, cg, cb] = rgb;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
-    let c = cov[i];
-    if (c <= 0.003) continue;
+    const k = cov[i]; // layers of paint here (2 = went over it twice)
+    if (k <= 0.003) continue;
+    const c = Math.min(1, k), layers = Math.max(1, k);
     const o = i * 4, gx = ox + x, gy = oy + y;
     if (medium === 'eraser') {
-      out[o + 3] = Math.round(out[o + 3] * (1 - Math.min(1, c)));
+      out[o + 3] = Math.round(out[o + 3] * (1 - c));
       continue;
     }
     let a = m.opacity * c;
-    if (medium === 'marker') a *= 0.94 + 0.12 * at(t.streak, gx, gy);
+    if (medium === 'marker') a *= 0.93 + 0.14 * at(t.streak, gx, gy);
     else if (medium === 'pencil') {
-      // the pencil catches the tops of the paper's tooth
-      const tooth = at(t.tooth, gx, gy);
-      a *= Math.max(0, Math.min(1, (tooth - (1 - c) * 0.55) * 2.2));
+      // the pencil catches the tops of the paper's tooth; more layers fill the dips
+      const tooth = at(t.tooth, gx, gy), ck = Math.min(2, k);
+      a *= Math.max(0, Math.min(1, (tooth - (1 - ck) * 0.55) * 2.2));
     } else if (medium === 'watercolor') {
-      a *= 0.8 + 0.45 * at(t.gran, gx, gy);
-      if (pool) a = Math.min(1, a + pool[i] * 0.5);
+      a *= 0.7 + 0.6 * at(t.gran, gx, gy);
+      if (pool) a = Math.min(1, a + pool[i] * 0.6);
     }
     if (a <= 0) continue;
     a = Math.min(1, a);
     // multiply onto what's there (white paper where nothing is): each layer darkens
     const painted = out[o + 3] / 255;
     const br = 255 + (out[o] - 255) * painted, bg = 255 + (out[o + 1] - 255) * painted, bb = 255 + (out[o + 2] - 255) * painted;
-    out[o] = br * (1 - a + (a * cr) / 255);
-    out[o + 1] = bg * (1 - a + (a * cg) / 255);
-    out[o + 2] = bb * (1 - a + (a * cb) / 255);
+    const f = (v) => (layers > 1 ? Math.pow(1 - a + (a * v) / 255, layers) : 1 - a + (a * v) / 255);
+    out[o] = br * f(cr);
+    out[o + 1] = bg * f(cg);
+    out[o + 2] = bb * f(cb);
     out[o + 3] = 255;
   }
   return out;
@@ -115,7 +194,7 @@ function edgePool(cov, w, h) {
   const r = Math.max(2, Math.round(Math.min(w, h) * 0.02));
   const near = boxBlur(cov, w, h, r);
   const pool = new Float32Array(w * h);
-  for (let i = 0; i < pool.length; i++) if (cov[i] > 0.05) pool[i] = Math.max(0, cov[i] - near[i]) * 2.2;
+  for (let i = 0; i < pool.length; i++) if (cov[i] > 0.05) pool[i] = Math.max(0, Math.min(1, cov[i]) - Math.min(1, near[i])) * 2.2;
   return pool;
 }
 

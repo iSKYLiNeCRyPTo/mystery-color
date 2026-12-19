@@ -1,5 +1,5 @@
 import { mark } from './perf.js';
-import { layStroke, strokeLevel, patternColor } from './media.js';
+import { layStroke, strokeLevel, patternColor, WetStroke, MEDIA, boxBlur } from './media.js';
 import { markOutlines, canvasOutlines, lineTiles, drawInk } from './ink.js';
 import { floodFill } from './fill.js';
 import { buildPartition, shapeMask } from './partition.js';
@@ -2423,7 +2423,7 @@ export class Painter {
     // Coloring books: markers, watercolor, pencil and eraser lay their color
     // down like the real thing (see media.js) instead of solid paint.
     const media = this.free && this.medium ? this.medium : null;
-    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media };
+    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media ? new WetStroke(media) : null };
     this.strokeTo(ix, iy, e.pressure || 0.5);
     this.schedule();
   }
@@ -2435,13 +2435,9 @@ export class Painter {
     const ctx = this.sctx;
     ctx.fillStyle = ctx.strokeStyle = this.color;
     if (a.media) {
-      // the stroke's coverage in gray (lighter = more), kept at its highest
-      // where it crosses itself: one stroke is one even layer
-      const g = Math.round(255 * strokeLevel(a.media, pressure, a.pen));
-      ctx.fillStyle = ctx.strokeStyle = `rgb(${g},${g},${g})`;
-      ctx.globalCompositeOperation = 'lighten';
-    }
-    if (x0 === x1 && y0 === y1) {
+      // the stroke's paint is kept in a.wet: going back over a spot adds a layer
+      a.wet.seg(x0, y0, x1, y1, w, strokeLevel(a.media, pressure, a.pen), this.W, this.H);
+    } else if (x0 === x1 && y0 === y1) {
       ctx.beginPath();
       ctx.arc(x0, y0, w / 2, 0, Math.PI * 2);
       ctx.fill();
@@ -2456,7 +2452,7 @@ export class Painter {
     }
     ctx.globalCompositeOperation = 'source-over';
     a.last = { x: x1, y: y1 };
-    const r = w / 2 + 2;
+    const r = w / 2 + 2 + (a.media ? (a.size || this.brushSize) * (MEDIA[a.media]?.bleed || 0) * 1.6 : 0);
     const rect = { x0: Math.min(x0, x1) - r, y0: Math.min(y0, y1) - r, x1: Math.max(x0, x1) + r, y1: Math.max(y0, y1) + r };
     this.dirty = this.dirty ? { x0: Math.min(this.dirty.x0, rect.x0), y0: Math.min(this.dirty.y0, rect.y0), x1: Math.max(this.dirty.x1, rect.x1), y1: Math.max(this.dirty.y1, rect.y1) } : rect;
     a.bbox = a.bbox ? { x0: Math.min(a.bbox.x0, rect.x0), y0: Math.min(a.bbox.y0, rect.y0), x1: Math.max(a.bbox.x1, rect.x1), y1: Math.max(a.bbox.y1, rect.y1) } : rect;
@@ -2609,17 +2605,27 @@ export class Painter {
 
   /** The stroke's coverage (0..1) over rect r, kept to its shape when clipped. */
   strokeCoverage(a, r) {
-    const sd = this.sctx.getImageData(r.x, r.y, r.w, r.h).data;
-    const cov = new Float32Array(r.w * r.h);
-    const m = a.clip?.m;
-    for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
-      const i = y * r.w + x, o = i * 4;
-      if (!sd[o + 3]) continue;
-      if (m) {
-        const mx = r.x + x - m.x, my = r.y + y - m.y;
-        if (mx < 0 || my < 0 || mx >= m.w || my >= m.h || !m.mask[my * m.w + mx]) continue;
+    let cov;
+    const bleed = MEDIA[a.media]?.bleed;
+    if (bleed) {
+      // watercolor runs a little past where the brush went: soft edges
+      const br = Math.max(1, Math.round((a.size || this.brushSize) * bleed));
+      const x0 = Math.max(0, r.x - br), y0 = Math.max(0, r.y - br);
+      const x1 = Math.min(this.W, r.x + r.w + br), y1 = Math.min(this.H, r.y + r.h + br);
+      const w = x1 - x0, h = y1 - y0;
+      const big = boxBlur(boxBlur(a.wet.read(x0, y0, w, h), w, h, br), w, h, Math.max(1, br >> 1));
+      cov = new Float32Array(r.w * r.h);
+      for (let y = 0; y < r.h; y++) {
+        const si = (r.y - y0 + y) * w + (r.x - x0), oi = y * r.w;
+        for (let x = 0; x < r.w; x++) cov[oi + x] = big[si + x];
       }
-      cov[i] = (sd[o] / 255) * (sd[o + 3] / 255);
+    } else cov = a.wet.read(r.x, r.y, r.w, r.h);
+    const m = a.clip?.m;
+    if (m) {
+      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+        const mx = r.x + x - m.x, my = r.y + y - m.y;
+        if (mx < 0 || my < 0 || mx >= m.w || my >= m.h || !m.mask[my * m.w + mx]) cov[y * r.w + x] = 0;
+      }
     }
     return cov;
   }
