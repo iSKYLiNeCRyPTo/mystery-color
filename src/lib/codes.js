@@ -418,6 +418,44 @@ export async function analyzePage({ gray, W, H, partition, codes, hiRes, onProgr
   return { W, H, region, regions, glyphs: kept, codes: [...codes] };
 }
 
+/**
+ * Read the page's numbers again with the key's own labels too (the book's
+ * font, from keyLabelGlyphs): each code's score is the average of the font
+ * match and the key-label match, so look-alikes in this font (5 and 6, C and
+ * G) are told apart before any shape is colored. Returns how many reads
+ * changed.
+ */
+export function readWithKey(an, keyDescs) {
+  if (!an?.glyphs || !keyDescs || keyDescs.filter(Boolean).length < 3) return 0;
+  let changed = 0;
+  for (const g of an.glyphs) {
+    if (!g.vec || !g.scores || g.scores.length !== keyDescs.length) continue;
+    const ks = g.scores.map((v, i) => (keyDescs[i] ? dot(keyDescs[i].vec, g.vec) : v));
+    const sc = g.scores.map((v, i) => (v + ks[i]) / 2);
+    const top = (arr) => {
+      let b = 0;
+      for (let c = 1; c < arr.length; c++) if (arr[c] > arr[b]) b = c;
+      const sorted = [...arr].sort((x, y) => y - x);
+      return { b, s: sorted[0], m: sorted[0] - (sorted[1] ?? 0) };
+    };
+    const F = top(g.scores), K = top(ks), B = top(sc);
+    const prev = g.tpl;
+    g.scores = sc;
+    g.tpl = applyRules(B.b, g, an.codes, sc);
+    g.ruled = g.tpl !== B.b;
+    if (F.b === K.b && K.b === B.b) {
+      // both agree: as sure as the surer of the two
+      g.tplScore = Math.max(F.s, K.s); g.tplMargin = Math.max(F.m, K.m);
+    } else {
+      g.tplScore = B.s; g.tplMargin = B.m;
+    }
+    delete g._top; delete g._ex;
+    if (prev !== g.tpl) changed++;
+  }
+  an.byKey = true;
+  return changed;
+}
+
 export function applyRules(ci, d, codes, scores = null) {
   let code = codes[ci];
   const i1 = codes.indexOf('1'), i4 = codes.indexOf('4'), i8 = codes.indexOf('8'), iB = codes.indexOf('B');

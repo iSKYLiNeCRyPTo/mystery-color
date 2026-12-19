@@ -3,12 +3,12 @@ import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
 import { loadPageCanvas, pageKey, kidKey, hiResSampler, stepPage, isColoringPage, isFreeBook } from '../lib/pages.js';
 import ColorPicker, { STARTER_COLORS } from './ColorPicker.jsx';
-import { analyzePage, codeStatus, confidentGlyphs } from '../lib/codes.js';
+import { analyzePage, codeStatus, confidentGlyphs, readWithKey } from '../lib/codes.js';
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
-import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes } from '../lib/key.js';
+import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes, keyLabelGlyphs } from '../lib/key.js';
 import { readSmallPage } from '../lib/keyread.js';
 import KeyPicker from './KeyPicker.jsx';
 import SpotsLeft from './SpotsLeft.jsx';
@@ -758,6 +758,14 @@ export default function Editor({ bookId, page }) {
         });
       } catch (e) { p.updateBarrier(); throw e; }
       if (token !== analysisToken.current || painterRef.current !== p) return;
+      // Read the numbers with the key's own lettering too (the book's font).
+      if (b.kind === 'pdf' && p.pageData && !window.location.search.includes('nokey')) {
+        try {
+          const kd = keyLabelGlyphs(p.pageData, paletteRef.current);
+          const changed = kd ? readWithKey(an, kd) : 0;
+          if (window.__mc) window.__mc.lastKeyReads = changed;
+        } catch (e) { console.warn('Reading with the key failed', e); }
+      }
       // Numbers only a few pixels high in the image the page came from can't
       // be told apart (n from h, 6 from 8): none counts as read, so nothing is
       // retyped or highlighted from a guess. Shapes still learn their color

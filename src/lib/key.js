@@ -241,6 +241,45 @@ function dropRules(ink, w, h) {
 }
 
 /** How well the label inside a swatch matches each candidate character. */
+/**
+ * The printed label of each swatch of the page's key, as a glyph
+ * description (the book's own font), in the key's order. null when the key
+ * found doesn't match the palette (count or colors).
+ */
+export function keyLabelGlyphs(img, palette) {
+  const info = {};
+  const cols = detectLegend(img, false, null, info);
+  if (!cols.length || cols.length !== palette.length || info.runs?.length !== cols.length) return null;
+  const near = (a, b) => { const x = hexToRgbLocal(a), y = hexToRgbLocal(b); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) < 40; };
+  if (cols.some((c, i) => !near(c, palette[i].color))) return null;
+  return info.runs.map((r) => {
+    const b = tightBox(img, { x: r.s, y: r.y0 ?? info.y0, w: r.e - r.s, h: (r.y1 ?? info.y1) - (r.y0 ?? info.y0) + 1, color: r.color });
+    const L = labelInk(img, b);
+    return L ? describeGlyph(L.ink, L.w, L.h) : null;
+  });
+}
+
+const hexToRgbLocal = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+
+/** A swatch's label as ink (the swatch's own color and print noise left out). */
+function labelInk(img, b) {
+  const { width: W, data } = img;
+  const mx = Math.max(1, Math.floor(b.w * 0.12)), my = Math.max(1, Math.floor(b.h * 0.08));
+  const w = b.w - 2 * mx, h = b.h - 2 * my;
+  if (w < 3 || h < 3) return null;
+  const ink = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = ((b.y + my + y) * W + b.x + mx + x) * 4;
+    ink[y * w + x] = Math.hypot(data[p] - b.color[0], data[p + 1] - b.color[1], data[p + 2] - b.color[2]);
+  }
+  const sorted = Float32Array.from(ink).sort();
+  const bar = Math.max(40, sorted[Math.floor(sorted.length * 0.6)] + 30);
+  for (let i = 0; i < ink.length; i++) if (ink[i] <= bar) ink[i] = 0;
+  dropFrame(ink, w, h);
+  dropRules(ink, w, h);
+  return { ink, w, h };
+}
+
 function labelScores(img, b, chars, heights = null, parts = null) {
   const { width: W, data } = img;
   const mx = Math.max(1, Math.floor(b.w * 0.12)), my = Math.max(1, Math.floor(b.h * 0.08));
@@ -298,7 +337,24 @@ const RUNS = [
   'abcdefghijklmnopqrstuvwxyz', 'abcdefhjkmnpqrstuvwxyz', 'abcdefghjkmnpqrstuvwxyz',
 ];
 
+// Symbols some big keys use after the letters.
+const SYMBOLS = 'ΦΨΩΣΔΠΓΛΘΞλπμ£¥€$§&#?@%+=¤♣♠♥♦★♀♂♪♫ЖЯ'.split('');
+
 export function readKeyLabels(img, boxes) {
+  // each of these swatches' label as the symbol it looks most like, no symbol twice
+  const symbolsFor = (bs) => {
+    const S = bs.map((b) => labelScores(img, b, SYMBOLS));
+    const used = new Set(), codes = new Array(bs.length);
+    let score = 0;
+    // most certain first
+    const order = S.map((s, i) => [Math.max(...s), i]).sort((a, b) => b[0] - a[0]);
+    for (const [, i] of order) {
+      let best = -1;
+      for (let k = 0; k < SYMBOLS.length; k++) if (!used.has(k) && (best < 0 || S[i][k] > S[i][best])) best = k;
+      used.add(best); codes[i] = SYMBOLS[best] ?? '?'; score += S[i][best] ?? 0;
+    }
+    return { codes, score };
+  };
   // 1 to 9 first; after 9 a key goes on with 0 then letters, with letters
   // straight away, or with 10, 11, 12... Each is tried on all the labels
   // together and the best read wins: one blurry label can't derail it.
@@ -311,7 +367,7 @@ export function readKeyLabels(img, boxes) {
   const zero = labelScores(img, rest[0], ['0'])[0];
   // Lowercase runs mix short letters (a, c, e) with tall ones (b, d, f);
   // labels all the same height are capitals, whatever the font.
-  const hs = heights.slice(1).filter((v) => v > 0);
+  const hs = heights.slice(1, 24).filter((v) => v > 0);
   const medH = [...hs].sort((x, y) => x - y)[hs.length >> 1];
   const even = hs.length >= 3 && hs.filter((v) => Math.abs(v - medH) <= medH * 0.12).length >= hs.length * 0.8;
   const score = (i, ch) => {
@@ -323,10 +379,18 @@ export function readKeyLabels(img, boxes) {
     if (even && run[0] === 'a') continue;
     for (const withZero of [true, false]) {
       const n = rest.length - (withZero ? 1 : 0);
-      if (n > run.length) continue;
       let sc = withZero ? zero : 0;
       const cs = withZero ? ['0'] : [];
-      for (let k = 0; k < n; k++) { const ch = run[k]; sc += score(k + (withZero ? 1 : 0), ch); cs.push(ch); }
+      const nl = Math.min(n, run.length);
+      for (let k = 0; k < nl; k++) { const ch = run[k]; sc += score(k + (withZero ? 1 : 0), ch); cs.push(ch); }
+      // Past z, big keys go on with symbols (Φ £ Ψ ♣ ...): each is named by
+      // the symbol it looks most like.
+      if (n > run.length) {
+        const from = (withZero ? 1 : 0) + run.length;
+        const sym = symbolsFor(rest.slice(from));
+        sc += sym.score;
+        cs.push(...sym.codes);
+      }
       choices.push({ score: sc, codes: cs });
     }
   }
