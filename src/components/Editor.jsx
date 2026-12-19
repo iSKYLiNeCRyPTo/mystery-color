@@ -379,6 +379,9 @@ export default function Editor({ bookId, page }) {
         // A saved image of a page (not a camera photo) is cleaned like a
         // scanned book page.
         const photo = b.kind === 'photos' && !b.photoInfo?.[page]?.digital;
+        // A plain coloring book has no numbers to cover: its lines are the
+        // outlines, so the colors always go under the whole printed line.
+        p.free = isFreeBook(b);
         const ok = await p.setPage(canvas, s, { photo, prepare, asIs });
         canvas.width = canvas.height = 0;
         if (!ok || cancelled) return;

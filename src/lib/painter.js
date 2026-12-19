@@ -481,7 +481,7 @@ export class Painter {
    * its outline and its number. Clean pages only.
    */
   coverOn() {
-    return !!(this.trace && !this.asIs && this.W && this.settings.fillNumbers !== false);
+    return !!(this.trace && !this.asIs && this.W && !this.free && this.settings.fillNumbers !== false);
   }
 
   /** Solid black print (eyes, dark areas): stays on top of the paint. */
