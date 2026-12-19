@@ -5,15 +5,18 @@ import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 
-const TABS = [
-  { id: 'books', label: 'Color by number' },
-  { id: 'coloring', label: 'Coloring books' },
-  { id: 'wip', label: 'In progress' },
-  { id: 'gallery', label: 'Gallery' },
-  { id: 'easy', label: 'Easy' },
-  { id: 'medium', label: 'Medium' },
-  { id: 'hard', label: 'Hard' },
+// Bottom bar: four big buttons a kid can read at a glance.
+const SECTIONS = [
+  { id: 'home', label: 'Books', icon: 'book' },
+  { id: 'wip', label: 'Keep going', icon: 'brush' },
+  { id: 'levels', label: 'Pick a page', icon: 'star' },
+  { id: 'gallery', label: 'Pictures', icon: 'image' },
 ];
+const LEVEL_INFO = {
+  easy: { label: 'Easy', stars: 1, note: 'Pages with 8 colors or fewer. Good for younger kids.' },
+  medium: { label: 'Medium', stars: 2, note: 'Pages with 9 to 16 colors.' },
+  hard: { label: 'Hard', stars: 3, note: 'Pages with 17 colors or more. Lots of look-alike shades.' },
+};
 
 const LEVELS = ['easy', 'medium', 'hard'];
 
@@ -29,7 +32,15 @@ export default function Library() {
   const [error, setError] = useState(null);
   const [usage, setUsage] = useState(null);
   const [progress, setProgress] = useState(new Map()); // key -> { thumb, done }
-  const [tab, setTab] = useState(() => { try { return sessionStorage.getItem('mc-tab') || 'books'; } catch { return 'books'; } });
+  const [section, setSection] = useState(() => {
+    let t = 'home';
+    try { t = sessionStorage.getItem('mc-section') || 'home'; } catch { /* ignore */ }
+    return SECTIONS.some((x) => x.id === t) ? t : 'home';
+  });
+  const [level, setLevel] = useState('easy');
+  const [adding, setAdding] = useState(false);     // the "Add a book" sheet
+  const [coverFor, setCoverFor] = useState(null);  // book whose cover is being picked
+  const importStyle = useRef(null);
   const [scanning, setScanning] = useState(null); // { name, done, total }
   const fileRef = useRef(null);
   const alive = useRef(true);
@@ -116,7 +127,7 @@ export default function Library() {
     return m;
   }, [progress]);
 
-  const galleryUrls = useMemo(() => new Map(tab === 'gallery' ? allPictures.map((g) => [g.key, URL.createObjectURL(g.pic)]) : []), [allPictures, tab]);
+  const galleryUrls = useMemo(() => new Map(section === 'gallery' ? allPictures.map((g) => [g.key, URL.createObjectURL(g.pic)]) : []), [allPictures, section]);
   useEffect(() => () => { for (const u of galleryUrls.values()) URL.revokeObjectURL(u); }, [galleryUrls]);
 
   const sharePicture = async (g) => {
@@ -183,9 +194,25 @@ export default function Library() {
     return () => { alive.current = false; };
   }, []);
 
-  const pickTab = (t) => {
-    setTab(t);
-    try { sessionStorage.setItem('mc-tab', t); } catch { /* ignore */ }
+  const pickSection = (t) => {
+    setSection(t);
+    setViewing(null);
+    try { sessionStorage.setItem('mc-section', t); } catch { /* ignore */ }
+    window.scrollTo(0, 0);
+  };
+
+  const pickPdf = (style) => {
+    importStyle.current = style;
+    setAdding(false);
+    fileRef.current?.click();
+  };
+
+  /** Show page n of the PDF as the book's cover. */
+  const setCover = async (book, n) => {
+    const rec = await dbGet('books', book.id);
+    if (rec) await dbPut('books', book.id, { ...rec, coverPage: n });
+    setCoverFor(null);
+    refresh();
   };
 
   const onPdf = async (e) => {
@@ -194,7 +221,7 @@ export default function Library() {
     if (!file) return;
     setError(null);
     try {
-      const book = await importPdf(file, setStatus, tab === 'coloring' ? 'free' : null);
+      const book = await importPdf(file, setStatus, importStyle.current);
       setStatus(null);
       go(`/book/${book.id}`);
     } catch (err) {
@@ -204,118 +231,157 @@ export default function Library() {
     }
   };
 
-  // The books on this shelf: color by number, or plain coloring books.
-  const shelf = useMemo(() => {
-    if (!books || (tab !== 'books' && tab !== 'coloring')) return null;
-    return books.filter((b) => (b.style === 'free') === (tab === 'coloring'));
-  }, [books, tab]);
+  const shelves = useMemo(() => {
+    if (!books) return null;
+    return [
+      { id: 'cbn', title: 'Color by number', books: books.filter((b) => b.style !== 'free') },
+      { id: 'free', title: 'Coloring books', books: books.filter((b) => b.style === 'free') },
+    ];
+  }, [books]);
 
-  // Pages for the difficulty tabs, easiest first.
+  // How far each book is: pages finished and pages being colored.
+  const bookStats = useMemo(() => {
+    const m = new Map();
+    for (const [base, e] of byPage) {
+      const { bookId } = splitKey(base);
+      let st = m.get(bookId);
+      if (!st) m.set(bookId, (st = { done: 0, going: 0 }));
+      if (e.done) st.done++; else if (e.started) st.going++;
+    }
+    return m;
+  }, [byPage]);
+
+  // Pages for the difficulty levels, easiest first.
   const levelPages = useMemo(() => {
-    if (!books || !LEVELS.includes(tab)) return [];
+    if (!books || section !== 'levels') return [];
     const out = [];
     for (const b of books) {
       if (b.style === 'free') continue; // levels are for color by number
       const d = difficultyOf(b);
-      for (const p of d.pages) if (d.level(p.colors) === tab) out.push({ book: b, page: p.page, colors: p.colors });
+      for (const p of d.pages) if (d.level(p.colors) === level) out.push({ book: b, page: p.page, colors: p.colors });
     }
     out.sort((a, b) => a.colors - b.colors || a.book.name.localeCompare(b.book.name) || a.page - b.page);
     return out;
-  }, [books, tab]);
+  }, [books, section, level]);
 
   const ranges = LEVEL_RANGES;
 
+  const keepGoing = inProgress.slice(0, 12);
+  const noBooks = books && books.length === 0;
+
+  const wipTile = ({ key, book, page, pr, kid }) => (
+    <button key={key} className="page-tile started wip-tile" style={kid ? { '--kid': kidColor(appSettings, kid) } : undefined} onClick={() => go(`/book/${book.id}/page/${page}`)}>
+      {kid && <span className="kid-tag">{kid}</span>}
+      <Thumb book={book} page={page} progressThumb={pr.thumb} />
+      <span className="page-num">{page}</span>
+      <span className="colors-chip">{Math.min(99, Math.round(pr.pct * 100))}% done</span>
+      <span className="wip-bar" aria-hidden><span style={{ width: `${Math.min(100, pr.pct * 100)}%` }} /></span>
+      {books.length > 1 && <span className="tile-book">{book.name}</span>}
+    </button>
+  );
+
   return (
-    <div className="screen library">
-      <header className="topbar">
+    <div className="screen library has-nav">
+      <header className="topbar home-top">
         <div className="brand"><span className="logo" aria-hidden>◆</span> Mystery Color</div>
       </header>
 
-      <div className="tabs" role="tablist">
-        {TABS.map((t) => (
-          <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? 'on' : ''} onClick={() => pickTab(t.id)}>
-            {t.label}
-            {ranges?.[t.id] && <small>{ranges[t.id]} colors</small>}
-          </button>
-        ))}
-      </div>
+      {status && <div className="notice"><span className="spinner" /> {status}</div>}
+      {error && <div className="notice error">{error}</div>}
+      <input ref={fileRef} type="file" accept="application/pdf,.pdf" hidden onChange={onPdf} />
 
-      {scanning && LEVELS.includes(tab) && (
-        <div className="notice"><span className="spinner" /> Sorting pages of {scanning.name} by difficulty… {scanning.done} of {scanning.total}</div>
-      )}
-
-      {shelf && (
+      {section === 'home' && (
         <>
-          <div className="lib-actions">
-            <button className="big-btn" onClick={() => fileRef.current?.click()}>
-              <Icon.book /> <span><b>Import a PDF book</b><small>{tab === 'coloring' ? 'Any coloring book: pick your own colors' : 'Scanned mystery coloring books work best'}</small></span>
-            </button>
-            <button className="big-btn" onClick={() => go(tab === 'coloring' ? '/drawing' : '/photo')}>
-              <Icon.camera /> <span><b>Add a page from a photo</b><small>{tab === 'coloring' ? 'Snap a coloring page you own' : 'Snap a page you own, get its color key'}</small></span>
-            </button>
-            <input ref={fileRef} type="file" accept="application/pdf,.pdf" hidden onChange={onPdf} />
-          </div>
+          {keepGoing.length > 0 && (
+            <section className="home-sec">
+              <div className="sec-head">
+                <h2>Keep coloring</h2>
+                {inProgress.length > keepGoing.length && <button className="link-btn" onClick={() => pickSection('wip')}>See all {inProgress.length}</button>}
+              </div>
+              <div className="strip">{keepGoing.map(wipTile)}</div>
+            </section>
+          )}
 
-          {status && <div className="notice"><span className="spinner" /> {status}</div>}
-          {error && <div className="notice error">{error}</div>}
-
-          {shelf && shelf.length === 0 && !status && (
+          {noBooks && !status && (
             <div className="empty">
-              <p>{tab === 'coloring' ? 'No coloring books yet. Add one to color with any colors you like.' : 'No books yet.'}</p>
+              <p>No books yet.</p>
+              <button className="pill primary" onClick={() => setAdding(true)}><Icon.plus /> Add a book</button>
               <p className="muted">Your books and coloring stay on this device. Nothing is uploaded.</p>
             </div>
           )}
 
-          <div className="book-grid">
-            {shelf?.map((b) => {
-              const started = [...progress.entries()].filter(([k, pr]) => k.startsWith(b.id + ':') && pr.started).length;
+          {shelves?.filter((sh) => sh.books.length).map((sh) => (
+            <section key={sh.id} className="home-sec">
+              <div className="sec-head"><h2>{sh.title}</h2></div>
+              <div className="shelf">
+                {sh.books.map((b) => (
+                  <BookCard key={b.id} book={b} stats={bookStats.get(b.id)} onOpen={() => go(`/book/${b.id}`)} onCover={() => setCoverFor(b)} />
+                ))}
+              </div>
+            </section>
+          ))}
+
+          {!noBooks && books && (
+            <div className="grownups">
+              <button className="pill" onClick={() => setAdding(true)}><Icon.plus /> Add a book</button>
+              <p className="muted footnote">
+                Press and hold a cover to change it.<br />
+                {usage && <>Using {formatSize(usage.usage)} of storage on this device. </>}
+                Version {__BUILD__}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+
+      {section === 'wip' && (
+        <>
+          <h2 className="sec-title">Keep going</h2>
+          {books && !inProgress.length && <p className="empty">Nothing in progress. Pages you've started coloring show up here so you can pick up where you left off.</p>}
+          <div className="page-grid">{inProgress.map(wipTile)}</div>
+        </>
+      )}
+
+      {section === 'levels' && (
+        <>
+          <h2 className="sec-title">Pick a page</h2>
+          <div className="level-pick">
+            {LEVELS.map((l) => (
+              <button key={l} className={`level-btn lv-${l}${level === l ? ' on' : ''}`} onClick={() => setLevel(l)} aria-pressed={level === l}>
+                <span className="level-stars" aria-hidden>{Array.from({ length: LEVEL_INFO[l].stars }, (_, i) => <Icon.star key={i} />)}</span>
+                <b>{LEVEL_INFO[l].label}</b>
+                {ranges?.[l] && <small>{ranges[l]} colors</small>}
+              </button>
+            ))}
+          </div>
+          {scanning && <div className="notice"><span className="spinner" /> Sorting pages of {scanning.name} by difficulty… {scanning.done} of {scanning.total}</div>}
+          <p className="muted level-note">{LEVEL_INFO[level].note}</p>
+          {books && !levelPages.length && !scanning && <p className="empty">No pages here yet.</p>}
+          <div className="page-grid">
+            {levelPages.map(({ book, page, colors }) => {
+              const pr = byPage.get(pageKey(book.id, page));
               return (
-                <div key={b.id} className="book-card">
-                  <button className="book-open" onClick={() => go(`/book/${b.id}`)}>
-                    {b.pageCount > 0
-                      ? <Thumb book={b} page={1} progressThumb={byPage.get(pageKey(b.id, 1))?.thumb} />
-                      : <div className="thumb"><div className="thumb-ph"><Icon.camera /></div></div>}
-                    <div className="book-meta">
-                      <b>{b.name}</b>
-                      <small>
-                        {b.kind === 'pdf' ? 'PDF' : 'Photos'} · {b.pageCount} page{b.pageCount === 1 ? '' : 's'}
-                        {started ? ` · ${started} started` : ''}{b.size ? ` · ${formatSize(b.size)}` : ''}
-                      </small>
-                    </div>
-                  </button>
-                </div>
+                <button key={book.id + ':' + page} className={`page-tile ${pr?.started ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${page}`)}>
+                  <Thumb book={book} page={page} progressThumb={pr?.thumb} />
+                  <span className="page-num">{page}</span>
+                  <span className="colors-chip">{colors} colors</span>
+                  {pr?.done && <DoneChips by={pr.doneBy} settings={appSettings} />}
+                  {books.length > 1 && <span className="tile-book">{book.name}</span>}
+                </button>
               );
             })}
           </div>
         </>
       )}
 
-      {tab === 'wip' && (
+      {section === 'gallery' && (
         <>
-          {books && !inProgress.length && <p className="empty">Nothing in progress. Pages you've started coloring show up here so you can pick up where you left off.</p>}
-          <div className="page-grid">
-            {inProgress.map(({ key, book, page, pr, kid }) => (
-              <button key={key} className="page-tile started wip-tile" style={kid ? { '--kid': kidColor(appSettings, kid) } : undefined} onClick={() => go(`/book/${book.id}/page/${page}`)}>
-                {kid && <span className="kid-tag">{kid}</span>}
-                <Thumb book={book} page={page} progressThumb={pr.thumb} />
-                <span className="page-num">{page}</span>
-                <span className="colors-chip">{Math.min(99, Math.round(pr.pct * 100))}% done</span>
-                <span className="wip-bar" aria-hidden><span style={{ width: `${Math.min(100, pr.pct * 100)}%` }} /></span>
-                {books.length > 1 && <span className="tile-book">{book.name}</span>}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {tab === 'gallery' && (
-        <>
-          <p className="muted level-note">Every finished picture, newest first. Tap one to see it big.</p>
+          <h2 className="sec-title">Pictures</h2>
           {galleryNames.length > 0 && allPictures.length > 0 && (
             <div className="artist-filter">
               <button className={`pill${!who ? ' primary' : ''}`} onClick={() => setWho(null)}>Everyone</button>
               {galleryNames.map((n) => (
-                <button key={n} className={`pill${who === n ? ' primary' : ''}`} onClick={() => setWho(n)}>{n}</button>
+                <button key={n} className={`pill kid-pill${who === n ? ' primary' : ''}`} style={{ '--kid': kidColor(appSettings, n) }} onClick={() => setWho(n)}>{n}</button>
               ))}
             </div>
           )}
@@ -355,37 +421,109 @@ export default function Library() {
         </>
       )}
 
-      {LEVELS.includes(tab) && (
-        <>
-          <p className="muted level-note">
-            {tab === 'easy' && 'Pages with 8 colors or fewer. Good for younger kids.'}
-            {tab === 'medium' && 'Pages with 9 to 16 colors.'}
-            {tab === 'hard' && 'Pages with 17 colors or more. Lots of look-alike shades.'}
-          </p>
-          {books && !levelPages.length && !scanning && <p className="empty">No pages here yet.</p>}
-          <div className="page-grid">
-            {levelPages.map(({ book, page, colors }) => {
-              const pr = byPage.get(pageKey(book.id, page));
-              return (
-                <button key={book.id + ':' + page} className={`page-tile ${pr?.started ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${page}`)}>
-                  <Thumb book={book} page={page} progressThumb={pr?.thumb} />
-                  <span className="page-num">{page}</span>
-                  <span className="colors-chip">{colors} colors</span>
-                  {pr?.done && <DoneChips by={pr.doneBy} settings={appSettings} />}
-                  {books.length > 1 && <span className="tile-book">{book.name}</span>}
-                </button>
-              );
-            })}
+      <nav className="bottom-nav" role="tablist">
+        {SECTIONS.map((t) => {
+          const I = Icon[t.icon];
+          const count = t.id === 'wip' ? inProgress.length : 0;
+          return (
+            <button key={t.id} role="tab" aria-selected={section === t.id} className={section === t.id ? 'on' : ''} onClick={() => pickSection(t.id)}>
+              <span className="nav-ico"><I />{count > 0 && <span className="nav-badge">{count}</span>}</span>
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {adding && (
+        <div className="sheet-back" onClick={() => setAdding(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-head"><b>Add a book</b><button className="icon-btn" aria-label="Close" onClick={() => setAdding(false)}><Icon.close /></button></div>
+            <h3>Color by number</h3>
+            <div className="lib-actions">
+              <button className="big-btn" onClick={() => pickPdf(null)}><Icon.book /> <span><b>Import a PDF book</b><small>Scanned mystery coloring books work best</small></span></button>
+              <button className="big-btn" onClick={() => go('/photo')}><Icon.camera /> <span><b>Add a page from a photo</b><small>Snap a page you own, get its color key</small></span></button>
+            </div>
+            <h3>Coloring book</h3>
+            <div className="lib-actions">
+              <button className="big-btn" onClick={() => pickPdf('free')}><Icon.book /> <span><b>Import a PDF book</b><small>Any coloring book: pick your own colors</small></span></button>
+              <button className="big-btn" onClick={() => go('/drawing')}><Icon.camera /> <span><b>Add a page from a photo</b><small>Snap a coloring page you own</small></span></button>
+            </div>
+            <p className="muted small">Your books and coloring stay on this device. Nothing is uploaded.</p>
           </div>
-        </>
+        </div>
       )}
 
-      {shelf && (
-        <p className="muted footnote">
-          {usage && <>Using {formatSize(usage.usage)} of storage on this device. </>}
-          Version {__BUILD__}
-        </p>
+      {coverFor && (
+        <div className="sheet-back" onClick={() => setCoverFor(null)}>
+          <div className="sheet tall" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-head">
+              <span><b>Pick the cover</b><small className="muted"> · {coverFor.name}</small></span>
+              <button className="icon-btn" aria-label="Close" onClick={() => setCoverFor(null)}><Icon.close /></button>
+            </div>
+            <p className="muted small">Tap the page to show on the shelf.</p>
+            <div className="cover-grid">
+              {Array.from({ length: coverFor.pageCount || 0 }, (_, i) => i + 1).map((n) => (
+                <button key={n} className={`cover-opt${(coverFor.coverPage || 1) === n ? ' on' : ''}`} onClick={() => setCover(coverFor, n)}>
+                  <Thumb book={coverFor} page={n} />
+                  <span className="page-num">{n}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
+    </div>
+  );
+}
+
+/** A book on the shelf. Tap opens it; press and hold (or right-click) picks its cover. */
+function BookCard({ book, stats, onOpen, onCover }) {
+  const timer = useRef(null);
+  const held = useRef(false);
+  const start = useRef(null);
+  const clear = () => { clearTimeout(timer.current); timer.current = null; };
+  useEffect(() => clear, []);
+  const canPick = book.pageCount > 0;
+
+  const handlers = {
+    onPointerDown: (e) => {
+      held.current = false;
+      start.current = [e.clientX, e.clientY];
+      clear();
+      if (!canPick) return;
+      timer.current = setTimeout(() => {
+        held.current = true;
+        try { navigator.vibrate?.(15); } catch { /* ignore */ }
+        onCover();
+      }, 550);
+    },
+    onPointerMove: (e) => {
+      if (start.current && Math.hypot(e.clientX - start.current[0], e.clientY - start.current[1]) > 10) clear();
+    },
+    onPointerUp: clear,
+    onPointerLeave: clear,
+    onPointerCancel: clear,
+    onContextMenu: (e) => { e.preventDefault(); if (canPick && !held.current) { clear(); onCover(); } },
+    onClick: () => { if (held.current) { held.current = false; return; } onOpen(); },
+  };
+
+  return (
+    <div className="book-card">
+      <button className="book-open" {...handlers}>
+        <div className="cover-wrap">
+          {canPick
+            ? <Thumb book={book} page={book.coverPage || 1} />
+            : <div className="thumb"><div className="thumb-ph"><Icon.camera /></div></div>}
+          {stats?.done > 0 && <span className="cover-badge">✓ {stats.done}</span>}
+        </div>
+        <div className="book-meta">
+          <b>{book.name}</b>
+          <small>
+            {book.pageCount} page{book.pageCount === 1 ? '' : 's'}
+            {stats?.going ? ` · ${stats.going} going` : ''}
+          </small>
+        </div>
+      </button>
     </div>
   );
 }
