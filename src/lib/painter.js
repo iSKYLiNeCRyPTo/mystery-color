@@ -1,3 +1,4 @@
+import { mark } from './perf.js';
 import { markOutlines, canvasOutlines, lineTiles, drawInk } from './ink.js';
 import { floodFill } from './fill.js';
 import { buildPartition, shapeMask } from './partition.js';
@@ -191,6 +192,7 @@ export class Painter {
       }
       if (token !== this.pageToken) return false;
     }
+    mark('prepared');
 
     this.photo = photo;
     this.asIs = asIs;
@@ -361,6 +363,9 @@ export class Painter {
   }
 
   updateLines() {
+    // While the page is being read, the lines are drawn once at the end
+    // (each pass draws the whole page; several in a row added seconds).
+    if (this.holdLines) { this.linesPending = true; return; }
     this.drawLines();
     this.drawSolids();
     this.coverDirty = true;
@@ -489,6 +494,50 @@ export class Painter {
     return !!(this.trace && !this.asIs && this.W && !this.free && this.settings.fillNumbers !== false);
   }
 
+  /**
+   * The marker texture shows only where there's color: a mask made from the
+   * paint (a quarter size is plenty for a soft texture). Without it, white
+   * paper can pick up a faint grain (some browsers blend the texture against
+   * nothing on a moving or zoomed page).
+   */
+  scheduleGrainMask() {
+    if (!this.grainLayer || !this.W) return;
+    clearTimeout(this.grainTimer);
+    this.grainTimer = setTimeout(() => this.updateGrainMask(), 250);
+  }
+
+  updateGrainMask() {
+    const g = this.grainLayer;
+    if (!g || !this.W || !this.stage.classList.contains('grain')) return;
+    const f = 4;
+    const c = this._grainMask || (this._grainMask = makeCanvas(1, 1));
+    // the finished look shows just the picture's frame of the page
+    const fr = this.locked && this.frame ? this.frame : { x: 0, y: 0, w: this.W, h: this.H };
+    const w = Math.ceil(fr.w / f), h = Math.ceil(fr.h / f);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.colorCanvas, fr.x, fr.y, fr.w, fr.h, 0, 0, w, h);
+    const ver = this.paintVer;
+    c.toBlob((blob) => {
+      if (!blob || ver !== this.paintVer) return;
+      const url = URL.createObjectURL(blob);
+      const old = this._grainUrl;
+      this._grainUrl = url;
+      for (const k of ['maskImage', 'webkitMaskImage']) g.style[k] = `url(${url})`;
+      for (const k of ['maskSize', 'webkitMaskSize']) g.style[k] = '100% 100%';
+      for (const k of ['maskRepeat', 'webkitMaskRepeat']) g.style[k] = 'no-repeat';
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+    }, 'image/png');
+  }
+
+  /** Hold line drawing (on = true) or draw now whatever was held back. */
+  batchLines(on) {
+    this.holdLines = on;
+    if (!on && this.linesPending) { this.linesPending = false; this.updateLines(); }
+  }
+
   /** Solid black print (eyes, dark areas): stays on top of the paint. */
   drawSolids() {
     const on = this.coverOn();
@@ -500,6 +549,7 @@ export class Painter {
       const size = Math.max(160, Math.round(this.pageEdge() / 6));
       this.grainLayer.style.backgroundImage = `url(${t.url})`;
       this.grainLayer.style.backgroundSize = `${size}px ${size}px`;
+      this.scheduleGrainMask();
     }
     const c = this.solidsCanvas;
     if (!c) return;
@@ -518,15 +568,23 @@ export class Painter {
     // A clean solid with a smooth edge (the scan's ragged, speckled edge
     // is not kept), drawn as strong as the lines.
     const m = this.solidMask();
+    if (!m.some((v) => v)) return; // no solid print on this page
     const top = Math.round(255 * Math.min(1, k));
+    // 3x3 average (an even, anti-aliased edge), as two quick passes; the
+    // edges of the page count their missing neighbours as the edge pixel
+    const hsum = new Uint8Array(W * H);
     for (let y = 0; y < H; y++) {
-      const y0 = y > 0 ? -W : 0, y1 = y < H - 1 ? W : 0;
+      const r = y * W;
       for (let x = 0; x < W; x++) {
-        const i = y * W + x;
-        // 3x3 average: an even, anti-aliased edge
-        const x0 = x > 0 ? -1 : 0, x1 = x < W - 1 ? 1 : 0;
-        let n = 0;
-        for (const dy of [y0, 0, y1]) for (const dx of [x0, 0, x1]) n += m[i + dy + dx];
+        const i = r + x;
+        hsum[i] = m[x > 0 ? i - 1 : i] + m[i] + m[x < W - 1 ? i + 1 : i];
+      }
+    }
+    for (let y = 0; y < H; y++) {
+      const up = y > 0 ? -W : 0, dn = y < H - 1 ? W : 0, r = y * W;
+      for (let x = 0; x < W; x++) {
+        const i = r + x;
+        const n = hsum[i + up] + hsum[i] + hsum[i + dn];
         if (n) d[i * 4 + 3] = Math.round((top * n) / 9);
       }
     }
@@ -629,6 +687,7 @@ export class Painter {
   paintChanged() {
     this.coverDirty = true;
     this.paintVer++;
+    this.scheduleGrainMask();
     if (!this.coverOn()) return;
     this.outlineDirty = true;
     cancelAnimationFrame(this.outlineRaf);
@@ -1885,6 +1944,7 @@ export class Painter {
       this.setDisplaySize(this.W, this.H);
     }
     this.setLocked(on);
+    this.scheduleGrainMask();
   }
 
   /**

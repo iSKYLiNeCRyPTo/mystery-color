@@ -124,7 +124,9 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .layer.outline-layer { z-index: 4; display: none; pointer-events: none; }
 .layer.solids-layer { z-index: 5; display: none; pointer-events: none; }
 .layer.smooth-layer { z-index: 6; }
-.layer.grain-layer { z-index: 7; display: none; pointer-events: none; mix-blend-mode: overlay; background-repeat: repeat; background-position: 0 0; }
+.layer.grain-layer { z-index: 7; display: none; pointer-events: none; mix-blend-mode: overlay; background-repeat: repeat; background-position: 0 0;
+  /* shown only where there's color (the painter sets a mask from the paint) */
+  -webkit-mask-image: linear-gradient(transparent, transparent); mask-image: linear-gradient(transparent, transparent); }
 .layer.hint-layer { z-index: 8; }
 .stage.cover .layer.lines { z-index: 1; }
 .stage.cover .layer.focus-layer { z-index: 2; }

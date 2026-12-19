@@ -18,6 +18,7 @@ import {
 } from '../lib/imageproc.js';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
+import { mark } from '../lib/perf.js';
 
 const DONE_AT = 0.97; // share of the page colored that counts as finished
 // Who's coloring carries over when turning to the next or previous page.
@@ -389,7 +390,9 @@ export default function Editor({ bookId, page }) {
         carryKid = null;
         const kidP = !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : names.length === 1 ? Promise.resolve(names[0]) : askKid(bookId, page, names);
         setLoading(b.kind === 'pdf' ? 'Rendering page…' : 'Loading photo page…');
+        mark('render');
         const canvas = await loadPageCanvas(b, page, s.quality);
+        mark('rendered');
         if (cancelled) { canvas.width = canvas.height = 0; return; }
         const p = painterRef.current;
         // Clean page: cropped to the picture (the key is read from the full
@@ -407,6 +410,7 @@ export default function Editor({ bookId, page }) {
         // outlines, so the colors always go under the whole printed line.
         p.free = isFreeBook(b);
         const ok = await p.setPage(canvas, s, { photo, prepare, asIs });
+        mark('setPage');
         canvas.width = canvas.height = 0;
         if (!ok || cancelled) return;
 
@@ -739,7 +743,9 @@ export default function Editor({ bookId, page }) {
     let sampler = null;
     try {
       const pageNo = Number(keyRef.current?.split(':')[1]);
+      mark('analysis');
       sampler = await hiResSampler(b, pageNo, p.fullW || p.W, p.fullH || p.H).catch(() => null);
+      mark('sampler');
       if (token !== analysisToken.current) return;
       // On a cropped page, sharper crops are asked for in full-page coordinates.
       const crop = p.crop;
@@ -757,6 +763,7 @@ export default function Editor({ bookId, page }) {
         extra: p.spots,
         });
       } catch (e) { p.updateBarrier(); throw e; }
+      mark('analyzed');
       if (token !== analysisToken.current || painterRef.current !== p) return;
       // Read the numbers with the key's own lettering too (the book's font).
       if (b.kind === 'pdf' && p.pageData && !window.location.search.includes('nokey')) {
@@ -786,10 +793,13 @@ export default function Editor({ bookId, page }) {
             : 'The numbers in this image are too small to read for sure, so they stay as printed. A larger copy of the page gives clear numbers.', 6500);
         }
       }
+      mark('keyRead');
+      p.batchLines(true);
       const split = p.splitMergedShapes(an); // shapes joined by a gap in a scanned line
       if (split && p.seamsAdded) p.updateLines(); // the gaps are drawn closed
       const joined = p.mergeFragments(an); // strip pieces cut off by a printed number or a pinch
       const strips = p.computeStripLinks(an); // outlines fill through the cuts in them
+      mark('shapes');
       if (window.__mc) { window.__mc.lastSplits = split; window.__mc.lastJoined = joined; window.__mc.lastStrips = strips; }
       // Make sure this page has its own answer picture (the count of answer
       // pictures can be off by a few in a book): checked once per page.
@@ -804,6 +814,7 @@ export default function Editor({ bookId, page }) {
         } catch (e) { console.warn('Checking the answer picture failed', e); }
         if (token !== analysisToken.current || painterRef.current !== p) return;
       }
+      mark('answerMatch');
       // The book's answer picture settles the numbers (8 or B...) and gives
       // a number to shapes that had none.
       if (b.kind === 'pdf' && settingsRef.current?.useAnswer !== false && !an.tooSmall) {
@@ -822,26 +833,35 @@ export default function Editor({ bookId, page }) {
         } catch (e) { console.warn('Reading the answer failed', e); }
         if (token !== analysisToken.current || painterRef.current !== p) return;
       }
+      mark('answerRead');
       p.useAnalysis(an);
+      mark('useAnalysis');
       const touched = p.useTouchMarks(an); // numbers the redraw had drawn as line
+      mark('touch');
       if (window.__mc) window.__mc.lastTouched = touched;
       // every edge between two shapes gets a drawn line over it
       const sealed = p.sealSeams();
+      mark('seal');
       if (sealed) p.updateLines();
+      mark('updateLines');
       if (window.__mc) window.__mc.lastSealed = sealed;
       if (p.trace) {
         // clearly read numbers, in a clean font; the rest as printed
         const sure = confidentGlyphs(an, paletteRef.current);
+        mark('confident');
         p.retype(sure, sure.rest);
         if (window.__mc) window.__mc.lastRetype = { sure: sure.length, rest: sure.rest.length };
       }
+      p.batchLines(false);
+      mark('retype');
       measure(false);
       if (p.locked) p.setSmooth(true); // redo the finished look now that blank (white) shapes are known
     } catch (e) {
       console.error('Reading numbers failed', e);
     } finally {
+      p.batchLines?.(false);
       sampler?.release?.();
-      if (token === analysisToken.current) setReading(false);
+      if (token === analysisToken.current) { setReading(false); mark("read"); }
     }
   }, [measure]);
 

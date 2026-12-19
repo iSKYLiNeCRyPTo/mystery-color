@@ -65,15 +65,19 @@ export function dilate(b, w, h, r) {
       if (sub >= 0) count -= b[row + sub];
     }
   }
-  for (let x = 0; x < w; x++) {
-    let count = 0;
-    for (let y = 0; y <= Math.min(r, h - 1); y++) count += tmp[y * w + x];
-    for (let y = 0; y < h; y++) {
-      b[y * w + x] = count > 0 ? 1 : 0;
-      const add = y + r + 1, sub = y - r;
-      if (add < h) count += tmp[add * w + x];
-      if (sub >= 0) count -= tmp[sub * w + x];
-    }
+  // the vertical pass row by row (a running count per column), which reads
+  // memory in order: several times quicker on a big page than column by column
+  const count = new Int32Array(w);
+  for (let y = 0; y <= Math.min(r, h - 1); y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) count[x] += tmp[row + x];
+  }
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) b[row + x] = count[x] > 0 ? 1 : 0;
+    const add = y + r + 1, sub = y - r;
+    if (add < h) { const ra = add * w; for (let x = 0; x < w; x++) count[x] += tmp[ra + x]; }
+    if (sub >= 0) { const rs = sub * w; for (let x = 0; x < w; x++) count[x] -= tmp[rs + x]; }
   }
   return b;
 }
