@@ -8,7 +8,7 @@ import { analyzePage, codeStatus, confidentGlyphs, readWithKey } from '../lib/co
 import { preparePage, warmPage } from '../lib/trace.js';
 import { spotMarks } from '../lib/spot.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
-import { readAnswer, settleWithAnswer, fitAnswer, answerColorMask } from '../lib/answercodes.js';
+import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes, keyLabelGlyphs } from '../lib/key.js';
 import { readSmallPage } from '../lib/keyread.js';
 import KeyPicker from './KeyPicker.jsx';
@@ -886,36 +886,10 @@ export default function Editor({ bookId, page }) {
             let lm = null;
             try { lm = p.numberLines()?.mask; } catch { /* use the barrier */ }
             const res = readAnswer(tile, { W: p.W, H: p.H, label: p.part.label, regions: p.part.regions, lineMask: lm || p.barrier }, paletteRef.current);
-            // the outlines (the 1s): where the answer shows them, as one smooth band
-            const pal = paletteRef.current;
-            const k1 = pal.findIndex((s) => s.code === '1');
-            let outlineMask = null;
-            if (res && !res.fail && k1 >= 0 && settingsRef.current?.answerOutlines !== false) {
-              try { outlineMask = answerColorMask(tile, res, p.W, p.H, k1); } catch (e) { console.warn('Reading the outlines from the answer failed', e); }
-            }
             tile.width = tile.height = 0;
             if (res && !res.fail) {
               const st = settleWithAnswer(an, res, p.part, p.barrier, p.W, p.H);
               if (window.__mc) window.__mc.lastAnswer = { ...st, read: res.read };
-              if (outlineMask) {
-                try {
-                  // each shape's code: its numbers, else the answer's color for it
-                  const codeOfRegion = new Int16Array(p.part.regions.length).fill(-1);
-                  for (let r = 1; r < codeOfRegion.length; r++) {
-                    const R = an.regions[r];
-                    if (R?.glyphs?.length) {
-                      const c = {};
-                      for (const g of R.glyphs) if (g.tpl != null) c[g.tpl] = (c[g.tpl] || 0) + 1;
-                      const best = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
-                      if (best) { codeOfRegion[r] = Number(best[0]); continue; }
-                    }
-                    if (res.code?.[r] >= 0) codeOfRegion[r] = res.code[r];
-                  }
-                  const out = p.applyAnswerOutline(outlineMask, an, k1, codeOfRegion);
-                  if (out && (out.joined || out.moved)) p.computeStripLinks(an);
-                  if (window.__mc) window.__mc.lastOutline = out;
-                } catch (e) { console.warn('Joining the outlines failed', e); }
-              }
             } else if (window.__mc) window.__mc.lastAnswer = { fail: res?.fail || 'none' };
           }
         } catch (e) { console.warn('Reading the answer failed', e); }

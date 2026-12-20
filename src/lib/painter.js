@@ -1289,7 +1289,6 @@ export class Painter {
    * Returns how many pieces were joined.
    */
   mergeFragments(an) {
-    this.outlineJoins = null;
     // Photo pages: many real shapes have numbers the reader missed, so a
     // number-less shape there is often a real one. Leave them alone.
     if (this.photo) return 0;
@@ -1373,65 +1372,6 @@ export class Painter {
       const width = 2 * Math.min(half[a], half[b]);
       if (n >= 3 && n >= width * 0.6) { link(a, b); link(b, a); }
     }
-    // Outlines (usually the 1s) are thin strips, and the 1s printed across
-    // them touch both of the strip's lines, so the strip comes out as a row
-    // of pieces. Thin pieces with the same number, meeting only where a
-    // printed number sits across the strip, are one outline: join them.
-    {
-      const pdist = new Uint16Array(N);
-      for (let i = 0; i < N; i++) pdist[i] = gray[i] >= thr ? 65535 : 0;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const i = y * W + x; if (!pdist[i]) continue;
-        let d = pdist[i];
-        if (x > 0 && pdist[i - 1] + 1 < d) d = pdist[i - 1] + 1;
-        if (y > 0 && pdist[i - W] + 1 < d) d = pdist[i - W] + 1;
-        pdist[i] = d;
-      }
-      const ph = new Uint16Array(count);
-      for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
-        const i = y * W + x; if (!pdist[i]) continue;
-        let d = pdist[i];
-        if (x < W - 1 && pdist[i + 1] + 1 < d) d = pdist[i + 1] + 1;
-        if (y < H - 1 && pdist[i + W] + 1 < d) d = pdist[i + W] + 1;
-        pdist[i] = d;
-        if (d < 65535 && d > ph[L[i]]) ph[L[i]] = d;
-      }
-      const maxHalf = Math.max(4, Math.round(this.pageEdge() * 0.0035));
-      const thinR = (r) => r && an.regions[r] && ph[r] > 0 && ph[r] <= maxHalf;
-      // number boxes, by the number printed there
-      const boxCode = new Int16Array(N).fill(-1);
-      for (const R of an.regions) {
-        if (!R) continue;
-        for (const g of R.glyphs) {
-          for (let y = Math.max(0, g.y - 2); y < Math.min(H, g.y + g.h + 2); y++) boxCode.fill(g.tpl, y * W + Math.max(0, g.x - 2), y * W + Math.min(W, g.x + g.w + 2));
-        }
-      }
-      const wallN = new Map(), inNum = new Map();
-      const addW = (a, b, i, j) => {
-        if (a === b || !thinR(a) || !thinR(b)) return;
-        const ca = codeOf[a], cb = codeOf[b];
-        if (ca === null || cb === null || ca !== cb) return;
-        const k = a < b ? a * 1048576 + b : b * 1048576 + a;
-        wallN.set(k, (wallN.get(k) || 0) + 1);
-        if (String(boxCode[i]) === ca || String(boxCode[j]) === ca) inNum.set(k, (inNum.get(k) || 0) + 1);
-      };
-      for (let y = 0; y < H; y++) {
-        const row = y * W;
-        for (let x = 0; x < W; x++) {
-          const i = row + x;
-          if (x < W - 1) addW(L[i], L[i + 1], i, i + 1);
-          if (y < H - 1) addW(L[i], L[i + W], i, i + W);
-        }
-      }
-      for (const [k, n] of wallN) {
-        const a = Math.floor(k / 1048576), b = k % 1048576;
-        const across = 2 * Math.max(ph[a], ph[b]) + 4;
-        if (n > across * 2.2) continue; // side by side, not one strip
-        if ((inNum.get(k) || 0) < n * 0.5) continue; // not cut by its number
-        link(a, b); link(b, a);
-        (this.outlineJoins ||= []).push([a, b]);
-      }
-    }
     // Pieces linked together with exactly one number among them all join it.
     const target = new Int32Array(count);
     const parent = new Int32Array(count); for (let r = 0; r < count; r++) parent[r] = r;
@@ -1443,7 +1383,7 @@ export class Painter {
       const codes = new Set(members.map((r) => codeOf[r]).filter((c) => c !== null));
       if (codes.size !== 1) continue;
       const keep = members.filter((r) => codeOf[r] !== null).sort((x, y) => an.regions[y].area - an.regions[x].area)[0];
-      for (const r of members) if (r !== keep) target[r] = keep; // (numbered pieces too: one outline, one number)
+      for (const r of members) if (codeOf[r] === null) target[r] = keep;
     }
     // Otherwise each number-less piece goes to the numbered shape it is fewest steps
     // from, but only if every shape at that distance has the same number.
@@ -1504,136 +1444,10 @@ export class Painter {
         const A = list[t], B = list[r];
         A.area += B.area; A.x0 = Math.min(A.x0, B.x0); A.y0 = Math.min(A.y0, B.y0);
         A.x1 = Math.max(A.x1, B.x1); A.y1 = Math.max(A.y1, B.y1);
-        if (list === an.regions && B.glyphs?.length) {
-          // (a joined outline piece brings its numbers along)
-          for (const g of B.glyphs) { g.region = t; A.glyphs.push(g); }
-        }
         list[r] = null;
       }
     }
     return joined;
-  }
-
-  /**
-   * The outlines (the 1s, usually) from the answer picture. The page's own
-   * shapes cut an outline into many pieces (every 1 printed across it is a
-   * little wall, and thin bits get handed to the shapes beside it), but the
-   * answer shows each outline as one smooth band. mask: where the answer has
-   * color k (answerColorMask). Pixels of the band are given to the outline
-   * shape (taken from whatever shape beside it they had gone to), and the
-   * pieces of one outline become one shape: one tap colors it all.
-   * Only near the lines (where the pieces and slivers are), and never more
-   * than a part of a neighbour (a bad fit can't swallow shapes).
-   * codeOfRegion: the code index each shape has (or -1). Returns
-   * { joined, moved } or null.
-   */
-  applyAnswerOutline(mask, an, k, codeOfRegion) {
-    if (!mask || !this.part) return null;
-    const W = this.W, H = this.H, N = W * H, L = this.part.label;
-    const core = this.lineCore() || this.barrier;
-    const count = this.part.regions.length;
-    // how near the lines: a band is about this wide
-    const reach = Math.max(4, Math.round(this.pageEdge() * 0.0045));
-    const nearLine = new Uint16Array(N);
-    for (let i = 0; i < N; i++) nearLine[i] = core[i] ? 0 : 65535;
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const i = y * W + x; if (!nearLine[i]) continue;
-      let d = nearLine[i];
-      if (x > 0 && nearLine[i - 1] + 1 < d) d = nearLine[i - 1] + 1;
-      if (y > 0 && nearLine[i - W] + 1 < d) d = nearLine[i - W] + 1;
-      nearLine[i] = d;
-    }
-    for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
-      const i = y * W + x; if (!nearLine[i]) continue;
-      let d = nearLine[i];
-      if (x < W - 1 && nearLine[i + 1] + 1 < d) d = nearLine[i + 1] + 1;
-      if (y < H - 1 && nearLine[i + W] + 1 < d) d = nearLine[i + W] + 1;
-      nearLine[i] = d;
-    }
-    const isK = (r) => r > 0 && codeOfRegion[r] === k;
-    const alike = new Set(mask.alike || []);
-    // the band: answer color k on open paper, near a line (or in a shape that is a k)
-    const M = new Uint8Array(N);
-    for (let i = 0; i < N; i++) if (mask[i] && !core[i] && (nearLine[i] <= reach || isK(L[i]))) M[i] = 1;
-    // pieces of one band touch across the 1s printed on it: connect within a few pixels
-    const link = Math.ceil((this.trace?.width || 3) + 2);
-    const comp = new Int32Array(N), st = [];
-    let nc = 0;
-    const comps = [];
-    for (let s = 0; s < N; s++) {
-      if (!M[s] || comp[s]) continue;
-      nc++;
-      const px = [];
-      comp[s] = nc; st.push(s);
-      while (st.length) {
-        const q = st.pop(), x = q % W, y = (q / W) | 0;
-        px.push(q);
-        for (let dy = -link; dy <= link; dy++) {
-          const yy = y + dy; if (yy < 0 || yy >= H) continue;
-          for (let dx = -link; dx <= link; dx++) {
-            const xx = x + dx; if (xx < 0 || xx >= W) continue;
-            const j = yy * W + xx;
-            if (M[j] && !comp[j]) { comp[j] = nc; st.push(j); }
-          }
-        }
-      }
-      comps.push(px);
-    }
-    const area = new Float64Array(count);
-    for (let i = 0; i < N; i++) area[L[i]]++;
-    const target = new Int32Array(count); // whole shapes joined into an outline
-    const take = new Map(); // pixel -> outline shape
-    let moved = 0, joined = 0;
-    for (const px of comps) {
-      // the outline's own shapes (numbered k) that this band runs through
-      const hits = new Map();
-      for (const i of px) { const r = L[i]; if (isK(r)) hits.set(r, (hits.get(r) || 0) + 1); }
-      if (!hits.size) continue; // no 1 on it: just dark print in the picture
-      let t = 0;
-      for (const r of hits.keys()) if (!t || area[r] > area[t]) t = r;
-      while (target[t]) t = target[t];
-      for (const r of hits.keys()) if (r !== t && !target[r]) { target[r] = t; joined++; }
-      // slivers of the band that had gone to other shapes (not 1s)
-      const steal = new Map();
-      for (const i of px) { const r = L[i]; if (r && !isK(r)) steal.set(r, (steal.get(r) || 0) + 1); }
-      for (const [r, n] of steal) {
-        // a piece of the outline with no number of its own, the answer's
-        // outline color nearly all over: it is the outline, all of it
-        if (codeOfRegion[r] < 0 && n >= area[r] * 0.6 && !target[r]) { target[r] = t; joined++; }
-      }
-      for (const i of px) {
-        const r = L[i];
-        if (!r || isK(r) || target[r] || alike.has(codeOfRegion[r])) continue; // (a dark shape next to it keeps its edge)
-        if (steal.get(r) > area[r] * 0.45) continue; // most of a shape: not a sliver, leave it
-        take.set(i, t);
-      }
-    }
-    if (!joined && !take.size) return { joined: 0, moved: 0 };
-    const top = (r) => { while (target[r]) r = target[r]; return r; };
-    for (let i = 0; i < N; i++) {
-      const r = L[i];
-      const t = take.get(i);
-      if (t !== undefined) { L[i] = top(t); moved++; }
-      else if (target[r]) L[i] = top(r);
-    }
-    // numbers move with their shapes; sizes and boxes are counted again
-    for (let r = 1; r < count; r++) {
-      if (!target[r]) continue;
-      const t = top(r), A = an.regions[t], B = an.regions[r];
-      if (A && B?.glyphs) for (const g of B.glyphs) { g.region = t; A.glyphs.push(g); }
-      an.regions[r] = null; this.part.regions[r] = null;
-    }
-    for (const list of [this.part.regions, an.regions]) for (const R of list) if (R) { R.area = 0; R.x0 = W; R.y0 = H; R.x1 = -1; R.y1 = -1; }
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const r = L[y * W + x];
-      for (const list of [this.part.regions, an.regions]) {
-        const R = list[r]; if (!R) continue;
-        if (!R.area && R.seed != null && L[R.seed] !== r) R.seed = y * W + x;
-        R.area++; if (x < R.x0) R.x0 = x; if (x > R.x1) R.x1 = x; if (y < R.y0) R.y0 = y; if (y > R.y1) R.y1 = y;
-      }
-    }
-    for (const list of [this.part.regions, an.regions]) for (let r = 1; r < list.length; r++) if (list[r] && !list[r].area) list[r] = null;
-    return { joined, moved };
   }
 
   /**
