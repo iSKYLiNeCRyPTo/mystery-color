@@ -302,7 +302,7 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
     return ch.map((v) => v.sort((a, b) => a - b)[Math.floor(v.length * 0.7)]);
   }
   const yMid = Math.round((y0 + y1) / 2);
-  if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top, raw: rows.map((r) => r.runs.map((g) => [g.s, g.e, +g.fill.toFixed(2)])) });
+  if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top });
   return kept.map((g) => rgbToHex(...g.color));
 
   function readBand(y0, y1) {

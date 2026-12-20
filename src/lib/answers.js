@@ -9,7 +9,7 @@ import { loadPageCanvas, isColoringPage, needsScan } from './pages.js';
 import { openPdf, renderPdfRegion } from './pdf.js';
 import { canvasToBlob, fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper } from './imageproc.js';
 
-const ANSWERS_VERSION = 5; // 5: pictures packed close together, pairs that ran together cut apart
+const ANSWERS_VERSION = 6; // 6: pictures of different sizes laid out like a magazine page
 const DETECT_EDGE = 1000;  // long edge used to find the pictures on an answer page
 const SHOW_EDGE = 3000;    // long edge an answer page is drawn at for showing one picture
 
@@ -58,11 +58,12 @@ export function bookAnswers(book) {
       // A page whose pictures all ran together in pairs: cut them by the
       // size the book's other answer pictures have.
       const evenOut = (found) => {
-        const all = found.flatMap((f) => f.tiles);
+        const all = found.flatMap((f) => f.tiles).filter((q) => !q.solid);
         if (all.length < 6) return found;
         const mid = (arr) => [...arr].sort((a, b) => a - b)[arr.length >> 1];
         const mw = mid(all.map((q) => q.w)), mh = mid(all.map((q) => q.h));
-        return found.map((f) => ({ ...f, tiles: cutBy(f.tiles, mw, mh) }));
+        // (pictures found as separate blocks are never cut: a big one is just big)
+        return found.map((f) => (f.tiles.some((q) => q.solid) ? f : { ...f, tiles: cutBy(f.tiles, mw, mh) }));
       };
       const pick = (found0) => {
         const found = evenOut(found0);
@@ -318,10 +319,17 @@ export function findTiles(canvas) {
   // Work on a small grid: a cell is "print" if it holds clearly non-white ink.
   const S = 4, gw = Math.ceil(W / S), gh = Math.ceil(H / S);
   const cell = new Uint8Array(gw * gh);
+  // paper brightness (scans are often a little gray), for finding pale pictures
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < W * H * 4; i += 4 * 7) hist[Math.max(d[i], d[i + 1], d[i + 2])]++;
+  let paper = 255;
+  { let acc = 0, tot = 0; for (const v of hist) tot += v; for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= tot * 0.2) { paper = v; break; } } }
+  const faint = new Uint8Array(gw * gh); // any ink at all, even pale
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const o = (y * W + x) * 4, r = d[o], g = d[o + 1], b = d[o + 2];
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
     if (mx < 225 || mx - mn > 35) cell[((y / S) | 0) * gw + ((x / S) | 0)]++;
+    if (mx < paper - 14 || mx - mn > 16) faint[((y / S) | 0) * gw + ((x / S) | 0)]++;
   }
   // The pictures sit in a grid with blank gutters between them: find the
   // runs of columns and rows that hold print (small gaps, like the one
@@ -342,9 +350,122 @@ export function findTiles(canvas) {
     const even = t.filter((q) => q.w * q.h >= med * 0.6 && q.w * q.h <= med * 1.6);
     if (even.length >= 2 && even.length > (best.length >= 2 ? best.length : 1)) best = even;
   }
+  // Pictures of different sizes laid out like a magazine page (a big one
+  // beside two small ones) don't sit in a grid: take each separate block of
+  // print instead, in reading order. Used when it finds at least as many.
+  const blocks = blockTiles();
+  if (blocks.length >= 2 && blocks.length >= best.length) return blocks;
   // one picture alone has to be a big one (a whole answer page)
   if (best.length === 1 && best[0].w * best[0].h < 0.3) return [];
   return best;
+
+  function blockTiles() {
+    // print cells (any ink at all, so pale parts of a picture count; the
+    // gutters between pictures are clean paper)
+    const on = new Uint8Array(gw * gh);
+    for (let i = 0; i < on.length; i++) if (faint[i] >= 3) on[i] = 1;
+    const grown = on;
+    const comp = new Int32Array(gw * gh), boxes = [], st = [];
+    for (let i = 0; i < comp.length; i++) {
+      if (!grown[i] || comp[i]) continue;
+      const id = boxes.length + 1;
+      const b = { x0: gw, y0: gh, x1: -1, y1: -1, n: 0 };
+      comp[i] = id; st.push(i);
+      while (st.length) {
+        const q = st.pop(), qx = q % gw, qy = (q / gw) | 0;
+        if (on[q]) { b.n++; if (qx < b.x0) b.x0 = qx; if (qx > b.x1) b.x1 = qx; if (qy < b.y0) b.y0 = qy; if (qy > b.y1) b.y1 = qy; }
+        if (qx > 0 && grown[q - 1] && !comp[q - 1]) { comp[q - 1] = id; st.push(q - 1); }
+        if (qx < gw - 1 && grown[q + 1] && !comp[q + 1]) { comp[q + 1] = id; st.push(q + 1); }
+        if (qy > 0 && grown[q - gw] && !comp[q - gw]) { comp[q - gw] = id; st.push(q - gw); }
+        if (qy < gh - 1 && grown[q + gw] && !comp[q + gw]) { comp[q + gw] = id; st.push(q + gw); }
+      }
+      boxes.push(b);
+    }
+    // Pictures touching through a thin bridge (a frame line, a caption)
+    // come out as one block: cut a block wherever a column (or row) across
+    // it is nearly empty.
+    const split = (b, depth = 0) => {
+      if (b.x1 < 0 || depth > 6) return [b];
+      for (const across of [false, true]) {
+        const len = across ? b.y1 - b.y0 + 1 : b.x1 - b.x0 + 1;
+        const span = across ? b.x1 - b.x0 + 1 : b.y1 - b.y0 + 1;
+        // a gutter: hardly any pale ink, or almost no real ink and not much pale
+        const prof = new Uint32Array(len), strong = new Uint32Array(len);
+        for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) {
+          const k = across ? y - b.y0 : x - b.x0;
+          if (on[y * gw + x]) prof[k]++;
+          if (isOn(cell[y * gw + x])) strong[k]++;
+        }
+        const gap = (i) => prof[i] <= span * 0.15 || (strong[i] <= span * 0.02 && prof[i] <= span * 0.5);
+        let cut = -1, cutEnd = -1;
+        for (let i = 2; i < len - 2 && cut < 0; i++) {
+          if (!gap(i)) continue;
+          let j = i; while (j < len - 2 && gap(j)) j++;
+          // both sides big enough to be pictures
+          if (i >= len * 0.15 && j <= len * 0.85) { cut = i; cutEnd = j; }
+          i = j;
+        }
+        if (cut < 0) continue;
+        const parts = [];
+        for (const [a0, a1] of [[0, cut - 1], [cutEnd, len - 1]]) {
+          const q = { x0: gw, y0: gh, x1: -1, y1: -1, n: 0 };
+          const X0 = across ? b.x0 : b.x0 + a0, X1 = across ? b.x1 : b.x0 + a1;
+          const Y0 = across ? b.y0 + a0 : b.y0, Y1 = across ? b.y0 + a1 : b.y1;
+          for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x++) {
+            if (!on[y * gw + x]) continue;
+            q.n++; if (x < q.x0) q.x0 = x; if (x > q.x1) q.x1 = x; if (y < q.y0) q.y0 = y; if (y > q.y1) q.y1 = y;
+          }
+          parts.push(...split(q, depth + 1));
+        }
+        return parts;
+      }
+      return [b];
+    };
+    const pieces = boxes.flatMap((b) => split(b));
+    // pictures: big, solid blocks (not captions, page numbers or a frame)
+    let pics = pieces.filter((b) => {
+      if (b.x1 < 0) return false;
+      const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1, a = bw / bh;
+      return bw * bh >= gw * gh * 0.012 && b.n >= bw * bh * 0.6 && a >= 0.3 && a <= 3 && bw < gw * 0.97 && bh < gh * 0.97;
+    });
+    // a block inside another one is part of it; of two that mostly overlap,
+    // keep the more solid one
+    const area = (b) => (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1);
+    const overlap = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) + 1) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) + 1);
+    pics = pics.filter((b) => !pics.some((o) => {
+      if (o === b || overlap(o, b) < Math.min(area(o), area(b)) * 0.5) return false;
+      const fb = b.n / area(b), fo = o.n / area(o);
+      return fo > fb || (fo === fb && pics.indexOf(o) < pics.indexOf(b));
+    }));
+    // much smaller than the other pictures: a key strip or a logo
+    const areas = pics.map(area).sort((a, b) => a - b), medA = areas[areas.length >> 1];
+    pics = pics.filter((b) => area(b) >= medA * 0.35);
+    if (pics.length < 2) return [];
+    // most of the page's print should be in them (else it's not a page of pictures)
+    const inPics = pics.reduce((t, b) => t + b.n, 0);
+    let all = 0; for (let i = 0; i < on.length; i++) all += on[i];
+    if (inPics < all * 0.75) return [];
+    return readingOrder(pics).map((b) => ({ x: (b.x0 * S) / W, y: (b.y0 * S) / H, w: ((b.x1 - b.x0 + 1) * S) / W, h: ((b.y1 - b.y0 + 1) * S) / H, solid: true }));
+  }
+
+  // Cut the page into bands across, then columns, and so on (how a
+  // magazine page is read): a big picture beside a column of small ones
+  // comes before the ones under it in that column.
+  function readingOrder(list) {
+    if (list.length <= 1) return list;
+    for (const across of [true, false]) {
+      const lo = across ? 'y0' : 'x0', hi = across ? 'y1' : 'x1';
+      const sorted = [...list].sort((a, b) => a[lo] - b[lo]);
+      const groups = [[sorted[0]]];
+      let reach = sorted[0][hi];
+      for (const b of sorted.slice(1)) {
+        if (b[lo] > reach) groups.push([b]); else groups[groups.length - 1].push(b);
+        reach = Math.max(reach, b[hi]);
+      }
+      if (groups.length > 1) return groups.flatMap(readingOrder);
+    }
+    return [...list].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+  }
 
   // Two pictures run together (a gutter too thin to see) come out about
   // twice as wide (or tall) as the others: cut them in two.

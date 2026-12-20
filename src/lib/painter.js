@@ -1484,15 +1484,30 @@ export class Painter {
     }
     const maxHalf = Math.max(4, Math.round(this.pageEdge() * 0.0035));
     const thin = (r) => r && this.part.regions[r] && half[r] > 0 && half[r] <= maxHalf;
-    // shared border length between thin neighbours
-    const wall = new Map();
-    const add = (a, b) => { if (a === b || !thin(a) || !thin(b)) return; const k = a < b ? a * 1048576 + b : b * 1048576 + a; wall.set(k, (wall.get(k) || 0) + 1); };
+    // Where printed numbers sit: a number printed across a strip is a cut
+    // to carry on through; a printed line between two shapes is not.
+    const numBox = new Uint8Array(N);
+    for (const R of an.regions) {
+      if (!R) continue;
+      for (const g of R.glyphs) {
+        for (let y = Math.max(0, g.y - 3); y < Math.min(H, g.y + g.h + 3); y++) numBox.fill(1, y * W + Math.max(0, g.x - 3), y * W + Math.min(W, g.x + g.w + 3));
+      }
+    }
+    const pg = this.printGray || gray;
+    // shared border length between thin neighbours, and how much of it is a printed line
+    const wall = new Map(), lined = new Map();
+    const add = (a, b, i, j) => {
+      if (a === b || !thin(a) || !thin(b)) return;
+      const k = a < b ? a * 1048576 + b : b * 1048576 + a;
+      wall.set(k, (wall.get(k) || 0) + 1);
+      if (!numBox[i] && !numBox[j] && Math.min(pg[i], pg[j]) < thr) lined.set(k, (lined.get(k) || 0) + 1);
+    };
     for (let y = 0; y < H; y++) {
       const row = y * W;
       for (let x = 0; x < W; x++) {
         const i = row + x;
-        if (x < W - 1) add(L[i], L[i + 1]);
-        if (y < H - 1) add(L[i], L[i + W]);
+        if (x < W - 1) add(L[i], L[i + 1], i, i + 1);
+        if (y < H - 1) add(L[i], L[i + W], i, i + W);
       }
     }
     const codeOf = new Array(count).fill(null);
@@ -1506,6 +1521,7 @@ export class Painter {
       const a = Math.floor(k / 1048576), b = k % 1048576;
       const across = 2 * Math.max(half[a], half[b]) + 6; // strip width incl. its lines
       if (n > across * 1.6) continue; // long shared border: side by side, not one strip
+      if ((lined.get(k) || 0) > n * 0.5) continue; // a printed line between them: two shapes
       if (codeOf[a] !== null && codeOf[b] !== null && codeOf[a] !== codeOf[b]) continue;
       if (!links.has(a)) links.set(a, []);
       if (!links.has(b)) links.set(b, []);
