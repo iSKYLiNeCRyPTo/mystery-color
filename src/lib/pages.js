@@ -1,6 +1,7 @@
 import { dbGet, dbPut, dbAll, dbKeys, newId, requestPersistence } from './db.js';
 import { openPdf, renderPdfPage, makeHiResSampler, scanPdfPage } from './pdf.js';
 import { blobToCanvas, makeThumb, detectLegend, colorfulShare } from './imageproc.js';
+import { findKeyPalette, distinctColors } from './key.js';
 
 export const pageKey = (bookId, n) => `${bookId}:${n}`;
 /** A kid's own progress on a page ("book:page|name"); no name = the page's shared record. */
@@ -159,7 +160,12 @@ const scans = new Map(); // bookId -> promise
 function unscanned(book) {
   const info = book.scanV === SCAN_VERSION ? book.pageInfo || {} : {};
   const out = [];
-  for (let n = 1; n <= book.pageCount; n++) if (!info[n]) out.push(n);
+  // pages from before pixel (grid) pages were recognized get one more look
+  const recheck = book.kind === 'pdf' && book.style !== 'free';
+  for (let n = 1; n <= book.pageCount; n++) {
+    const p = info[n];
+    if (!p || (recheck && !p.coloring && !p.g && !p.failed)) out.push(n);
+  }
   return out;
 }
 
@@ -190,8 +196,8 @@ export function scanBook(bookId, onProgress) {
     for (const n of todo) {
       try {
         if (doc) {
-          const r = await scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb });
-          info[n] = { colors: r.colors, coloring: r.coloring, drawing: r.drawing };
+          const r = await scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb, findKeyPalette, distinctColors });
+          info[n] = { colors: r.colors, coloring: r.coloring, drawing: r.drawing, g: 1 };
           if (!(await dbGet('thumbs', pageKey(bookId, n)))) await dbPut('thumbs', pageKey(bookId, n), r.thumb);
         } else {
           const blob = await dbGet('files', `${bookId}:img:${n}`);
@@ -246,6 +252,8 @@ export function difficultyOf(book) {
  */
 export function isColoringPage(book, n) {
   if (book.kind !== 'pdf') return true;
+  // a page the grown-up showed or hid by hand stays that way
+  if (book.shown && n in book.shown) return !!book.shown[n];
   const info = book.scanV === SCAN_VERSION ? book.pageInfo?.[n] : null;
   if (!info) return true;
   // a plain coloring book: any line-art page (no color key needed)

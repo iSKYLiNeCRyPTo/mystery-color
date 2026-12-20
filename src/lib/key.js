@@ -394,6 +394,29 @@ export function readKeyLabels(img, boxes) {
       choices.push({ score: sc, codes: cs });
     }
   }
+  // Some keys run A, B, C... then jump to X, Y, Z (... D, E, X, Y)
+  for (const ABC of even ? [UPPER] : [UPPER, LOWER]) {
+    for (const withZero of [false, true]) {
+      const from = withZero ? 1 : 0, n = rest.length - from;
+      if (n < 3 || n > 25) continue;
+      for (let p = 1; p < n; p++) {
+        const tail = n - p;
+        if (tail > 3 || 23 <= p) continue;
+        const run = [...ABC.slice(0, p), ...ABC.slice(23, 23 + tail)];
+        // only when each of the X, Y, Z reads clearly better than the
+        // letter it stands in for
+        let clear = true;
+        for (let j = 0; j < tail && clear; j++) {
+          const k = p + j + from;
+          if (score(k, run[p + j]) < Math.max(0.58, score(k, ABC[p + j]) + 0.3)) clear = false;
+        }
+        if (!clear) continue;
+        let sc = (withZero ? zero : 0) - 0.1 * tail;
+        for (let k = 0; k < n; k++) sc += score(k + from, run[k]);
+        choices.push({ score: sc, codes: [...(withZero ? ['0'] : []), ...run] });
+      }
+    }
+  }
   // 10, 11, 12... (only when the labels are two pieces side by side, as
   // numbers are, and read clearly as them: small blurry letters can come
   // out in two pieces too)
@@ -643,7 +666,79 @@ export function legendPalette(img, tolerant = false, area = null, labelImg = img
 // before, then a wider look (a key drawn right at the bottom edge, set
 // higher up, or at the top of the page). Returns the palette and the rows
 // it came from, as shares of the page's height.
+/** Is this a real key: at least 3 colors that differ (not a word in one ink)? */
+export function distinctColors(hexes) {
+  const rgb = hexes.map((h) => hexToRgbLocal(h));
+  const kept = [];
+  for (const c of rgb) if (!kept.some((k) => Math.hypot(c[0] - k[0], c[1] - k[1], c[2] - k[2]) < 28)) kept.push(c);
+  return kept.length;
+}
+
+/**
+ * The page's right (or left) edge turned on its side, so a key printed as a
+ * column down the side reads like one along the bottom. Returns
+ * { img, frame } for detectLegend / legendPalette.
+ */
+export function sideStrip(img, side = 'right', share = 0.14) {
+  const { width: W, height: H, data } = img;
+  const sw = Math.max(8, Math.round(W * share));
+  const x0 = side === 'right' ? W - sw : 0;
+  const out = new ImageData(H, sw);
+  const d = out.data;
+  for (let y = 0; y < H; y++) for (let k = 0; k < sw; k++) {
+    // the page's edge ends up at the bottom of the strip
+    const x = side === 'right' ? x0 + k : sw - 1 - k;
+    const i = (y * W + x) * 4, o = (k * H + y) * 4;
+    d[o] = data[i]; d[o + 1] = data[i + 1]; d[o + 2] = data[i + 2]; d[o + 3] = 255;
+  }
+  return { img: out, area: { y0: 0, y1: sw, loose: true }, frame: { top: 0, height: W } };
+}
+
+/** A key down the side of the page, or []. */
+export function sideKeyPalette(img, tolerant = false) {
+  let best = null;
+  for (const side of ['right', 'left']) {
+    const st = sideStrip(img, side);
+    for (const tl of tolerant ? [true] : [false, true]) {
+      const info = {};
+      const cols = detectLegend(st.img, tl, st.frame, info, st.area);
+      if (cols.length < 3 || distinctColors(cols) < 3) continue;
+      if (!best || cols.length > best.cols.length) best = { cols, info, side, sw: st.img.height };
+      break;
+    }
+  }
+  if (!best) return [];
+  // read the labels on the page itself (upright), not in the turned strip
+  let codes = null;
+  const { cols, info, side, sw } = best;
+  if (cols.length >= 10 && info.runs?.length === cols.length) {
+    try {
+      const W = img.width;
+      const boxes = info.runs.map((r) => {
+        const a = r.y0 ?? info.y0, b = r.y1 ?? info.y1;
+        const x = side === 'right' ? W - sw + a : sw - 1 - b;
+        return tightBox(img, { x, y: r.s, w: b - a + 1, h: r.e - r.s, color: r.color });
+      });
+      codes = readKeyLabels(img, boxes);
+      if (new Set(codes).size !== codes.length || codes.some((c) => !c)) codes = null;
+    } catch (e) {
+      console.warn('Could not read the side key labels', e);
+      codes = null;
+    }
+  }
+  return cols.map((color, i) => ({ code: codes?.[i] ?? CODES[i] ?? String(i + 1), color }));
+}
+
 export function findKeyPalette(img, tolerant = false, bookArea = null) {
+  const r = findBottomKey(img, tolerant, bookArea);
+  if (r.pal.length >= 3 && distinctColors(r.pal.map((s) => s.color)) >= 3) return r;
+  // keys printed down the side of the page (pixel books)
+  const side = sideKeyPalette(img, tolerant);
+  if (side.length) return { pal: side, area: null, side: true };
+  return r.pal.length && distinctColors(r.pal.map((s) => s.color)) >= 3 ? r : { pal: [], area: null };
+}
+
+function findBottomKey(img, tolerant = false, bookArea = null) {
   const H = img.height;
   const tries = [
     null,
@@ -652,12 +747,20 @@ export function findKeyPalette(img, tolerant = false, bookArea = null) {
     { y0: H * 0.62, y1: H },
     { y0: 0, y1: H * 0.2 },
   ].filter(Boolean);
-  for (const t of tries) {
+  for (let ti = 0; ti < tries.length && ti < 12; ti++) {
+    const t = tries[ti];
     const tol = t === 'tolerant' || tolerant;
     const area = t === 'tolerant' ? null : t;
     for (const tl of tol ? [true] : [false, true]) {
       const info = {};
-      if (!detectLegend(img, tl, null, info, area).length) continue;
+      const found = detectLegend(img, tl, null, info, area);
+      if (!found.length) continue;
+      if (found.length < 6 && distinctColors(found) < 3) {
+        // a word in one ink (a seller's name stamped on the scan) isn't a
+        // key: look again just above it
+        if (!t?.above && info.y0 > H * 0.5) tries.push({ y0: Math.max(0, info.y0 - H * 0.2), y1: info.y0 - 1, loose: true, above: true });
+        continue;
+      }
       const pal = legendPalette(img, tl, area);
       if (pal.length) return { pal, area: { y0: info.y0 / H, y1: (info.y1 + 1) / H } };
     }

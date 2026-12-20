@@ -483,3 +483,12 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .cheer i:nth-child(3n) { background: var(--k); }
 @keyframes cheer-fall { to { transform: translate(calc((var(--i) - 12) * 6px), 105vh) rotate(calc(var(--i) * 140deg)); } }
 .editor.free .undo-dock { left: auto; right: 16px; flex-direction: row-reverse; }
+
+/* showing or hiding pages by hand */
+.page-wrap { position: relative; }
+.page-wrap .page-tile { width: 100%; }
+.page-wrap.hidden-page .page-tile { opacity: .45; }
+.show-toggle { position: absolute; top: 6px; right: 6px; z-index: 2; display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 999px; border: 0;
+  background: rgba(0,0,0,.75); color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+.show-toggle.on { background: #34c759; }
+.other-pages .footnote { margin-top: 8px; }

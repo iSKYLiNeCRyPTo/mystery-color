@@ -84,6 +84,14 @@ export default function BookView({ bookId }) {
   }
   if (!book) return <div className="screen center"><span className="spinner" /></div>;
 
+  /** Show or hide one page for the kids, by hand. */
+  const setShown = async (n, on) => {
+    const fresh = (await dbGet('books', book.id)) || book;
+    const next = { ...fresh, shown: { ...(fresh.shown || {}), [n]: on } };
+    await dbPut('books', book.id, next);
+    setBook(next);
+  };
+
   const diff = difficultyOf(book);
   const info = pageFacts(book);
   const all = Array.from({ length: book.pageCount }, (_, i) => i + 1);
@@ -117,21 +125,30 @@ export default function BookView({ bookId }) {
       <div className="page-grid">
         {pages.map((n) => {
           const k = pageKey(book.id, n);
+          const on = isColoringPage(book, n);
           return (
-            <button key={n} className={`page-tile ${thumbs[k] ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${n}`)}>
-              <Thumb book={book} page={n} progressThumb={thumbs[k]} />
-              <span className="page-num">{n}</span>
-              {info[n]?.coloring && !isFreeBook(book) && <span className="colors-chip">{info[n].colors} colors</span>}
-              {doneKeys.has(k) && <DoneChips by={doneKeys.get(k)} settings={kidSettings} />}
-            </button>
+            <div key={n} className={`page-wrap ${showOther && !on ? 'hidden-page' : ''}`}>
+              <button className={`page-tile ${thumbs[k] ? 'started' : ''}`} onClick={() => go(`/book/${book.id}/page/${n}`)}>
+                <Thumb book={book} page={n} progressThumb={thumbs[k]} />
+                <span className="page-num">{n}</span>
+                {info[n]?.coloring && !isFreeBook(book) && <span className="colors-chip">{info[n].colors} colors</span>}
+                {doneKeys.has(k) && <DoneChips by={doneKeys.get(k)} settings={kidSettings} />}
+              </button>
+              {showOther && filter === 'all' && (
+                <button className={`show-toggle ${on ? 'on' : ''}`} onClick={() => setShown(n, !on)} title={on ? 'Hide this page from the kids' : 'Show this page to the kids'}>
+                  {on ? <><Icon.check width={14} height={14} /> Shown</> : <><Icon.plus width={14} height={14} /> Show</>}
+                </button>
+              )}
+            </div>
           );
         })}
       </div>
-      {filter === 'all' && other.length > 0 && (
+      {filter === 'all' && (other.length > 0 || showOther || book.shown) && book.kind === 'pdf' && (
         <div className="other-pages">
           <button className="pill" onClick={() => setShowOther((v) => !v)}>
-            {showOther ? 'Hide other pages' : `Show other pages (${other.length}): ${isFreeBook(book) ? 'cover and other pages' : 'cover, intro, answer key'}`}
+            {showOther ? 'Done' : other.length ? `Show other pages (${other.length}): ${isFreeBook(book) ? 'cover and other pages' : 'cover, intro, answer key'}` : 'Show or hide pages'}
           </button>
+          {showOther && <p className="footnote">Tap Show on a page to put it in the book for the kids, or Shown to hide it again.</p>}
         </div>
       )}
       <div className="book-danger">

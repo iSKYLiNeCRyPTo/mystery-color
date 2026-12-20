@@ -197,13 +197,28 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
   if (!bestRead) return [];
   // The key is one row of evenly spaced swatches: drop strays far off it.
   const tidy = (rs, med) => {
-    const out = [rs[0]];
-    for (let i = 1; i < rs.length; i++) {
-      const gap = rs[i].s - rs[i - 1].e;
-      if (gap > med * 4 && i === rs.length - 1) continue;
-      out.push(rs[i]);
-    }
-    return out;
+    // a page-number bubble or a signature off to one side, well apart from
+    // the evenly spaced swatches, isn't one of them
+    // (a swatch or two missing in between is fine: that gap is a whole
+    // number of steps, and the item looks like the rest)
+    const far = (end, gap, rest) => {
+      if (gap > med * 4 && end.fill < 0.85) return true;
+      if (rest.length < 3) return false;
+      const gs = [], ps = [], fs = [], ws = [];
+      for (let i = 1; i < rest.length; i++) { gs.push(rest[i].s - rest[i - 1].e); ps.push(rest[i].s - rest[i - 1].s); }
+      for (const r of rest) { fs.push(r.fill); ws.push(r.e - r.s); }
+      const mid = (v) => [...v].sort((x, y) => x - y)[v.length >> 1];
+      const g = mid(gs), pitch = mid(ps), f = mid(fs), w = mid(ws);
+      if (gap <= Math.max(med * 1.5, g * 2.5)) return false;
+      const odd = f - end.fill > 0.15; // a number or a bubble: much less solid than a swatch
+      const d = gap + (end.e - end.s), k = Math.round(d / pitch);
+      const onBeat = k >= 2 && k <= 4 && Math.abs(d - k * pitch) <= pitch * 0.3 * k;
+      return odd || !onBeat;
+    };
+    let rr = rs;
+    if (rr.length >= 4 && far(rr[0], rr[1].s - rr[0].e, rr.slice(1))) rr = rr.slice(1);
+    if (rr.length >= 4 && far(rr[rr.length - 1], rr[rr.length - 1].s - rr[rr.length - 2].e, rr.slice(0, -1))) rr = rr.slice(0, -1);
+    return rr;
   };
   // A key printed in two or three rows: rows of the same size swatches
   // right above or below this one, as solid, read top row first.
@@ -287,7 +302,7 @@ export function detectLegend(img, tolerant = false, frame = null, info = null, a
     return ch.map((v) => v.sort((a, b) => a - b)[Math.floor(v.length * 0.7)]);
   }
   const yMid = Math.round((y0 + y1) / 2);
-  if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top });
+  if (info) Object.assign(info, { y: yMid + top, med, runs: kept, y0: y0 + top, y1: y1 + top, raw: rows.map((r) => r.runs.map((g) => [g.s, g.e, +g.fill.toFixed(2)])) });
   return kept.map((g) => rgbToHex(...g.color));
 
   function readBand(y0, y1) {

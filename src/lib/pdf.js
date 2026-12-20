@@ -163,7 +163,7 @@ export async function makeHiResSampler(doc, n, workW, workH, longEdge = 7000) {
  * key has (read from a full-size render of just the bottom strip), whether
  * it's a coloring page at all (answer pages are full color), and a thumbnail.
  */
-export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb }) {
+export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb, findKeyPalette, distinctColors }) {
   const page = await doc.getPage(n);
   try {
     const vp1 = page.getViewport({ scale: 1 });
@@ -186,8 +186,12 @@ export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThu
     const thumb = await makeThumb(t, 300);
     t.width = t.height = 0;
 
+    // a pixel (grid) page is gray all over with its lines and numbers, so it
+    // gets a lower bar on paper; it still needs a key to count
+    const grid = gridLike(tdata);
+    const paperOk = whiteShare > 0.6 || (whiteShare > 0.2 && grid);
     let colors = 0, lineShare = 0;
-    if (colorful < 0.05 && whiteShare > 0.6) {
+    if (colorful < 0.05 && paperOk) {
       const s = 2800 / Math.max(vp1.width, vp1.height);
       const vp = page.getViewport({ scale: s });
       const fullH = Math.round(vp.height), top = Math.floor(fullH * 0.85);
@@ -197,14 +201,29 @@ export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThu
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
       await page.render({ canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, 0, -top] }).promise;
       const strip = ctx.getImageData(0, 0, c.width, c.height);
-      colors = detectLegend(strip, false, { top, height: fullH }).length;
+      const found = detectLegend(strip, false, { top, height: fullH });
+      colors = found.length;
+      c.width = c.height = 0;
+      // no key along the bottom (or only a name stamped in one ink): look at
+      // the whole page, for a key down its side or set higher up
+      if (findKeyPalette && (colors < 3 || (colors < 6 && distinctColors(found) < 3))) {
+        const s2 = 1800 / Math.max(vp1.width, vp1.height);
+        const vp2 = page.getViewport({ scale: s2 });
+        const f = document.createElement('canvas');
+        f.width = Math.round(vp2.width); f.height = Math.round(vp2.height);
+        const fctx = f.getContext('2d', { willReadFrequently: true });
+        fctx.fillStyle = '#fff'; fctx.fillRect(0, 0, f.width, f.height);
+        await page.render({ canvasContext: fctx, viewport: vp2 }).promise;
+        colors = findKeyPalette(fctx.getImageData(0, 0, f.width, f.height)).pal.length;
+        f.width = f.height = 0;
+      }
       // A coloring page has dense line art right above its key (a title or
       // text page doesn't).
       let lines = 0, total = 0;
       const yEnd = Math.floor(fullH * 0.92) - top;
       for (let y = 0; y < yEnd; y += 2) {
-        for (let x = Math.floor(c.width * 0.1); x < c.width * 0.9; x += 2) {
-          const p = (y * c.width + x) * 4;
+        for (let x = Math.floor(strip.width * 0.1); x < strip.width * 0.9; x += 2) {
+          const p = (y * strip.width + x) * 4;
           if ((strip.data[p] + strip.data[p + 1] + strip.data[p + 2]) / 3 < 240) lines++;
           total++;
         }
@@ -215,8 +234,28 @@ export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThu
     // drawing: a line-art page (no color key needed): what a plain coloring book is made of
     // (judged on the whole page: a plain coloring page has no key strip)
     const drawing = colorful < 0.05 && whiteShare > 0.6 && whiteShare < 0.995;
-    return { colors, coloring: colorful < 0.05 && whiteShare > 0.6 && colors >= 3 && lineShare > 0.06, drawing, thumb };
+    return { colors, coloring: colorful < 0.05 && paperOk && colors >= 3 && (lineShare > 0.06 || grid), drawing, thumb, g: 1 };
   } finally {
     page.cleanup();
   }
+}
+
+/**
+ * A page covered by a fine grid of lines (a pixel color-by-number): many
+ * long, evenly spaced dark rows and columns.
+ */
+function gridLike(img) {
+  const { width: W, height: H, data } = img;
+  const dk = (x, y) => { const i = (y * W + x) * 4; return data[i] + data[i + 1] + data[i + 2] < 450; };
+  const lines = (n, m, at) => {
+    let c = 0;
+    for (let a = Math.floor(n * 0.1); a < n * 0.9; a++) {
+      let d = 0, t = 0;
+      for (let b = Math.floor(m * 0.15); b < m * 0.8; b += 2) { t++; if (at(a, b)) d++; }
+      if (d > t * 0.6) c++;
+    }
+    return c;
+  };
+  const rows = lines(H, W, (y, x) => dk(x, y)), cols = lines(W, H, (x, y) => dk(x, y));
+  return rows > H * 0.08 && cols > W * 0.08;
 }
