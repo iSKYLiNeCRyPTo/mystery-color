@@ -9,7 +9,7 @@ import { loadPageCanvas, isColoringPage, needsScan } from './pages.js';
 import { openPdf, renderPdfRegion } from './pdf.js';
 import { canvasToBlob, fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper } from './imageproc.js';
 
-const ANSWERS_VERSION = 7; // 6: pictures of different sizes laid out like a magazine page
+const ANSWERS_VERSION = 8; // 6: pictures of different sizes laid out like a magazine page
 const DETECT_EDGE = 1000;  // long edge used to find the pictures on an answer page
 const SHOW_EDGE = 3000;    // long edge an answer page is drawn at for showing one picture
 
@@ -143,6 +143,16 @@ async function answerMap(bookId) {
   return maps.get(bookId);
 }
 
+/** Half of an answer picture: a picture printed across two pages. */
+function halfOf(t, part) {
+  if (!part) return t;
+  if (part === 'left') return { ...t, w: t.w / 2 };
+  if (part === 'right') return { ...t, x: t.x + t.w / 2, w: t.w / 2 };
+  if (part === 'top') return { ...t, h: t.h / 2 };
+  if (part === 'bottom') return { ...t, y: t.y + t.h / 2, h: t.h / 2 };
+  return t;
+}
+
 /** Index of the answer picture used for coloring page n, or -1. */
 export async function answerIndex(book, n) {
   const a = await bookAnswers(book);
@@ -163,13 +173,14 @@ export async function answerIndex(book, n) {
  * by hand with `byHand`). Pages after it that haven't been settled follow
  * the same shift.
  */
-export async function setAnswerIndex(book, n, i, byHand = false) {
+export async function setAnswerIndex(book, n, i, byHand = false, part = null) {
   const a = await bookAnswers(book);
   if (!a) return;
   const k = a.coloring.indexOf(n);
   if (i < 0 || i >= a.tiles.length) return;
   const m = await answerMap(book.id);
   m.pages[n] = i;
+  if (part) (m.part ||= {})[n] = part; else if (m.part) delete m.part[n];
   if (byHand) (m.hand ||= {})[n] = 1;
   m.shifts = m.shifts.filter(([p]) => p !== n);
   // (a page that wasn't counted as a coloring page keeps its pick to itself)
@@ -194,13 +205,15 @@ export async function answerTile(book, n) {
   const a = await bookAnswers(book);
   if (!a) return null;
   const i = await answerIndex(book, n);
-  return i >= 0 ? a.tiles[i] : null;
+  if (i < 0) return null;
+  const m = await answerMap(book.id);
+  return halfOf(a.tiles[i], m.part?.[n]);
 }
 
 /** Answer picture i of the book as a canvas, about `px` on its long side. */
-export async function answerTileCanvas(book, i, px = 900) {
+export async function answerTileCanvas(book, i, px = 900, part = null) {
   const a = await bookAnswers(book);
-  const t = a?.tiles[i];
+  const t = a?.tiles[i] && halfOf(a.tiles[i], part);
   if (!t) return null;
   const blob = await dbGet('files', book.id);
   const doc = await openPdf(book.id, blob);
@@ -222,12 +235,13 @@ export async function matchAnswer(book, n, fit, span = 3) {
   const k = a.coloring.indexOf(n);
   const mid = cur >= 0 ? cur : Math.min(a.tiles.length - 1, k);
   const score = new Map();
-  const tryOne = async (i) => {
-    if (i < 0 || i >= a.tiles.length || score.has(i)) return score.get(i) ?? -1;
-    const c = await answerTileCanvas(book, i);
+  const tryOne = async (i, part = null) => {
+    const key = `${i}:${part || ''}`;
+    if (i < 0 || i >= a.tiles.length || score.has(key)) return score.get(key) ?? -1;
+    const c = await answerTileCanvas(book, i, 900, part);
     let v = -1;
     try { v = c ? fit(c) : -1; } finally { if (c) c.width = c.height = 0; }
-    score.set(i, v);
+    score.set(key, v);
     return v;
   };
   const here = await tryOne(mid);
@@ -240,6 +254,22 @@ export async function matchAnswer(book, n, fit, span = 3) {
       if (v > bv) { bv = v; best = i; }
     }
     if (bv >= 0.86 && best !== mid) break;
+  }
+  // No whole picture fits well: the page may be half of a picture printed
+  // across two pages (side by side, or one above the other). Try halves.
+  if (bv < 0.8) {
+    let hb = -1, hp = null, hv = bv;
+    for (const i of new Set([mid - 1, mid, mid + 1, best])) {
+      if (!a.tiles[i] || a.tiles[i].half) continue;
+      for (const part of ['left', 'right', 'top', 'bottom']) {
+        const v = await tryOne(i, part);
+        if (v > hv) { hv = v; hb = i; hp = part; }
+      }
+    }
+    if (hp && hv >= 0.8 && hv - Math.max(0, bv) >= 0.06) {
+      await setAnswerIndex(book, n, hb, false, hp);
+      return true;
+    }
   }
   const pick = best !== mid && bv >= 0.8 && bv - Math.max(0, here) >= 0.06 ? best : mid;
   await setAnswerIndex(book, n, pick);
