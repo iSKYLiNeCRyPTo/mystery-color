@@ -9,7 +9,7 @@ import { loadPageCanvas, isColoringPage, needsScan } from './pages.js';
 import { openPdf, renderPdfRegion } from './pdf.js';
 import { canvasToBlob, fileToCanvas, guessQuad, quadAspect, warpQuad, flattenPaper } from './imageproc.js';
 
-const ANSWERS_VERSION = 6; // 6: pictures of different sizes laid out like a magazine page
+const ANSWERS_VERSION = 7; // 6: pictures of different sizes laid out like a magazine page
 const DETECT_EDGE = 1000;  // long edge used to find the pictures on an answer page
 const SHOW_EDGE = 3000;    // long edge an answer page is drawn at for showing one picture
 
@@ -36,21 +36,53 @@ export function bookAnswers(book) {
       if (!coloring.length) return null;
       const sig = `${ANSWERS_VERSION}:${coloring.length}:${coloring[0]}:${coloring[coloring.length - 1]}`;
       const cached = await dbGet('thumbs', key(book.id)).catch(() => null);
-      if (cached?.sig === sig) return cached.tiles ? { tiles: cached.tiles, coloring } : null;
+      const drop = (list, tail) => (tail?.length ? list.filter((n) => !tail.includes(n)) : list);
+      if (cached?.sig === sig) return cached.tiles ? { tiles: cached.tiles, coloring: drop(coloring, cached.tail) } : null;
+      // The last "coloring pages" can be answer pages read wrong (a gray,
+      // grainy scan of the answers, with a color key under every picture):
+      // walk back from the end while they hold several pictures.
+      const tail = [];
+      for (let i = coloring.length - 1; i > 0 && tail.length < 12; i--) {
+        const n = coloring[i];
+        const c = await loadPageCanvas(book, n, DETECT_EDGE);
+        let many = false;
+        try {
+          const t = findTiles(c);
+          if (t.length >= 2) {
+            // and they're filled-in pictures, not line drawings (mostly paper)
+            const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+            let ink = 0, all = 0;
+            for (const q of t) {
+              const x0 = Math.floor(q.x * c.width), y0 = Math.floor(q.y * c.height);
+              const x1 = Math.floor((q.x + q.w) * c.width), y1 = Math.floor((q.y + q.h) * c.height);
+              for (let y = y0; y < y1; y += 3) for (let x = x0; x < x1; x += 3) {
+                const o = (y * c.width + x) * 4, mx = Math.max(d[o], d[o + 1], d[o + 2]), mn = Math.min(d[o], d[o + 1], d[o + 2]);
+                all++;
+                if (mx < 190 || mx - mn > 45) ink++;
+              }
+            }
+            many = all > 0 && ink > all * 0.45;
+          }
+        } finally { c.width = c.height = 0; }
+        if (!many) break;
+        tail.push(n);
+      }
+      const real = drop(coloring, tail);
+      if (!real.length) return null;
       // Usually the answers follow the last coloring page. But a page after
       // them can look like a coloring page (an ad, a notes page), so when
       // nothing turns up there, look at every other page after the first
       // coloring page too.
-      const first = coloring[0], last = coloring[coloring.length - 1];
+      const first = real[0], last = real[real.length - 1];
       const read = async (from, to) => {
         const found = [];
         for (let n = from; n <= to; n++) {
           const info = book.pageInfo[n];
-          if (!info || info.coloring || n === book.pageCount) continue; // the last page is the back cover
+          if (!info || (info.coloring && !tail.includes(n)) || n === book.pageCount) continue; // the last page is the back cover
           const c = await loadPageCanvas(book, n, DETECT_EDGE);
           try {
             const t = findTiles(c);
-            if (t.length) found.push({ page: n, tiles: t });
+            if (t.length) found.push({ page: n, tiles: t, ar: c.width / c.height });
           } finally { c.width = c.height = 0; }
         }
         return found;
@@ -71,14 +103,22 @@ export function bookAnswers(book) {
         // one picture counts only in a run of them (one answer per page).
         const multi = found.filter((f) => f.tiles.length >= 2);
         const use = multi.length ? multi : found.length >= 4 ? found : [];
-        return use.flatMap((f) => f.tiles.map((t) => ({ page: f.page, ...t })));
+        return use.flatMap((f) => f.tiles.map((t) => ({ page: f.page, ar: f.ar, ...t })));
       };
-      const enough = (t) => t.length >= Math.min(4, coloring.length);
+      const enough = (t) => t.length >= Math.min(4, real.length);
       let tiles = pick(await read(last + 1, book.pageCount));
       if (!enough(tiles)) tiles = pick(await read(first + 1, book.pageCount));
+      // Some books print a picture across two pages (left half on one page,
+      // right half on the next) and show it whole, wide, in the answers.
+      // When that makes the count come out right, each wide picture is two
+      // answers: its left half and its right half.
+      const wide = tiles.filter((t) => (t.w * (t.ar || 0.7)) / t.h > 1.2);
+      if (wide.length && Math.abs(real.length - (tiles.length + wide.length)) < Math.abs(real.length - tiles.length)) {
+        tiles = tiles.flatMap((t) => (wide.includes(t) ? [{ ...t, w: t.w / 2, half: 'left' }, { ...t, x: t.x + t.w / 2, w: t.w / 2, half: 'right' }] : [t]));
+      }
       const ok = enough(tiles);
-      await dbPut('thumbs', key(book.id), { sig, tiles: ok ? tiles : null }).catch(() => {});
-      return ok ? { tiles, coloring } : null;
+      await dbPut('thumbs', key(book.id), { sig, tiles: ok ? tiles : null, tail }).catch(() => {});
+      return ok ? { tiles, coloring: real } : null;
     })().catch((e) => { console.warn('Could not read the answer pages', e); jobs.delete(book.id); return null; });
     jobs.set(book.id, p);
   }
