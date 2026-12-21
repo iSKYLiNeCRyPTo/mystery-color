@@ -44,7 +44,10 @@ export default defineConfig({
         // it can never point at app files from a version that's gone (a stale
         // saved copy of it stopped the app from starting). Offline, the last
         // copy seen is used. The app's files themselves are saved as before.
-        globPatterns: ['**/*.{js,mjs,css,svg,png,woff2,wasm}'],
+        // (index.html too: the offline copy of the page, always the one
+        // that goes with these files, so it can't point at files that are gone)
+        globPatterns: ['**/*.{js,mjs,css,svg,png,woff2,wasm,html}'],
+        globIgnores: ['_pages/**', '_pdf/**', '_*.pdf'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: null,
         runtimeCaching: [
@@ -52,10 +55,14 @@ export default defineConfig({
             urlPattern: ({ request }) => request.mode === 'navigate',
             handler: 'NetworkFirst',
             options: {
-              cacheName: 'mc-pages',
+              // a copy per version (an older version's page would point at
+              // files that are gone); offline with no copy yet, the page saved
+              // with this version's files is used
+              cacheName: `mc-pages-${BUILD}`,
               networkTimeoutSeconds: 4,
               matchOptions: { ignoreSearch: true },
               expiration: { maxEntries: 4 },
+              precacheFallback: { fallbackURL: 'index.html' },
             },
           },
         ],
