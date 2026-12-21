@@ -158,23 +158,21 @@ export async function hiResSampler(book, n, workW, workH) {
   const doc = await openPdf(book.id, blob);
   const dir = spreadAt(book, n);
   if (!dir) return makeHiResSampler(doc, n, workW, workH);
-  // two pages as one: each half from its own page (a spot on the seam
-  // comes from the page that has most of it)
-  const a = await doc.getPage(n), b = await doc.getPage(n + 1);
-  const va = a.getViewport({ scale: 1 }), vb = b.getViewport({ scale: 1 });
-  const sb = dir === 'h' ? va.height / vb.height : va.width / vb.width;
-  const wholeW = dir === 'h' ? va.width + vb.width * sb : va.width;
-  const wholeH = dir === 'h' ? va.height : va.height + vb.height * sb;
-  const cut = dir === 'h' ? Math.round((workW * va.width) / wholeW) : Math.round((workH * va.height) / wholeH);
-  const aw = dir === 'h' ? cut : workW, ah = dir === 'h' ? workH : cut;
-  const bw = dir === 'h' ? workW - cut : workW, bh = dir === 'h' ? workH : workH - cut;
-  a.cleanup(); b.cleanup();
-  const sa = await makeHiResSampler(doc, n, aw, ah), sbb = await makeHiResSampler(doc, n + 1, bw, bh);
+  // two pages as one: each half from its own page, where the joined page puts it
+  const { spreadGeometry } = await import('./pdf.js');
+  const full = await spreadGeometry(doc, n, dir, 1000);
+  const k = workW / full.W; // joined page pixels -> work pixels
+  const cut = full.cut * k, bx = full.bx * k, by = full.by * k;
+  const sa = await makeHiResSampler(doc, n, Math.round(full.aW * k), Math.round(full.aH * k));
+  const sbb = await makeHiResSampler(doc, n + 1, Math.round(full.bW * k), Math.round(full.bH * k));
+  const aw = full.aW * k, ah = full.aH * k;
   const sampler = async (x, y, w, h) => {
     const first = dir === 'h' ? x + w / 2 < cut : y + h / 2 < cut;
-    if (first) return sa(Math.min(x, aw - 1), Math.min(y, ah - 1), Math.min(w, aw - Math.min(x, aw - 1)), Math.min(h, ah - Math.min(y, ah - 1)));
-    const bx = dir === 'h' ? Math.max(0, x - cut) : x, by = dir === 'h' ? y : Math.max(0, y - cut);
-    return sbb(bx, by, w, h);
+    if (first) {
+      const xx = Math.max(0, Math.min(x, aw - 1)), yy = Math.max(0, Math.min(y, ah - 1));
+      return sa(xx, yy, Math.max(1, Math.min(w, aw - xx)), Math.max(1, Math.min(h, ah - yy)));
+    }
+    return sbb(Math.max(0, x - bx), Math.max(0, y - by), w, h);
   };
   sampler.R = sa.R;
   sampler.release = () => { sa.release(); sbb.release(); };

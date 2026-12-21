@@ -290,30 +290,94 @@ export function frameEdges(img) {
 }
 
 /**
+ * How two pages fit together as one picture: the white margin at each
+ * page's inner edge is cut off (it would be a white strip between the
+ * halves, and colors would run along it), and the second page is moved
+ * along the seam until its lines meet the first page's. Shares of each
+ * page's size: { trimA, trimB, shift }. Worked out once per pair.
+ */
+const layouts = new WeakMap();
+export async function spreadLayout(doc, n, dir) {
+  let m = layouts.get(doc);
+  if (!m) layouts.set(doc, (m = new Map()));
+  const key = `${n}:${dir}`;
+  if (m.has(key)) return m.get(key);
+  const job = (async () => {
+    const E = 1200;
+    const [ca, cb] = [await renderPdfPage(doc, n, E), await renderPdfPage(doc, n + 1, E)];
+    try {
+      const ink = (c) => {
+        const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+        const g = new Uint8Array(c.width * c.height);
+        for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8 < 160 ? 1 : 0;
+        return { g, W: c.width, H: c.height };
+      };
+      const A = ink(ca), B = ink(cb);
+      // Turn the pages so the seam is a column: A's right side meets B's left.
+      const get = (P, along, across) => (dir === 'h' ? P.g[along * P.W + across] : P.g[across * P.W + along]);
+      const lenA = dir === 'h' ? A.H : A.W, lenB = dir === 'h' ? B.H : B.W;
+      const depA = dir === 'h' ? A.W : A.H, depB = dir === 'h' ? B.W : B.H;
+      // ink in one line across the seam direction, over the middle of the picture (not the key)
+      const lineInk = (P, len, k) => { let s = 0; for (let t = Math.floor(len * 0.08); t < len * 0.8; t++) s += get(P, t, k); return s; };
+      const blankA = (k) => lineInk(A, lenA, k) < lenA * 0.004;
+      const blankB = (k) => lineInk(B, lenB, k) < lenB * 0.004;
+      let ta = 0, tb = 0;
+      while (ta < depA * 0.15 && blankA(depA - 1 - ta)) ta++;
+      while (tb < depB * 0.15 && blankB(tb)) tb++;
+      // slide B along the seam until its edge lines up with A's edge
+      const band = Math.max(3, Math.round(depA * 0.012));
+      const prof = (P, len, from, to) => {
+        const out = new Float32Array(len);
+        for (let k = from; k < to; k++) for (let t = 0; t < len; t++) out[t] += get(P, t, k);
+        return out;
+      };
+      const pa = prof(A, lenA, depA - ta - band, depA - ta), pb = prof(B, lenB, tb, tb + band);
+      const maxS = Math.round(lenA * 0.04);
+      let best = 0, bestV = -Infinity;
+      for (let sh = -maxS; sh <= maxS; sh++) {
+        let v = 0;
+        for (let t = Math.floor(lenA * 0.05); t < lenA * 0.85; t++) { const u = t - sh; if (u >= 0 && u < lenB) v += pa[t] * pb[u]; }
+        if (v > bestV) { bestV = v; best = sh; }
+      }
+      return { trimA: ta / depA, trimB: tb / depB, shift: best / lenA };
+    } finally { ca.width = ca.height = 0; cb.width = cb.height = 0; }
+  })();
+  m.set(key, job);
+  return job;
+}
+
+/**
  * Two pages drawn as one (a picture printed across them): side by side
  * ('h') or one above the other ('v'), the whole at longEdge on its long
- * side. Returns { canvas, cut } where cut is where the second page starts
- * (x for 'h', y for 'v').
+ * side, fitted together by spreadLayout. Returns { canvas, geo } with geo
+ * saying where each page sits (for reading sharper crops of each).
  */
+export async function spreadGeometry(doc, n, dir, longEdge) {
+  const L = await spreadLayout(doc, n, dir);
+  const a = await doc.getPage(n), b = await doc.getPage(n + 1);
+  const va = a.getViewport({ scale: 1 }), vb = b.getViewport({ scale: 1 });
+  a.cleanup(); b.cleanup();
+  // B at A's size along the seam
+  const sb = dir === 'h' ? va.height / vb.height : va.width / vb.width;
+  const aW = va.width, aH = va.height, bW = vb.width * sb, bH = vb.height * sb;
+  let wholeW, wholeH, bx, by, cut;
+  if (dir === 'h') {
+    cut = aW * (1 - L.trimA); bx = cut - bW * L.trimB; by = L.shift * aH;
+    wholeW = bx + bW; wholeH = aH;
+  } else {
+    cut = aH * (1 - L.trimA); by = cut - bH * L.trimB; bx = L.shift * aW;
+    wholeW = aW; wholeH = by + bH;
+  }
+  const scale = longEdge / Math.max(wholeW, wholeH);
+  return { scale, sb, W: Math.round(wholeW * scale), H: Math.round(wholeH * scale), cut: cut * scale, ax: 0, ay: 0, aW: aW * scale, aH: aH * scale, bx: bx * scale, by: by * scale, bW: bW * scale, bH: bH * scale };
+}
+
 export async function renderPdfSpread(doc, n, dir, longEdge) {
+  const geo = await spreadGeometry(doc, n, dir, longEdge);
   const a = await doc.getPage(n), b = await doc.getPage(n + 1);
   try {
-    const va = a.getViewport({ scale: 1 }), vb = b.getViewport({ scale: 1 });
-    // both pages at the same scale, matched on the shared side
-    const sb = dir === 'h' ? va.height / vb.height : va.width / vb.width;
-    const wholeW = dir === 'h' ? va.width + vb.width * sb : va.width;
-    const wholeH = dir === 'h' ? va.height : va.height + vb.height * sb;
-    const scale = longEdge / Math.max(wholeW, wholeH);
-    const pa = a.getViewport({ scale }), pb = b.getViewport({ scale: scale * sb });
-    const canvas = document.createElement('canvas');
-    const cut = dir === 'h' ? Math.round(pa.width) : Math.round(pa.height);
-    canvas.width = dir === 'h' ? cut + Math.round(pb.width) : Math.round(pa.width);
-    canvas.height = dir === 'h' ? Math.round(pa.height) : cut + Math.round(pb.height);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    // each page on its own canvas first (a page render paints over everything)
-    const one = async (page, vp) => {
+    const one = async (page, scale) => {
+      const vp = page.getViewport({ scale });
       const c = document.createElement('canvas');
       c.width = Math.round(vp.width); c.height = Math.round(vp.height);
       const x = c.getContext('2d');
@@ -321,16 +385,21 @@ export async function renderPdfSpread(doc, n, dir, longEdge) {
       await page.render({ canvasContext: x, viewport: vp }).promise;
       return c;
     };
-    const ca = await one(a, pa);
-    ctx.drawImage(ca, 0, 0);
-    ca.width = ca.height = 0;
-    const cb = await one(b, pb);
-    // (a pixel of overlap, so there's no white hairline between the pages)
-    const o = 1;
-    if (dir === 'h') ctx.drawImage(cb, cut - o, 0); else ctx.drawImage(cb, 0, cut - o);
+    const canvas = document.createElement('canvas');
+    canvas.width = geo.W; canvas.height = geo.H;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, geo.W, geo.H);
+    // B first, then A over it up to the seam (A's cut-off margin is left out)
+    const cb = await one(b, geo.scale * geo.sb);
+    ctx.drawImage(cb, Math.round(geo.bx), Math.round(geo.by));
     cb.width = cb.height = 0;
-    stitchSeam(ctx, canvas.width, canvas.height, cut, dir);
-    return { canvas, cut };
+    const ca = await one(a, geo.scale);
+    const cw = dir === 'h' ? Math.round(geo.cut) : ca.width, ch = dir === 'h' ? ca.height : Math.round(geo.cut);
+    ctx.drawImage(ca, 0, 0, cw, ch, 0, 0, cw, ch);
+    ca.width = ca.height = 0;
+    stitchSeam(ctx, geo.W, geo.H, Math.round(geo.cut), dir);
+    return { canvas, cut: Math.round(geo.cut), geo };
   } finally {
     a.cleanup(); b.cleanup();
   }
@@ -342,23 +411,42 @@ export async function renderPdfSpread(doc, n, dir, longEdge) {
  * there's ink just before the seam and just after it, fill in between.
  */
 function stitchSeam(ctx, W, H, cut, dir) {
-  const reach = Math.max(3, Math.round(Math.max(W, H) * 0.003));
+  const reach = Math.max(4, Math.round(Math.max(W, H) * 0.014));
   const x0 = dir === 'h' ? Math.max(0, cut - reach) : 0, y0 = dir === 'h' ? 0 : Math.max(0, cut - reach);
   const w = dir === 'h' ? Math.min(W - x0, 2 * reach) : W, h = dir === 'h' ? H : Math.min(H - y0, 2 * reach);
   const img = ctx.getImageData(x0, y0, w, h), d = img.data;
-  const lum = (i) => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
   const across = dir === 'h' ? w : h, along = dir === 'h' ? h : w;
+  const mid = Math.min(reach, across - 1);
   const at = (a, k) => (dir === 'h' ? (a * w + k) : (k * w + a)) * 4;
-  for (let a = 0; a < along; a++) {
-    // darkest pixel on each side of the seam
-    let li = -1, lv = 256, ri = -1, rv = 256;
-    for (let k = 0; k < across / 2; k++) { const v = lum(at(a, k)); if (v < lv) { lv = v; li = k; } }
-    for (let k = Math.floor(across / 2); k < across; k++) { const v = lum(at(a, k)); if (v < rv) { rv = v; ri = k; } }
-    if (lv > 140 || rv > 140) continue;
-    const v = Math.max(lv, rv);
-    for (let k = li + 1; k < ri; k++) {
-      const i = at(a, k);
-      if (lum(i) > v) { d[i] = d[i + 1] = d[i + 2] = v; }
+  const lum = (a, k) => { const i = at(a, k); return (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; };
+  // where lines reach the seam from each side
+  const ends = (k) => {
+    const out = [];
+    for (let a = 0; a < along; a++) {
+      if (lum(a, k) >= 140) continue;
+      let e = a; while (e + 1 < along && lum(e + 1, k) < 140) e++;
+      out.push({ a: (a + e) / 2, n: e - a + 1, v: lum(Math.round((a + e) / 2), k) });
+      a = e;
+    }
+    return out;
+  };
+  const left = ends(Math.max(0, mid - 2)), right = ends(Math.min(across - 1, mid + 1));
+  const used = new Set();
+  for (const L of left) {
+    // the nearest line end across the seam, a little up or down at most
+    let best = -1, bd = reach + 1;
+    right.forEach((R, j) => { const dd = Math.abs(R.a - L.a); if (dd < bd && !used.has(j)) { bd = dd; best = j; } });
+    if (best < 0) continue;
+    used.add(best);
+    const R = right[best], thick = Math.max(1, Math.round((L.n + R.n) / 2)), v = Math.max(L.v, R.v);
+    const k0 = Math.max(0, mid - 2), k1 = Math.min(across - 1, mid + 1);
+    for (let k = k0; k <= k1; k++) {
+      const t = (k - k0) / Math.max(1, k1 - k0), c = L.a + (R.a - L.a) * t;
+      for (let a = Math.round(c - thick / 2); a <= Math.round(c + thick / 2); a++) {
+        if (a < 0 || a >= along) continue;
+        const i = at(a, k);
+        if (lum(a, k) > v) { d[i] = d[i + 1] = d[i + 2] = v; }
+      }
     }
   }
   ctx.putImageData(img, x0, y0);
