@@ -339,6 +339,27 @@ export async function spreadLayout(doc, n, dir) {
         for (let t = Math.floor(lenA * 0.05); t < lenA * 0.85; t++) { const u = t - sh; if (u >= 0 && u < lenB) v += pa[t] * pb[u]; }
         if (v > bestV) { bestV = v; best = sh; }
       }
+      // Better than the lines, when the pages have them: the frame's long top
+      // and bottom lines (and the key under the picture) sit at the same height.
+      const frameAt = (P, len, dep, from, to) => {
+        let bestT = -1, bestV = 0;
+        for (let t = Math.floor(len * from); t < len * to; t++) {
+          let v = 0;
+          for (let k = 0; k < dep; k++) v += get(P, t, k);
+          if (v > bestV) { bestV = v; bestT = t; }
+        }
+        return bestV > dep * 0.55 ? bestT : -1;
+      };
+      const shifts = [];
+      for (const [f, t] of [[0.01, 0.2], [0.65, 0.99]]) {
+        const ya = frameAt(A, lenA, depA - ta, f, t), yb = frameAt(B, lenB, depB - tb, f, t);
+        if (ya >= 0 && yb >= 0) shifts.push(ya - yb * (lenA / lenB));
+      }
+      if (shifts.length) {
+        const sh = shifts.reduce((x, y) => x + y, 0) / shifts.length;
+        // (two lines that disagree a lot: one of them isn't the frame)
+        if (shifts.length === 1 || Math.abs(shifts[0] - shifts[1]) < lenA * 0.01) best = Math.round(sh);
+      }
       return { trimA: ta / depA, trimB: tb / depB, shift: best / lenA };
     } finally { ca.width = ca.height = 0; cb.width = cb.height = 0; }
   })();
