@@ -492,3 +492,16 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
   background: rgba(0,0,0,.75); color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
 .show-toggle.on { background: #34c759; }
 .other-pages .footnote { margin-top: 8px; }
+
+/* pages joined into one picture */
+.joined-chip { position: absolute; left: 8px; top: 8px; z-index: 2; padding: 3px 8px; border-radius: 999px; background: #5e5ce6; color: #fff; font-size: 12px; font-weight: 800; }
+.join-toggle { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); z-index: 2; padding: 5px 10px; border-radius: 999px; border: 0; white-space: nowrap;
+  background: rgba(0,0,0,.75); color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+.join-toggle.on { background: #5e5ce6; }
+.join-sheet h3 { margin: 0 0 6px; }
+.join-options { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.join-options .pill { justify-content: flex-start; gap: 12px; font-size: 16px; padding: 12px 16px; }
+.join-pic { display: inline-flex; gap: 2px; }
+.join-pic.v { flex-direction: column; }
+.join-pic i { display: block; width: 14px; height: 18px; border: 2px solid currentColor; border-radius: 2px; }
+.join-pic.v i { width: 18px; height: 12px; }

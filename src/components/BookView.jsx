@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { dbGet, dbKeys, dbPut, deleteBook, loadSettings } from '../lib/db.js';
 import { DoneChips } from './Library.jsx';
 import { closePdf } from '../lib/pdf.js';
-import { pageKey, splitKey, scanBook, needsScan, difficultyOf, isColoringPage, pageFacts, isFreeBook } from '../lib/pages.js';
+import { pageKey, splitKey, scanBook, needsScan, difficultyOf, isColoringPage, pageFacts, isFreeBook, spreadAt, spreadStart } from '../lib/pages.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -16,6 +16,7 @@ export default function BookView({ bookId }) {
   const [filter, setFilter] = useState('all');
   const [scan, setScan] = useState(null);
   const [showOther, setShowOther] = useState(false);
+  const [joinFor, setJoinFor] = useState(null); // page whose joining is being chosen
 
   useEffect(() => {
     let alive = true;
@@ -85,6 +86,15 @@ export default function BookView({ bookId }) {
   if (!book) return <div className="screen center"><span className="spinner" /></div>;
 
   /** Show or hide one page for the kids, by hand. */
+  /** Join page n with the next one as one picture ('h' side by side, 'v' stacked), or keep them apart ('no'). */
+  const setJoined = async (n, how) => {
+    const fresh = (await dbGet('books', book.id)) || book;
+    const next = { ...fresh, joined: { ...(fresh.joined || {}), [n]: how } };
+    await dbPut('books', book.id, next);
+    setBook(next);
+    setJoinFor(null);
+  };
+
   const setShown = async (n, on) => {
     const fresh = (await dbGet('books', book.id)) || book;
     const next = { ...fresh, shown: { ...(fresh.shown || {}), [n]: on } };
@@ -99,7 +109,7 @@ export default function BookView({ bookId }) {
   const other = all.filter((n) => !isColoringPage(book, n));
   const pages = filter === 'all'
     ? (showOther ? all : coloring)
-    : all.filter((n) => info[n]?.coloring && diff.level(info[n].colors) === filter);
+    : all.filter((n) => info[n]?.coloring && isColoringPage(book, n) && diff.level(info[n].colors) === filter);
 
   return (
     <div className="screen book-view">
@@ -134,6 +144,12 @@ export default function BookView({ bookId }) {
                 {info[n]?.coloring && !isFreeBook(book) && <span className="colors-chip">{info[n].colors} colors</span>}
                 {doneKeys.has(k) && <DoneChips by={doneKeys.get(k)} settings={kidSettings} />}
               </button>
+              {spreadAt(book, n) && <span className="joined-chip">{n}+{n + 1}</span>}
+              {showOther && filter === 'all' && book.kind === 'pdf' && n < book.pageCount && !spreadStart(book, n) && (
+                <button className={`join-toggle ${spreadAt(book, n) ? 'on' : ''}`} onClick={() => setJoinFor(n)} title="Join with the next page (a picture printed across two pages)">
+                  {spreadAt(book, n) ? `Joined with ${n + 1}` : `Join with ${n + 1}`}
+                </button>
+              )}
               {showOther && filter === 'all' && (
                 <button className={`show-toggle ${on ? 'on' : ''}`} onClick={() => setShown(n, !on)} title={on ? 'Hide this page from the kids' : 'Show this page to the kids'}>
                   {on ? <><Icon.check width={14} height={14} /> Shown</> : <><Icon.plus width={14} height={14} /> Show</>}
@@ -143,10 +159,23 @@ export default function BookView({ bookId }) {
           );
         })}
       </div>
+      {joinFor && (
+        <div className="sheet-back" onClick={() => setJoinFor(null)}>
+          <div className="sheet join-sheet" onClick={(e) => e.stopPropagation()}>
+            <h3>Pages {joinFor} and {joinFor + 1}</h3>
+            <p className="footnote">For a picture printed across two pages: they become one page to color, and get one answer.</p>
+            <div className="join-options">
+              <button className="pill" onClick={() => setJoined(joinFor, 'h')}><span className="join-pic h"><i /><i /></span> Side by side</button>
+              <button className="pill" onClick={() => setJoined(joinFor, 'v')}><span className="join-pic v"><i /><i /></span> One above the other</button>
+              <button className="pill" onClick={() => setJoined(joinFor, 'no')}>Keep them apart</button>
+            </div>
+          </div>
+        </div>
+      )}
       {filter === 'all' && (other.length > 0 || showOther || book.shown) && book.kind === 'pdf' && (
         <div className="other-pages">
           <button className="pill" onClick={() => setShowOther((v) => !v)}>
-            {showOther ? 'Done' : other.length ? `Show other pages (${other.length}): ${isFreeBook(book) ? 'cover and other pages' : 'cover, intro, answer key'}` : 'Show or hide pages'}
+            {showOther ? 'Done' : other.length ? `Show other pages (${other.length}): ${isFreeBook(book) ? 'cover and other pages' : 'cover, intro, answer key'}` : 'Show, hide or join pages'}
           </button>
           {showOther && <p className="footnote">Tap Show on a page to put it in the book for the kids, or Shown to hide it again.</p>}
         </div>

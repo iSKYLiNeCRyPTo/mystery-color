@@ -729,7 +729,26 @@ export function sideKeyPalette(img, tolerant = false) {
   return cols.map((color, i) => ({ code: codes?.[i] ?? CODES[i] ?? String(i + 1), color }));
 }
 
+/**
+ * Two pages shown as one (a picture across both) can each have the same
+ * key: read side by side it's the colors twice over. Keep one.
+ */
+function oneKey(r) {
+  const pal = r?.pal;
+  if (!pal || pal.length < 6 || pal.length % 2) return r;
+  const h = pal.length / 2;
+  for (let i = 0; i < h; i++) {
+    const a = hexToRgbLocal(pal[i].color), b = hexToRgbLocal(pal[i + h].color);
+    if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 40) return r;
+  }
+  return { ...r, pal: pal.slice(0, h) };
+}
+
 export function findKeyPalette(img, tolerant = false, bookArea = null) {
+  return oneKey(findKeyPaletteRaw(img, tolerant, bookArea));
+}
+
+function findKeyPaletteRaw(img, tolerant = false, bookArea = null) {
   const r = findBottomKey(img, tolerant, bookArea);
   if (r.pal.length >= 3 && distinctColors(r.pal.map((s) => s.color)) >= 3) return r;
   // keys printed down the side of the page (pixel books)

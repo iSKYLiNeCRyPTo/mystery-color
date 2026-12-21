@@ -234,7 +234,7 @@ export async function scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThu
     // drawing: a line-art page (no color key needed): what a plain coloring book is made of
     // (judged on the whole page: a plain coloring page has no key strip)
     const drawing = colorful < 0.05 && whiteShare > 0.6 && whiteShare < 0.995;
-    return { colors, coloring: colorful < 0.05 && paperOk && colors >= 3 && (lineShare > 0.06 || grid), drawing, thumb, g: 1 };
+    return { colors, coloring: colorful < 0.05 && paperOk && colors >= 3 && (lineShare > 0.06 || grid), drawing, thumb, g: 1, e: frameEdges(tdata) };
   } finally {
     page.cleanup();
   }
@@ -258,4 +258,108 @@ function gridLike(img) {
   };
   const rows = lines(H, W, (y, x) => dk(x, y)), cols = lines(W, H, (x, y) => dk(x, y));
   return rows > H * 0.08 && cols > W * 0.08;
+}
+
+/**
+ * Which sides of the page have a frame line running along them: bits
+ * 1 left, 2 right, 4 top, 8 bottom. A picture printed across two pages has
+ * its frame on the outer sides only (the left page has no line on its
+ * right side, and the right page none on its left).
+ */
+export function frameEdges(img) {
+  const { width: W, height: H, data } = img;
+  const dark = (x, y) => { const i = (y * W + x) * 4; return data[i] + data[i + 1] + data[i + 2] < 420; };
+  const col = (x0, x1) => {
+    for (let x = x0; x < x1; x++) {
+      let d = 0, t = 0;
+      for (let y = Math.floor(H * 0.12); y < H * 0.78; y++) { t++; if (dark(x, y) || (x + 1 < W && dark(x + 1, y))) d++; }
+      if (d > t * 0.8) return true;
+    }
+    return false;
+  };
+  const row = (y0, y1) => {
+    for (let y = y0; y < y1; y++) {
+      let d = 0, t = 0;
+      for (let x = Math.floor(W * 0.12); x < W * 0.88; x++) { t++; if (dark(x, y) || (y + 1 < H && dark(x, y + 1))) d++; }
+      if (d > t * 0.8) return true;
+    }
+    return false;
+  };
+  const mx = Math.ceil(W * 0.12), my = Math.ceil(H * 0.12);
+  return (col(0, mx) ? 1 : 0) | (col(W - mx, W) ? 2 : 0) | (row(0, my) ? 4 : 0) | (row(Math.floor(H * 0.7), H - 1) ? 8 : 0);
+}
+
+/**
+ * Two pages drawn as one (a picture printed across them): side by side
+ * ('h') or one above the other ('v'), the whole at longEdge on its long
+ * side. Returns { canvas, cut } where cut is where the second page starts
+ * (x for 'h', y for 'v').
+ */
+export async function renderPdfSpread(doc, n, dir, longEdge) {
+  const a = await doc.getPage(n), b = await doc.getPage(n + 1);
+  try {
+    const va = a.getViewport({ scale: 1 }), vb = b.getViewport({ scale: 1 });
+    // both pages at the same scale, matched on the shared side
+    const sb = dir === 'h' ? va.height / vb.height : va.width / vb.width;
+    const wholeW = dir === 'h' ? va.width + vb.width * sb : va.width;
+    const wholeH = dir === 'h' ? va.height : va.height + vb.height * sb;
+    const scale = longEdge / Math.max(wholeW, wholeH);
+    const pa = a.getViewport({ scale }), pb = b.getViewport({ scale: scale * sb });
+    const canvas = document.createElement('canvas');
+    const cut = dir === 'h' ? Math.round(pa.width) : Math.round(pa.height);
+    canvas.width = dir === 'h' ? cut + Math.round(pb.width) : Math.round(pa.width);
+    canvas.height = dir === 'h' ? Math.round(pa.height) : cut + Math.round(pb.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // each page on its own canvas first (a page render paints over everything)
+    const one = async (page, vp) => {
+      const c = document.createElement('canvas');
+      c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: x, viewport: vp }).promise;
+      return c;
+    };
+    const ca = await one(a, pa);
+    ctx.drawImage(ca, 0, 0);
+    ca.width = ca.height = 0;
+    const cb = await one(b, pb);
+    // (a pixel of overlap, so there's no white hairline between the pages)
+    const o = 1;
+    if (dir === 'h') ctx.drawImage(cb, cut - o, 0); else ctx.drawImage(cb, 0, cut - o);
+    cb.width = cb.height = 0;
+    stitchSeam(ctx, canvas.width, canvas.height, cut, dir);
+    return { canvas, cut };
+  } finally {
+    a.cleanup(); b.cleanup();
+  }
+}
+
+/**
+ * Where two pages meet, a line that runs across from one into the other
+ * can have a little white gap (the edge of each page). Bridge it: where
+ * there's ink just before the seam and just after it, fill in between.
+ */
+function stitchSeam(ctx, W, H, cut, dir) {
+  const reach = Math.max(3, Math.round(Math.max(W, H) * 0.003));
+  const x0 = dir === 'h' ? Math.max(0, cut - reach) : 0, y0 = dir === 'h' ? 0 : Math.max(0, cut - reach);
+  const w = dir === 'h' ? Math.min(W - x0, 2 * reach) : W, h = dir === 'h' ? H : Math.min(H - y0, 2 * reach);
+  const img = ctx.getImageData(x0, y0, w, h), d = img.data;
+  const lum = (i) => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+  const across = dir === 'h' ? w : h, along = dir === 'h' ? h : w;
+  const at = (a, k) => (dir === 'h' ? (a * w + k) : (k * w + a)) * 4;
+  for (let a = 0; a < along; a++) {
+    // darkest pixel on each side of the seam
+    let li = -1, lv = 256, ri = -1, rv = 256;
+    for (let k = 0; k < across / 2; k++) { const v = lum(at(a, k)); if (v < lv) { lv = v; li = k; } }
+    for (let k = Math.floor(across / 2); k < across; k++) { const v = lum(at(a, k)); if (v < rv) { rv = v; ri = k; } }
+    if (lv > 140 || rv > 140) continue;
+    const v = Math.max(lv, rv);
+    for (let k = li + 1; k < ri; k++) {
+      const i = at(a, k);
+      if (lum(i) > v) { d[i] = d[i + 1] = d[i + 2] = v; }
+    }
+  }
+  ctx.putImageData(img, x0, y0);
 }

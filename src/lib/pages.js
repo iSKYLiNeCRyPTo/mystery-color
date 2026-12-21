@@ -1,5 +1,5 @@
 import { dbGet, dbPut, dbAll, dbKeys, newId, requestPersistence } from './db.js';
-import { openPdf, renderPdfPage, makeHiResSampler, scanPdfPage } from './pdf.js';
+import { openPdf, renderPdfPage, renderPdfSpread, makeHiResSampler, scanPdfPage } from './pdf.js';
 import { blobToCanvas, makeThumb, detectLegend, colorfulShare } from './imageproc.js';
 import { findKeyPalette, distinctColors } from './key.js';
 
@@ -14,11 +14,14 @@ export function splitKey(k) {
 }
 
 /** Render a page of any book at the working resolution. */
-export async function loadPageCanvas(book, n, quality) {
+export async function loadPageCanvas(book, n, quality, single = false) {
   if (book.kind === 'pdf') {
     const blob = await dbGet('files', book.id);
     if (!blob) throw new Error('The PDF for this book is missing. Try importing it again.');
     const doc = await openPdf(book.id, blob);
+    // a picture printed across two pages: both, as one
+    const dir = single ? null : spreadAt(book, n);
+    if (dir) return (await renderPdfSpread(doc, n, dir, quality)).canvas;
     return renderPdfPage(doc, n, quality);
   }
   const blob = await dbGet('files', `${book.id}:img:${n}`);
@@ -119,7 +122,9 @@ function pump() {
 const blankChecked = new Set();
 
 export function getThumb(book, n) {
-  const key = pageKey(book.id, n);
+  const dir = spreadAt(book, n);
+  // (a joined page has its own picture, kept apart from the single page's)
+  const key = dir ? `${pageKey(book.id, n)}:${dir}` : pageKey(book.id, n);
   return dbGet('thumbs', key).then((cached) => {
     // A tiny cached picture is a blank white page: one saved before the app
     // could decode JPEG 2000 scans. Those are drawn again (once).
@@ -131,7 +136,8 @@ export function getThumb(book, n) {
         try {
           const blob = await dbGet('files', book.id);
           const doc = await openPdf(book.id, blob);
-          const c = await renderPdfPage(doc, n, 420);
+          const dir = spreadAt(book, n);
+          const c = dir ? (await renderPdfSpread(doc, n, dir, 420)).canvas : await renderPdfPage(doc, n, 420);
           const t = await makeThumb(c, 300);
           c.width = c.height = 0;
           await dbPut('thumbs', key, t);
@@ -148,7 +154,68 @@ export async function hiResSampler(book, n, workW, workH) {
   if (book.kind !== 'pdf') return null;
   const blob = await dbGet('files', book.id);
   const doc = await openPdf(book.id, blob);
-  return makeHiResSampler(doc, n, workW, workH);
+  const dir = spreadAt(book, n);
+  if (!dir) return makeHiResSampler(doc, n, workW, workH);
+  // two pages as one: each half from its own page (a spot on the seam
+  // comes from the page that has most of it)
+  const a = await doc.getPage(n), b = await doc.getPage(n + 1);
+  const va = a.getViewport({ scale: 1 }), vb = b.getViewport({ scale: 1 });
+  const sb = dir === 'h' ? va.height / vb.height : va.width / vb.width;
+  const wholeW = dir === 'h' ? va.width + vb.width * sb : va.width;
+  const wholeH = dir === 'h' ? va.height : va.height + vb.height * sb;
+  const cut = dir === 'h' ? Math.round((workW * va.width) / wholeW) : Math.round((workH * va.height) / wholeH);
+  const aw = dir === 'h' ? cut : workW, ah = dir === 'h' ? workH : cut;
+  const bw = dir === 'h' ? workW - cut : workW, bh = dir === 'h' ? workH : workH - cut;
+  a.cleanup(); b.cleanup();
+  const sa = await makeHiResSampler(doc, n, aw, ah), sbb = await makeHiResSampler(doc, n + 1, bw, bh);
+  const sampler = async (x, y, w, h) => {
+    const first = dir === 'h' ? x + w / 2 < cut : y + h / 2 < cut;
+    if (first) return sa(Math.min(x, aw - 1), Math.min(y, ah - 1), Math.min(w, aw - Math.min(x, aw - 1)), Math.min(h, ah - Math.min(y, ah - 1)));
+    const bx = dir === 'h' ? Math.max(0, x - cut) : x, by = dir === 'h' ? y : Math.max(0, y - cut);
+    return sbb(bx, by, w, h);
+  };
+  sampler.R = sa.R;
+  sampler.release = () => { sa.release(); sbb.release(); };
+  return sampler;
+}
+
+/**
+ * Pictures printed across two pages: page n and n+1 are one coloring page.
+ * Found by their frames (the line around the picture runs along the outer
+ * sides only, see frameEdges), or set by hand (book.joined: { n: 'h' |
+ * 'v' | 'no' }). Returns { n: 'h' | 'v' } for each first page.
+ */
+const spreadCache = new WeakMap();
+export function spreadsOf(book) {
+  if (book.kind !== 'pdf') return {};
+  if (spreadCache.has(book)) return spreadCache.get(book);
+  const out = {};
+  const info = book.scanV === SCAN_VERSION ? book.pageInfo || {} : {};
+  const hand = book.joined || {};
+  const coloring = (n) => info[n] && (isFreeBook(book) ? (info[n].drawing ?? info[n].coloring) : info[n].coloring);
+  for (let n = 1; n < book.pageCount; n++) {
+    if (out[n - 1]) continue; // already the second half of one
+    if (hand[n] === 'h' || hand[n] === 'v') { out[n] = hand[n]; continue; }
+    if (hand[n] === 'no') continue;
+    const a = info[n], b = info[n + 1];
+    if (!a || !b || a.e == null || b.e == null || !coloring(n) || !coloring(n + 1)) continue;
+    // side by side: frame on the left page's left only, the right page's right only
+    if ((a.e & 3) === 1 && (b.e & 3) === 2 && (a.e & 12) === (b.e & 12) && (a.e & 12) === 12) out[n] = 'h';
+    // one above the other
+    else if ((a.e & 12) === 4 && (b.e & 12) === 8 && (a.e & 3) === (b.e & 3) && (a.e & 3) === 3) out[n] = 'v';
+  }
+  spreadCache.set(book, out);
+  return out;
+}
+
+/** 'h' or 'v' when page n is the first of two pages shown as one, else null. */
+export function spreadAt(book, n) {
+  return spreadsOf(book)[n] || null;
+}
+
+/** The first page, when page n is the second of two shown as one. */
+export function spreadStart(book, n) {
+  return n > 1 && spreadsOf(book)[n - 1] ? n - 1 : null;
 }
 
 // ---- difficulty: pages sorted by how many colors their key has ----
@@ -164,7 +231,8 @@ function unscanned(book) {
   const recheck = book.kind === 'pdf' && book.style !== 'free';
   for (let n = 1; n <= book.pageCount; n++) {
     const p = info[n];
-    if (!p || (recheck && !p.coloring && !p.g && !p.failed)) out.push(n);
+    // (and coloring pages from before frames were looked at: for pictures across two pages)
+    if (!p || (recheck && !p.coloring && !p.g && !p.failed) || (book.kind === 'pdf' && (p.coloring || p.drawing) && p.e == null && !p.failed)) out.push(n);
   }
   return out;
 }
@@ -197,7 +265,7 @@ export function scanBook(bookId, onProgress) {
       try {
         if (doc) {
           const r = await scanPdfPage(doc, n, { detectLegend, colorfulShare, makeThumb, findKeyPalette, distinctColors });
-          info[n] = { colors: r.colors, coloring: r.coloring, drawing: r.drawing, g: 1 };
+          info[n] = { colors: r.colors, coloring: r.coloring, drawing: r.drawing, g: 1, e: r.e };
           if (!(await dbGet('thumbs', pageKey(bookId, n)))) await dbPut('thumbs', pageKey(bookId, n), r.thumb);
         } else {
           const blob = await dbGet('files', `${bookId}:img:${n}`);
@@ -240,7 +308,7 @@ export function difficultyOf(book) {
   // Counts from an older scan aren't shown; the rescan fills them in.
   const info = book.scanV === SCAN_VERSION ? book.pageInfo || {} : {};
   const pages = Object.entries(info)
-    .filter(([, v]) => v.coloring)
+    .filter(([n, v]) => v.coloring && isColoringPage(book, Number(n)))
     .map(([n, v]) => ({ page: Number(n), colors: v.colors }));
   return { pages, level: levelOf, ranges: LEVEL_RANGES };
 }
@@ -252,6 +320,8 @@ export function difficultyOf(book) {
  */
 export function isColoringPage(book, n) {
   if (book.kind !== 'pdf') return true;
+  // the second half of a picture across two pages is part of the first
+  if (spreadStart(book, n)) return false;
   // a page the grown-up showed or hid by hand stays that way
   if (book.shown && n in book.shown) return !!book.shown[n];
   const info = book.scanV === SCAN_VERSION ? book.pageInfo?.[n] : null;
