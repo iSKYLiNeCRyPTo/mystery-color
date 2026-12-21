@@ -55,6 +55,8 @@ export async function importPdf(file, onStatus, style = null) {
 export function bookName(file) {
   let n = file.replace(/\.pdf$/i, '').replace(/\(\d+\)/g, ' ').replace(/[-_.]+/g, ' ');
   n = n.replace(/^\s*\d{5,}\s*/, ' ');
+  // download junk: long hex ids, a year and month ("2025 09")
+  n = n.replace(/\b[0-9a-f]{12,}\b/gi, ' ').replace(/\b(19|20)\d{2}(\s+\d{1,2})?\b/g, ' ');
   const words = /\b(coloriages?|myst[eè]res?|cydem|disney|cm|cbn|colorear)\b/gi;
   const short = n.replace(words, ' ').replace(/\s+/g, ' ').trim();
   n = (short.length >= 3 ? short : n).replace(/\s+/g, ' ').trim();
@@ -197,6 +199,9 @@ export function spreadsOf(book) {
     if (out[n - 1]) continue; // already the second half of one
     if (hand[n] === 'h' || hand[n] === 'v') { out[n] = hand[n]; continue; }
     if (hand[n] === 'no') continue;
+    // Found by frames only when asked (book.autoJoin): on scanned books the
+    // shadow at a page's outer edge looks just like a frame on one side.
+    if (!book.autoJoin) continue;
     const a = info[n], b = info[n + 1];
     if (!a || !b || a.e == null || b.e == null || !coloring(n) || !coloring(n + 1)) continue;
     // side by side: frame on the left page's left only, the right page's right only
