@@ -790,6 +790,7 @@ export default function Editor({ bookId, page }) {
     }
     p.brushScreen = BRUSH[settings.brush] || BRUSH.s;
     p.brushClip = settings.brushClip !== false;
+    p.brushLayer = settings.brushLayer !== false;
   }, [settings, loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Read the printed numbers in the background (shapes + codes).
@@ -1384,7 +1385,8 @@ export default function Editor({ bookId, page }) {
           <label>Line darkness <span>{settings.lineStrength.toFixed(1)}×</span>
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
-          <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>
+          {!free && <label className="check"><input type="checkbox" checked={settings.brushLayer !== false} onChange={(e) => updateSettings({ brushLayer: e.target.checked })} /> Brush colors freely over the lines, like a layer on top (fills go under it)</label>}
+          {(free || settings.brushLayer === false) && <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>}
           {!free && <label className="check"><input type="checkbox" checked={settings.rightColorOnly !== false} onChange={(e) => updateSettings({ rightColorOnly: e.target.checked })} /> Check the color: a shape with a clear number asks before taking another number's color</label>}
           <label className="check"><input type="checkbox" checked={!!settings.tapToClear} onChange={(e) => updateSettings({ tapToClear: e.target.checked })} /> Tap a colored shape again to clear it (off: only Undo takes colors back)</label>
           <label className="check"><input type="checkbox" checked={settings.keepBrushed !== false} onChange={(e) => updateSettings({ keepBrushed: e.target.checked })} /> Brushed colors stay put: a fill never covers what you colored with the brush (for fixing spots where the lines are wrong)</label>

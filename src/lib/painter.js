@@ -90,6 +90,7 @@ export class Painter {
     this.brushSize = 40;       // brush diameter in page pixels (used when brushScreen is not set)
     this.brushScreen = 0;      // brush diameter in screen points: the same under the finger at any zoom
     this.brushClip = true;     // the brush only colors inside the shape a stroke starts in
+    this.brushLayer = true;    // color by number: the brush colors freely, as a layer over the page
     this.analysis = null;      // printed-code analysis (set by the editor)
     this.getStatus = null;     // () => latest codeStatus result
     this.locked = false; // true while the smooth finish is shown
@@ -2423,7 +2424,9 @@ export class Painter {
     // Stay inside the lines: the stroke only colors the shape it starts in
     // (a start on a line picks the shape next to it, like a tap does).
     let clip = null;
-    if (this.brushClip && this.part) {
+    // Color by number with the brush as a free layer: no lines to stay in
+    const layer = !this.free && this.brushLayer;
+    if (this.brushClip && this.part && !layer) {
       const [sx, sy] = this.pickTapPoint(ix, iy);
       const xi = Math.round(sx), yi = Math.round(sy);
       const id = xi >= 0 && yi >= 0 && xi < this.W && yi < this.H ? this.part.label[yi * this.W + xi] : 0;
@@ -2439,7 +2442,7 @@ export class Painter {
     // Coloring books: markers, watercolor, pencil and eraser lay their color
     // down like the real thing (see media.js) instead of solid paint.
     const media = this.free && this.medium ? this.medium : null;
-    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media ? new WetStroke(media) : null };
+    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media ? new WetStroke(media) : null, layer };
     this.strokeTo(ix, iy, e.pressure || 0.5);
     this.schedule();
   }
@@ -2539,6 +2542,36 @@ export class Painter {
     const sd = this.sctx.getImageData(r.x, r.y, r.w, r.h).data;
     this.sctx.clearRect(r.x, r.y, r.w, r.h);
     const W = this.W, L = this.part.label, shapes = this.part.regions;
+    if (a.layer) {
+      // Free brush: the stroke stays just as it was drawn, over any lines,
+      // like a layer on top: no shapes are filled, and later fills go
+      // under it (they never cover brushed color).
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+      this.dirty = null;
+      const before = this.bctx.getImageData(r.x, r.y, r.w, r.h);
+      const out = new ImageData(new Uint8ClampedArray(before.data), r.w, r.h);
+      const d = out.data;
+      const [cr, cg, cb] = hexToRgb(this.color);
+      const h = this.hand || (this.hand = new Uint8Array(W * this.H));
+      let any = false;
+      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+        const o = (y * r.w + x) * 4, al = sd[o + 3];
+        if (!al) continue;
+        // soft edge: blend with what was there
+        const t = al / 255, ba = d[o + 3] / 255;
+        const br = d[o] * ba + 255 * (1 - ba), bgc = d[o + 1] * ba + 255 * (1 - ba), bb = d[o + 2] * ba + 255 * (1 - ba);
+        d[o] = Math.round(cr * t + br * (1 - t)); d[o + 1] = Math.round(cg * t + bgc * (1 - t)); d[o + 2] = Math.round(cb * t + bb * (1 - t));
+        d[o + 3] = 255;
+        if (al >= 40) { h[(r.y + y) * W + r.x + x] = 1; any = true; }
+      }
+      if (!any) return;
+      this.cctx.putImageData(out, r.x, r.y);
+      this.pushUndo({ ...r, before });
+      this.paintChanged();
+      this.cb.onChange?.();
+      return;
+    }
     if (a.clip) {
       // keep only what fell inside the starting shape
       for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {

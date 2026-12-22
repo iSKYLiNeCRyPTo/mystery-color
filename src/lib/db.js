@@ -85,6 +85,7 @@ export const DEFAULT_SETTINGS = {
   quality: 2800,       // working resolution (long edge in px)
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
   brushClip: true,     // the brush only colors inside the shape a stroke starts in
+  brushLayer: true,    // color by number: the brush colors freely over lines, as a layer on top
   keepBrushed: true,   // fills leave pixels colored with the brush alone
   tapToClear: false,   // tapping a shape already that color clears it
   rightColorOnly: true, // a surely-read shape asks before taking another number's color
