@@ -8,6 +8,7 @@ import { analyzePage, codeStatus, confidentGlyphs, readWithKey } from '../lib/co
 import { preparePage, warmPage, hasCleanAlready } from '../lib/trace.js';
 import { trackSave } from '../lib/saves.js';
 import { spotMarks } from '../lib/spot.js';
+import { readSig, keptRead, keepRead } from '../lib/reads.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes, keyLabelGlyphs } from '../lib/key.js';
@@ -124,6 +125,7 @@ export default function Editor({ bookId, page }) {
   const [hist, setHist] = useState({ canUndo: false, canRedo: false });
   const [saveState, setSaveState] = useState('saved');
   const [zoom, setZoom] = useState(1);
+  const zoomTimer = useRef(0);
   const [toast, setToast] = useState(null);
   const [pct, setPct] = useState(0);
   const [smooth, setSmooth] = useState(false);
@@ -374,7 +376,9 @@ export default function Editor({ bookId, page }) {
       {
         onChange: markDirty,
         onHistory: setHist,
-        onZoom: setZoom,
+        // (shown once the pinch pauses: redoing the toolbars at every step of
+        // it would make it stutter)
+        onZoom: (z) => { clearTimeout(zoomTimer.current); zoomTimer.current = setTimeout(() => setZoom(z), 120); },
         onGestureTap: (kind) => showToast(kind === 'redo' ? 'Redo' : 'Undo', 900),
         onWrongPlace: () => {
           const pal = paletteRef.current;
@@ -429,6 +433,7 @@ export default function Editor({ bookId, page }) {
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('pagehide', saveNow);
       clearTimeout(progressTimer.current);
+      clearTimeout(zoomTimer.current);
       saveNow();
       painter.destroy();
       painterRef.current = null;
@@ -835,24 +840,33 @@ export default function Editor({ bookId, page }) {
       // (the key is book:page, with |kid after it when a kid is coloring)
       const pageNo = parseInt(keyRef.current?.split(':')[1], 10);
       mark('analysis');
-      sampler = await hiResSampler(b, pageNo, p.fullW || p.W, p.fullH || p.H).catch(() => null);
-      mark('sampler');
-      if (token !== analysisToken.current) return;
-      // On a cropped page, sharper crops are asked for in full-page coordinates.
       const crop = p.crop;
-      const hiRes = sampler && crop ? (x, y, w, h) => sampler(x + crop.x, y + crop.y, w, h) : sampler;
       let an;
       try {
         // Numbers printed against a line are read with the lines taken away.
         let lines = null;
         try { lines = p.numberLines(); } catch (e) { console.error('Line mask failed', e); }
-        an = await analyzePage({
-        gray: p.printGray, W: p.W, H: p.H, partition: p.part,
-        codes: paletteRef.current.map((s) => s.code), hiRes,
-        scale: Math.max(p.fullW || p.W, p.fullH || p.H), keyCut: crop ? 1 : 0.94,
-        lines: lines?.mask, knots: lines?.knots,
-        extra: p.spots,
-        });
+        const from = {
+          gray: p.printGray, W: p.W, H: p.H, partition: p.part,
+          codes: paletteRef.current.map((s) => s.code),
+          scale: Math.max(p.fullW || p.W, p.fullH || p.H), keyCut: crop ? 1 : 0.94,
+          lines: lines?.mask, knots: lines?.knots,
+          extra: p.spots,
+        };
+        // Read once per page: opened again, the same reading is used.
+        const sig = readSig(from);
+        an = await keptRead(b.id, pageNo, sig, from);
+        if (token !== analysisToken.current) return;
+        if (!an) {
+          sampler = await hiResSampler(b, pageNo, p.fullW || p.W, p.fullH || p.H).catch(() => null);
+          mark('sampler');
+          if (token !== analysisToken.current) return;
+          // On a cropped page, sharper crops are asked for in full-page coordinates.
+          const hiRes = sampler && crop ? (x, y, w, h) => sampler(x + crop.x, y + crop.y, w, h) : sampler;
+          an = await analyzePage({ ...from, hiRes });
+          // (without the sharper print the reading is a poorer one: not kept)
+          if (token === analysisToken.current && sampler) keepRead(b.id, pageNo, sig, an);
+        }
       } catch (e) { p.updateBarrier(); throw e; }
       mark('analyzed');
       if (token !== analysisToken.current || painterRef.current !== p) return;

@@ -53,6 +53,7 @@ export function makeLineImage(src, k, out) {
 /** Square dilation of a 0/1 bitmap by radius r (in place). */
 export function dilate(b, w, h, r) {
   if (r <= 0) return b;
+  if (r <= 6) return dilateWords(b, w, h, r);
   const tmp = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     const row = y * w;
@@ -79,6 +80,44 @@ export function dilate(b, w, h, r) {
     if (add < h) { const ra = add * w; for (let x = 0; x < w; x++) count[x] += tmp[ra + x]; }
     if (sub >= 0) { const rs = sub * w; for (let x = 0; x < w; x++) count[x] -= tmp[rs + x]; }
   }
+  return b;
+}
+
+/** dilate for the small sizes used most: one pixel at a time, four pixels per step. */
+function dilateWords(b, w, h, r) {
+  const n = (w + 3) >> 2, bytes = new Uint8Array(n * 4);
+  const cur = new Uint32Array(bytes.buffer);
+  const size = n * h;
+  let t = new Uint32Array(size), u = new Uint32Array(size);
+  // a last word that's only partly used must not hand pixels past the edge back
+  const end = w & 3 ? (1 << ((w & 3) * 8)) - 1 : 0xffffffff;
+  for (let y = 0; y < h; y++) {
+    bytes.set(b.subarray(y * w, y * w + w));
+    const o = y * n;
+    for (let k = 0; k < n; k++) {
+      let v = cur[k];
+      if (v & 0xfefefefe) { v |= (v >>> 4) & 0x0f0f0f0f; v |= (v >>> 2) & 0x3f3f3f3f; v |= (v >>> 1) & 0x7f7f7f7f; v &= 0x01010101; }
+      t[o + k] = v;
+    }
+    for (let p = 0; p < r; p++) {
+      let left = 0, v = t[o];
+      for (let k = 0; k < n; k++) {
+        const next = k + 1 < n ? t[o + k + 1] : 0;
+        t[o + k] = v | (v << 8) | (v >>> 8) | (left >>> 24) | (next << 24);
+        left = v; v = next;
+      }
+      t[o + n - 1] &= end;
+    }
+  }
+  for (let p = 0; p < r; p++) {
+    for (let y = 0; y < h; y++) {
+      const o = y * n, a = y ? o - n : o, c = y < h - 1 ? o + n : o;
+      for (let k = 0; k < n; k++) u[o + k] = t[o + k] | t[a + k] | t[c + k];
+    }
+    const x = t; t = u; u = x;
+  }
+  const out = new Uint8Array(t.buffer);
+  for (let y = 0; y < h; y++) b.set(out.subarray(y * n * 4, y * n * 4 + w), y * w);
   return b;
 }
 
