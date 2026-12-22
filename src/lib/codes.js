@@ -488,7 +488,10 @@ export function applyRules(ci, d, codes, scores = null) {
  * Returns { regionCode: Int16Array(per region, -1 unknown), filled: Uint8Array,
  *           remaining: Map(code -> [region ids]), done: Set(code) }.
  */
-export function codeStatus(an, paint, palette) {
+export function codeStatus(an, paint, palette, hand = null) {
+  // hand: pixels colored with the free brush. They count as colored, but
+  // say nothing about a shape's number (a stroke runs over any shape), so
+  // the reading never learns from them.
   const { regions, W } = an;
   const nR = regions.length;
   const filled = new Uint8Array(nR);
@@ -510,7 +513,7 @@ export function codeStatus(an, paint, palette) {
       const p = i * 4;
       if (paint[p + 3] > 0) {
         painted++;
-        const ci = colorIndex.get(hexOf(p));
+        const ci = hand && hand[i] ? undefined : colorIndex.get(hexOf(p));
         if (ci !== undefined) votes.set(ci, (votes.get(ci) || 0) + 1);
       }
     }
@@ -518,7 +521,7 @@ export function codeStatus(an, paint, palette) {
       // tiny shape: check its seed pixel
       const p = R.seed * 4;
       inside = 1;
-      if (paint[p + 3] > 0) { painted = 1; const ci = colorIndex.get(hexOf(p)); if (ci !== undefined) votes.set(ci, 1); }
+      if (paint[p + 3] > 0) { painted = 1; const ci = hand && hand[R.seed] ? undefined : colorIndex.get(hexOf(p)); if (ci !== undefined) votes.set(ci, 1); }
     }
     filled[r] = painted / inside >= 0.5 ? 1 : 0;
     let best = -1, bc = 0;

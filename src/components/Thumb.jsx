@@ -33,7 +33,7 @@ export default function Thumb({ book, page, progressThumb, className = '' }) {
 
   return (
     <div ref={ref} className={`thumb ${className}`}>
-      {url ? <img src={url} alt={`Page ${page}`} draggable={false} /> : <div className={`thumb-ph ${failed ? 'failed' : ''}`}>{failed ? '!' : ''}</div>}
+      {url ? <img src={url} alt={`Page ${page}`} draggable={false} /> : <div className={`thumb-ph ${failed ? 'failed' : visible ? 'busy' : ''}`}>{failed ? '!' : ''}</div>}
     </div>
   );
 }

@@ -20,7 +20,9 @@ export default defineConfig({
     react(),
     versionFile,
     VitePWA({
-      registerType: 'autoUpdate',
+      // A new version downloads in the background and waits; main.jsx starts it
+      // when nobody is coloring. (Until then the files in use stay available.)
+      registerType: 'prompt',
       injectRegister: false,
       includeAssets: ['icon.svg', 'apple-touch-icon.png'],
       manifest: {

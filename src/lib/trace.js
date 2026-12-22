@@ -103,3 +103,11 @@ export async function warmPage(bookId, n, pageData, { threshold, gap }, spot = n
   });
   await dbPut('thumbs', cacheKey(bookId, n), { sig: sigOf(W, H, threshold, gap), crop: r.crop, trace: r.trace, spots });
 }
+
+/** Same, before the page is rendered: a clean page kept at this detail (long edge). */
+export async function hasCleanAlready(bookId, n, quality, threshold, gap) {
+  const cached = await dbGet('thumbs', cacheKey(bookId, n)).catch(() => null);
+  const [ver, size, t, g] = (cached?.sig || '').split(':');
+  if (!cached?.trace || ver !== `${REDRAW_VERSION}.${SPOT_VERSION}` || t !== String(threshold) || g !== String(gap)) return false;
+  return Math.abs(Math.max(...size.split('x').map(Number)) - quality) <= 2;
+}

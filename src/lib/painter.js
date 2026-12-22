@@ -13,6 +13,10 @@ const UNDO_BYTES = 220 * 1024 * 1024;
 const RETYPE_FONT = 'Arial, Helvetica, "Liberation Sans", sans-serif';
 const TAP_SLOP = 12;          // px a finger may move and still count as a tap
 const GESTURE_TAP_MS = 350;   // two/three-finger tap window
+const PEN_SLOP = 18;          // same, for a pencil (its tip skids a little on glass)
+const PALM_PX = 48;           // a touch this wide is a hand, not a fingertip (pencil users)
+const PALM_AFTER_MS = 400;    // touches this soon after the pencil are the hand holding it
+const PEN_IDLE_MS = 120000;   // pencil unused this long: fingers draw again
 const FILL_ANIM_MAX = 4e6;    // shapes bigger than this (bounding box, px) fill at once
 
 /**
@@ -153,7 +157,17 @@ export class Painter {
     cancelAnimationFrame(this.outlineRaf);
     clearTimeout(this.inkTimer);
     this.inkGeo = null;
-    if (this.inkCanvas) { this.inkCanvas.width = this.inkCanvas.height = 0; }
+    for (const t of [this.grainTimer, this.hintTimer, this.glideTimer]) clearTimeout(t);
+    if (this._grainUrl) URL.revokeObjectURL(this._grainUrl);
+    // Page-size canvases are big (tens of MB each) and iPad only gives them
+    // back when it gets around to it; several pages in a row could run out.
+    this.W = 0;
+    this.pageToken = (this.pageToken || 0) + 1; // a page still being prepared stops here
+    for (const cv of [this.inkCanvas, this.colorCanvas, this.lineCanvas, this.smoothCanvas, this.bareCanvas, this.outlineCanvas, this.solidsCanvas,
+      this.focusCanvas, this.hintCanvas, this.keyCanvas, this.lineOnly, this.coverC, this._clipTmp, this._grainMask, this.basePaint, this.fin?.print]) {
+      if (cv) cv.width = cv.height = 0;
+    }
+    for (const k of ['pageData', 'lineData', 'gray', 'cleanGray', 'printGray', 'keepMap', 'barrier', 'part', 'analysis', 'hand']) this[k] = null;
     window.removeEventListener('keydown', this.keyDown);
     this.undoStack = [];
     this.redoStack = [];
@@ -367,6 +381,7 @@ export class Painter {
   updateLines() {
     // While the page is being read, the lines are drawn once at the end
     // (each pass draws the whole page; several in a row added seconds).
+    if (!this.W) return; // the page was left
     if (this.holdLines) { this.linesPending = true; return; }
     this.drawLines();
     this.drawSolids();
@@ -691,15 +706,18 @@ export class Painter {
   }
 
   /** The paint changed: the ink over it is redrawn to match. */
-  paintChanged() {
+  paintChanged(rect = null) {
     this.coverDirty = true;
     this.paintVer++;
     this.scheduleGrainMask();
     if (!this.coverOn()) return;
-    this.outlineDirty = true;
-    cancelAnimationFrame(this.outlineRaf);
-    this.outlineRaf = requestAnimationFrame(() => { if (this.outlineDirty) this.drawOutline(); });
-    this.requestInk();
+    // (with every line kept, the lines don't depend on the paint)
+    if (this.settings.keepLines === false) {
+      this.outlineDirty = true;
+      cancelAnimationFrame(this.outlineRaf);
+      this.outlineRaf = requestAnimationFrame(() => { if (this.outlineDirty) this.drawOutline(); });
+    }
+    this.requestInk(rect);
   }
 
   /**
@@ -2042,8 +2060,14 @@ export class Painter {
   }
 
   /** Redraw the ink soon, for the same view (something on the page changed). */
-  requestInk() {
+  requestInk(rect = null) {
     if (!this.inkCanvas) return;
+    // rect: only this part of the page changed, so only it is redrawn
+    if (!rect) this.inkRect = 'all';
+    else if (this.inkRect !== 'all') {
+      const q = this.inkRect, b = { x0: rect.x, y0: rect.y, x1: rect.x + rect.w, y1: rect.y + rect.h };
+      this.inkRect = q ? { x0: Math.min(q.x0, b.x0), y0: Math.min(q.y0, b.y0), x1: Math.max(q.x1, b.x1), y1: Math.max(q.y1, b.y1) } : b;
+    }
     cancelAnimationFrame(this.inkRaf);
     this.inkRaf = requestAnimationFrame(() => this.drawInkNow());
   }
@@ -2120,12 +2144,30 @@ export class Painter {
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (r.width * r.height * dpr * dpr > 9e6) dpr = Math.sqrt(9e6 / (r.width * r.height));
     const cw = Math.round(r.width * dpr), ch = Math.round(r.height * dpr);
-    if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+    const { x, y, s } = this.view;
+    let part = this.inkRect && this.inkRect !== 'all' && this.settings.keepLines !== false ? this.inkRect : null;
+    this.inkRect = null;
+    const xf = this.inkXf;
+    if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; part = null; }
+    if (this.locked || !this.coverOn() || !xf || xf.dpr !== dpr || xf.x !== x || xf.y !== y || xf.s !== s || !this.viewport.classList.contains('inked')) part = null;
     const g = this.inkShapes();
     const ctx = cv.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (part) {
+      const px0 = Math.max(0, Math.floor(dpr * (x + part.x0 * s)) - 2), py0 = Math.max(0, Math.floor(dpr * (y + part.y0 * s)) - 2);
+      const px1 = Math.min(cw, Math.ceil(dpr * (x + part.x1 * s)) + 2), py1 = Math.min(ch, Math.ceil(dpr * (y + part.y1 * s)) + 2);
+      if (px1 <= px0 || py1 <= py0) return; // off screen
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(px0, py0, px1 - px0, py1 - py0);
+      ctx.clip();
+      try {
+        ctx.clearRect(px0, py0, px1 - px0, py1 - py0);
+        this.drawCoveredInk(ctx, g, dpr, { x0: (px0 / dpr - x) / s, y0: (py0 / dpr - y) / s, x1: (px1 / dpr - x) / s, y1: (py1 / dpr - y) / s });
+      } finally { ctx.restore(); }
+      return;
+    }
     ctx.clearRect(0, 0, cw, ch);
-    const { x, y, s } = this.view;
     const k = this.settings.lineStrength / 2.2;
     const tone = (a) => { const v = Math.max(0, Math.min(200, Math.round(255 - a * k))); return `rgb(${v},${v},${v})`; };
     if (this.locked) {
@@ -2146,18 +2188,25 @@ export class Painter {
       this.viewport.classList.add('inked');
       return;
     }
+    this.inkXf = { dpr, x, y, s };
+    this.drawCoveredInk(ctx, g, dpr, { x0: -x / s, y0: -y / s, x1: (r.width - x) / s, y1: (r.height - y) / s });
+    this.viewport.classList.add('inked');
+  }
+
+  /** The page's sharp lines and numbers within vis (page coordinates), for coloring. */
+  drawCoveredInk(ctx, g, dpr, vis) {
+    const { x, y, s } = this.view;
+    const k = this.settings.lineStrength / 2.2;
+    const tone = (a) => { const v = Math.max(0, Math.min(200, Math.round(255 - a * k))); return `rgb(${v},${v},${v})`; };
     ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * y);
-    const vis = { x0: -x / s, y0: -y / s, x1: (r.width - x) / s, y1: (r.height - y) / s };
     const hide = this.focusHide, hideRegion = this.focusHideRegion;
     const marks = hide || hideRegion
       ? g.marks.filter((m) => !(hide && hide[m.pixel]) && !(hideRegion && m.region >= 0 && hideRegion[m.region]))
       : g.marks;
     const sharp = hideRegion ? g.sharp.filter((m) => !hideRegion[m.region]) : g.sharp;
     const retyped = hideRegion ? (this.retyped || []).filter((t) => !hideRegion[t.region]) : this.retyped;
-    this.inkXf = { dpr, x, y, s };
     if (this.coverOn()) {
-      // colored shapes cover their numbers; each line stays until both
-      // shapes it divides are colored
+      // colored shapes cover their numbers; the lines stay
       drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
       ctx.globalCompositeOperation = 'destination-out';
       ctx.imageSmoothingEnabled = true;
@@ -2170,7 +2219,6 @@ export class Painter {
       drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
         markTone: tone(245), lineTone: tone(235) });
     }
-    this.viewport.classList.add('inked');
   }
 
   // ---------------------------------------------------------------- view
@@ -2307,6 +2355,7 @@ export class Painter {
     // Buttons and banners layered over the canvas handle their own taps.
     if (e.target !== this.viewport && !this.stage.contains(e.target)) return;
     e.preventDefault();
+    if (e.pointerType === 'touch' && this.isPalm(e)) return;
     this.vrect = this.viewport.getBoundingClientRect();
     try { this.viewport.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
@@ -2326,16 +2375,18 @@ export class Painter {
     }
     if (e.pointerType === 'pen') {
       // Apple Pencil: from now on the pencil draws and fingers only move
-      // the page, so a hand resting on the screen doesn't color.
+      // the page, so a hand resting on the screen doesn't color. Whatever a
+      // hand had started (a pinch, a pan, a stroke, a tap) gives way to it.
       this.penSeen = true;
-      if (this.action && this.pointers.get(this.action.id)?.type === 'touch') {
-        if (this.action.type === 'stroke') this.cancelStroke();
-        this.action = null;
-      }
-      if (this.gesture?.type === 'pan' && this.pointers.get(this.gesture.id)?.type === 'touch') this.gesture = null;
+      this.penDown = e.pointerId;
+      this.penAt = performance.now();
+      if (this.action?.type === 'stroke' && this.pointers.get(this.action.id)?.type === 'touch') this.cancelStroke();
+      if (this.action && this.pointers.get(this.action.id)?.type === 'touch') this.action = null;
+      this.gesture = null;
+      for (const [id, q] of [...this.pointers]) if (q.type === 'touch') this.pointers.delete(id);
     }
     if (this.gesture || this.action) return;
-    if (e.pointerType === 'touch' && this.penSeen && this.mode === 'brush') {
+    if (e.pointerType === 'touch' && this.penRecent() && this.mode === 'brush') {
       this.gesture = { type: 'pan', id: e.pointerId, sx: e.clientX, sy: e.clientY, v: { ...this.view } };
       return;
     }
@@ -2345,8 +2396,20 @@ export class Painter {
     }
     const [ix, iy] = this.toImage(e.clientX, e.clientY);
     if (this.mode === 'brush' && !this.locked) { this.beginStroke(e, ix, iy); return; }
-    this.action = { id: e.pointerId, cx: e.clientX, cy: e.clientY, ix, iy, v: { ...this.view } };
+    this.action = { id: e.pointerId, cx: e.clientX, cy: e.clientY, ix, iy, v: { ...this.view }, t0: performance.now(), slop: e.pointerType === 'pen' ? PEN_SLOP : TAP_SLOP, touch: e.pointerType === 'touch' };
   }
+
+  /** Is the pencil in use (seen in the last couple of minutes)? */
+  penRecent() { return !!this.penSeen && performance.now() - this.penAt < PEN_IDLE_MS; }
+
+  /** A touch that's the hand holding the pencil: ignored altogether. */
+  isPalm(e) {
+    if (!this.penRecent()) return false;
+    return this.penDown != null || performance.now() - this.penAt < PALM_AFTER_MS || Math.max(e.width || 0, e.height || 0) > PALM_PX;
+  }
+
+  /** Something is touching the page: heavy work waits. */
+  busy() { return this.pointers.size > 0 || !!this.action; }
 
   onMove(e) {
     const p = this.pointers.get(e.pointerId);
@@ -2368,12 +2431,12 @@ export class Painter {
       const list = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
       for (const ev of (list.length ? list : [e])) {
         const [ix, iy] = this.toImage(ev.clientX, ev.clientY);
-        this.strokeTo(ix, iy, ev.pressure || 0.5);
+        this.strokeTo(ix, iy, a.pen ? ev.pressure : ev.pressure || 0.5);
       }
       this.schedule();
       return;
     }
-    if (Math.hypot(e.clientX - a.cx, e.clientY - a.cy) > TAP_SLOP) {
+    if (Math.hypot(e.clientX - a.cx, e.clientY - a.cy) > a.slop) {
       // It's a drag, not a tap: move the page from where the finger started.
       this.action = null;
       this.gesture = { type: 'pan', id: e.pointerId, sx: a.cx, sy: a.cy, v: a.v };
@@ -2383,6 +2446,7 @@ export class Painter {
 
   onUp(e, cancelled) {
     this.pointers.delete(e.pointerId);
+    if (e.pointerId === this.penDown) { this.penDown = null; this.penAt = performance.now(); }
     const g = this.gesture;
     if (g) {
       if (g.type === 'pinch' && g.ids.includes(e.pointerId)) {
@@ -2402,12 +2466,15 @@ export class Painter {
     if (!a || a.id !== e.pointerId) return;
     if (a.type === 'stroke') {
       if (cancelled) { this.cancelStroke(); return; }
+      this.endStroke();
       this.flush();
       this.commitStroke();
       return;
     }
     this.action = null;
     if (cancelled || this.locked) return;
+    // with the pencil in use, a touch that rests a while is a hand, not a tap
+    if (a.touch && this.penRecent() && performance.now() - a.t0 > 450) return;
     this.doFill(a.ix, a.iy);
   }
 
@@ -2443,38 +2510,72 @@ export class Painter {
     // down like the real thing (see media.js) instead of solid paint.
     const media = this.free && this.medium ? this.medium : null;
     this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media ? new WetStroke(media) : null, layer };
-    this.strokeTo(ix, iy, e.pressure || 0.5);
+    this.strokeTo(ix, iy, this.action.pen ? e.pressure : e.pressure || 0.5);
     this.schedule();
   }
 
+  /**
+   * Carry the stroke on to (x1, y1). Drawn as a curve through the middles
+   * of the points, so a quick stroke comes out round, not in straight bits;
+   * the last half step is drawn by endStroke().
+   */
   strokeTo(x1, y1, pressure) {
     const a = this.action;
-    const { x: x0, y: y0 } = a.last;
-    const w = Math.max(2, (a.size || this.brushSize) * (a.pen ? 0.35 + 0.65 * Math.min(1, pressure) : 1));
+    const p0 = a.last, first = !a.mid;
+    if (!first && Math.hypot(x1 - p0.x, y1 - p0.y) < 0.35) return; // hasn't really moved
+    // pressure eased a little, so the width doesn't jump
+    const pr = Math.min(1, Math.max(0, pressure));
+    a.pr = first ? pr : a.pr * 0.55 + pr * 0.45;
+    const from = a.mid || { x: x1, y: y1 };
+    const to = first ? from : { x: (p0.x + x1) / 2, y: (p0.y + y1) / 2 };
+    this.strokeSeg(from, p0, to);
+    a.last = { x: x1, y: y1 };
+    a.mid = to;
+  }
+
+  /** Finish the curve at the last point touched. */
+  endStroke() {
+    const a = this.action;
+    if (a?.mid && a.last) this.strokeSeg(a.mid, a.mid, a.last);
+  }
+
+  /** Lay the stroke down along the curve from p0 to p2 (c: its control point). */
+  strokeSeg(p0, c, p2) {
+    const a = this.action;
+    const w = Math.max(2, (a.size || this.brushSize) * (a.pen ? 0.35 + 0.65 * a.pr : 1));
     const ctx = this.sctx;
-    ctx.fillStyle = ctx.strokeStyle = this.color;
     if (a.media) {
       // the stroke's paint is kept in a.wet: going back over a spot adds a layer
-      a.wet.seg(x0, y0, x1, y1, w, strokeLevel(a.media, pressure, a.pen), this.W, this.H);
-    } else if (x0 === x1 && y0 === y1) {
-      ctx.beginPath();
-      ctx.arc(x0, y0, w / 2, 0, Math.PI * 2);
-      ctx.fill();
+      const level = strokeLevel(a.media, a.pr, a.pen);
+      const len = Math.hypot(c.x - p0.x, c.y - p0.y) + Math.hypot(p2.x - c.x, p2.y - c.y);
+      const n = Math.max(1, Math.min(8, Math.round(len / Math.max(3, w * 0.4))));
+      let px = p0.x, py = p0.y;
+      for (let k = 1; k <= n; k++) {
+        const t = k / n, u = 1 - t;
+        const x = u * u * p0.x + 2 * u * t * c.x + t * t * p2.x, y = u * u * p0.y + 2 * u * t * c.y + t * t * p2.y;
+        a.wet.seg(px, py, x, y, w, level, this.W, this.H);
+        px = x; py = y;
+      }
     } else {
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = w;
+      ctx.fillStyle = ctx.strokeStyle = this.color;
       ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.lineTo(x1, y1);
-      ctx.stroke();
+      if (p0.x === p2.x && p0.y === p2.y) {
+        ctx.arc(p0.x, p0.y, w / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = w;
+        ctx.moveTo(p0.x, p0.y);
+        ctx.quadraticCurveTo(c.x, c.y, p2.x, p2.y);
+        ctx.stroke();
+      }
     }
-    ctx.globalCompositeOperation = 'source-over';
-    a.last = { x: x1, y: y1 };
     const r = w / 2 + 2 + (a.media ? (a.size || this.brushSize) * (MEDIA[a.media]?.bleed || 0) * 1.6 : 0);
-    const rect = { x0: Math.min(x0, x1) - r, y0: Math.min(y0, y1) - r, x1: Math.max(x0, x1) + r, y1: Math.max(y0, y1) + r };
-    this.dirty = this.dirty ? { x0: Math.min(this.dirty.x0, rect.x0), y0: Math.min(this.dirty.y0, rect.y0), x1: Math.max(this.dirty.x1, rect.x1), y1: Math.max(this.dirty.y1, rect.y1) } : rect;
-    a.bbox = a.bbox ? { x0: Math.min(a.bbox.x0, rect.x0), y0: Math.min(a.bbox.y0, rect.y0), x1: Math.max(a.bbox.x1, rect.x1), y1: Math.max(a.bbox.y1, rect.y1) } : rect;
+    const rect = { x0: Math.min(p0.x, c.x, p2.x) - r, y0: Math.min(p0.y, c.y, p2.y) - r, x1: Math.max(p0.x, c.x, p2.x) + r, y1: Math.max(p0.y, c.y, p2.y) + r };
+    const join = (b) => (b ? { x0: Math.min(b.x0, rect.x0), y0: Math.min(b.y0, rect.y0), x1: Math.max(b.x1, rect.x1), y1: Math.max(b.y1, rect.y1) } : { ...rect });
+    this.dirty = join(this.dirty);
+    a.bbox = join(a.bbox);
   }
 
   clampRect(r) {
@@ -2553,22 +2654,25 @@ export class Painter {
       const out = new ImageData(new Uint8ClampedArray(before.data), r.w, r.h);
       const d = out.data;
       const [cr, cg, cb] = hexToRgb(this.color);
-      const h = this.hand || (this.hand = new Uint8Array(W * this.H));
+      const mark = new Uint8Array(r.w * r.h);
       let any = false;
-      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
-        const o = (y * r.w + x) * 4, al = sd[o + 3];
+      for (let i = 0, o = 0; i < mark.length; i++, o += 4) {
+        const al = sd[o + 3];
         if (!al) continue;
-        // soft edge: blend with what was there
-        const t = al / 255, ba = d[o + 3] / 255;
-        const br = d[o] * ba + 255 * (1 - ba), bgc = d[o + 1] * ba + 255 * (1 - ba), bb = d[o + 2] * ba + 255 * (1 - ba);
-        d[o] = Math.round(cr * t + br * (1 - t)); d[o + 1] = Math.round(cg * t + bgc * (1 - t)); d[o + 2] = Math.round(cb * t + bb * (1 - t));
-        d[o + 3] = 255;
-        if (al >= 40) { h[(r.y + y) * W + r.x + x] = 1; any = true; }
+        const t = al / 255, ba = d[o + 3] / 255, oa = t + ba * (1 - t);
+        // soft edge over what was there (still soft on bare paper, so a
+        // fill put under it later shows no pale rim)
+        for (const [k, c] of [[0, cr], [1, cg], [2, cb]]) d[o + k] = Math.round((c * t + d[o + k] * ba * (1 - t)) / oa);
+        d[o + 3] = Math.round(oa * 255);
+        if (al >= 40) { mark[i] = 1; any = true; }
       }
       if (!any) return;
       this.cctx.putImageData(out, r.x, r.y);
-      this.pushUndo({ ...r, before });
-      this.paintChanged();
+      // the undo step first: it keeps the hand marks as they were before
+      this.pushUndo({ ...r, before }, out, mark);
+      const h = this.hand || (this.hand = new Uint8Array(W * this.H));
+      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (mark[y * r.w + x]) h[(r.y + y) * W + r.x + x] = 1;
+      this.paintChanged(r);
       this.cb.onChange?.();
       return;
     }
@@ -2715,7 +2819,7 @@ export class Painter {
       this.cctx.clearRect(r.x, r.y, r.w, r.h);
       this.cctx.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
       this.sctx.clearRect(r.x, r.y, r.w, r.h);
-      this.paintChanged();
+      this.paintChanged(r);
     }
   }
 
@@ -2832,7 +2936,12 @@ export class Painter {
           const o = ((m.y - y0 + yy) * bw + (m.x - x0 + xx)) * 4;
           const gi = (m.y + yy) * this.W + m.x + xx;
           if (hand && hand[gi]) {
-            if (rgb) continue;
+            if (rgb) {
+              // the brushed color's soft edge: this color goes in under it
+              const al = d[o + 3] / 255;
+              if (al < 1) { for (let k = 0; k < 3; k++) d[o + k] = Math.round(d[o + k] * al + rgb[k] * (1 - al)); d[o + 3] = 255; }
+              continue;
+            }
             if (!(d[o] === kr && d[o + 1] === kg && d[o + 2] === kb)) continue;
             unmark.push(gi);
           }
@@ -2844,7 +2953,7 @@ export class Painter {
         }
       }
     }
-    this.pushUndo({ x: x0, y: y0, w: bw, h: bh, before });
+    this.pushUndo({ x: x0, y: y0, w: bw, h: bh, before }, after);
     for (const gi of unmark) hand[gi] = 0;
     const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (rgb && from && bw * bh <= FILL_ANIM_MAX && !still) {
@@ -2913,7 +3022,7 @@ export class Painter {
     this.cctx.putImageData(a.after, a.x0, a.y0);
     a.img.width = a.img.height = 0;
     if (a.mask) a.mask.width = a.mask.height = 0;
-    this.paintChanged();
+    this.paintChanged({ x: a.x0, y: a.y0, w: a.after.width, h: a.after.height });
   }
 
   /**
@@ -3183,7 +3292,7 @@ export class Painter {
     if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     const before = this.cctx.getImageData(0, 0, this.W, this.H);
     this.cctx.clearRect(0, 0, this.W, this.H);
-    this.pushUndo({ x: 0, y: 0, w: this.W, h: this.H, before });
+    this.pushUndo({ x: 0, y: 0, w: this.W, h: this.H, before }, new ImageData(this.W, this.H), this.hand);
     this.hand = null;
     this.paintChanged();
     this.cb.onChange?.();
@@ -3251,13 +3360,39 @@ export class Painter {
 
   // ---------------------------------------------------------------- history
 
-  pushUndo(entry) {
-    if (entry.hand === undefined) entry.hand = this.handRect(entry);
-    this.undoStack.push(entry);
+  /**
+   * One undo step: the paint as it was over a rectangle. after (the paint
+   * now) lets it keep only the parts that changed, so a long thin stroke
+   * takes a little memory instead of a whole page of it. mark: pixels whose
+   * hand marks change (kept even where the color stays the same).
+   */
+  pushUndo(entry, after = null, mark = null) {
+    const tiles = after ? this.changedTiles(entry, after, mark) : [{ ...entry, hand: this.handRect(entry) }];
+    if (!tiles.length) return;
+    this.undoStack.push({ tiles, bytes: tiles.reduce((n, t) => n + t.before.data.length, 0) });
     this.redoStack = [];
-    let total = this.undoStack.reduce((n, e) => n + e.before.data.length, 0);
-    while (total > UNDO_BYTES && this.undoStack.length > 1) total -= this.undoStack.shift().before.data.length;
+    let total = this.undoStack.reduce((n, e) => n + e.bytes, 0);
+    while (total > UNDO_BYTES && this.undoStack.length > 1) total -= this.undoStack.shift().bytes;
     this.emitHistory();
+  }
+
+  changedTiles({ x, y, w, h, before }, after, mark) {
+    const T = 128, out = [];
+    const A = new Uint32Array(before.data.buffer), B = new Uint32Array(after.data.buffer);
+    for (let ty = 0; ty < h; ty += T) for (let tx = 0; tx < w; tx += T) {
+      const tw = Math.min(T, w - tx), th = Math.min(T, h - ty);
+      let diff = false;
+      for (let yy = ty; yy < ty + th && !diff; yy++) {
+        for (let i = yy * w + tx, e = i + tw; i < e; i++) if (A[i] !== B[i] || (mark && mark[i])) { diff = true; break; }
+      }
+      if (!diff) continue;
+      const img = new ImageData(tw, th), D = new Uint32Array(img.data.buffer);
+      for (let yy = 0; yy < th; yy++) D.set(A.subarray((ty + yy) * w + tx, (ty + yy) * w + tx + tw), yy * tw);
+      const t = { x: x + tx, y: y + ty, w: tw, h: th, before: img };
+      t.hand = this.handRect(t);
+      out.push(t);
+    }
+    return out;
   }
 
   swap(from, to) {
@@ -3265,13 +3400,16 @@ export class Painter {
     if (this.locked) return false;
     const e = from.pop();
     if (!e) return false;
-    const cur = this.cctx.getImageData(e.x, e.y, e.w, e.h);
-    const curHand = this.handRect(e);
-    this.cctx.putImageData(e.before, e.x, e.y);
-    this.putHandRect(e, e.hand);
-    to.push({ ...e, before: cur, hand: curHand });
+    const tiles = e.tiles.map((t) => {
+      const cur = { x: t.x, y: t.y, w: t.w, h: t.h, before: this.cctx.getImageData(t.x, t.y, t.w, t.h), hand: this.handRect(t) };
+      this.cctx.putImageData(t.before, t.x, t.y);
+      this.putHandRect(t, t.hand);
+      return cur;
+    });
+    to.push({ tiles, bytes: e.bytes });
     this.emitHistory();
-    this.paintChanged();
+    const x0 = Math.min(...tiles.map((t) => t.x)), y0 = Math.min(...tiles.map((t) => t.y));
+    this.paintChanged({ x: x0, y: y0, w: Math.max(...tiles.map((t) => t.x + t.w)) - x0, h: Math.max(...tiles.map((t) => t.y + t.h)) - y0 });
     this.cb.onChange?.();
     return true;
   }

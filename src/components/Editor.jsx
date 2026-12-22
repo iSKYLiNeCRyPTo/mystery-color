@@ -5,7 +5,8 @@ import { loadPageCanvas, pageKey, kidKey, hiResSampler, stepPage, isColoringPage
 import ColorPicker, { STARTER_COLORS } from './ColorPicker.jsx';
 import { PATTERNS } from '../lib/media.js';
 import { analyzePage, codeStatus, confidentGlyphs, readWithKey } from '../lib/codes.js';
-import { preparePage, warmPage } from '../lib/trace.js';
+import { preparePage, warmPage, hasCleanAlready } from '../lib/trace.js';
+import { trackSave } from '../lib/saves.js';
 import { spotMarks } from '../lib/spot.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
@@ -102,6 +103,7 @@ export default function Editor({ bookId, page }) {
   const colorRef2 = useRef('#c0392b');
   const analysisToken = useRef(0);
   const savingRef = useRef(null);
+  const dirtyAt = useRef(0); // when the oldest unsaved change was made
   const reloadTimer = useRef(0);
 
   const [book, setBook] = useState(null);
@@ -128,6 +130,7 @@ export default function Editor({ bookId, page }) {
   const [smoothing, setSmoothing] = useState(false);
   const [artist, setArtistState] = useState(null); // who's coloring (each has their own progress on a page)
   const artistRef = useRef(null);
+  const comingKid = useRef(null);
   const [showPicker, setShowPicker] = useState(false); // coloring books: the box of colors
   const [cheer, setCheer] = useState(false); // confetti after "I'm done!"
   const [kidAsk, setKidAsk] = useState(null);      // { pct: { name: share colored } } while asking who's coloring
@@ -166,7 +169,7 @@ export default function Editor({ bookId, page }) {
     if (p.analysis) {
       const pal = paletteRef.current;
       const prev = statusRef.current;
-      const st = codeStatus(p.analysis, data, pal);
+      const st = codeStatus(p.analysis, data, pal, p.hand);
       statusRef.current = st;
       applyFocus();
       const remaining = {};
@@ -201,6 +204,8 @@ export default function Editor({ bookId, page }) {
     clearTimeout(saveTimer.current);
     if (!p || !key || !dirtyRef.current || !p.W) return;
     dirtyRef.current = false;
+    dirtyAt.current = 0;
+    const before = savingRef.current; // saves land in the order they were made
     setSaveState('saving');
     // Paint is always saved at the full page's size (a clean page is a crop of it).
     const record = { w: p.fullW || p.W, h: p.fullH || p.H, hand: p.handData(), palette: paletteRef.current, progress: pctRef.current, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
@@ -211,26 +216,37 @@ export default function Editor({ bookId, page }) {
     const artP = pctRef.current >= DONE_AT || p.locked ? p.artBlob() : Promise.resolve(null);
     const done = (async () => {
       try {
-        const [blob, thumb, art] = await Promise.all([paintP, thumbP, artP]);
+        const [blob, thumb, art] = await Promise.all([paintP, thumbP, artP, before]);
         await dbPut('progress', key, { ...record, blob, thumb, art });
         setSaveState(dirtyRef.current ? 'unsaved' : 'saved');
       } catch (e) {
         console.error(e);
         dirtyRef.current = true;
         setSaveState('error');
+        clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(() => saveNow(), 10000); // try again
       }
     })();
     savingRef.current = done;
+    trackSave(done);
     await done;
   }, []);
 
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
     setSaveState('unsaved');
-    clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(saveNow, 1500);
-    clearTimeout(progressTimer.current);
-    progressTimer.current = setTimeout(() => measure(true), 400);
+    // Counting and saving go over the whole page, so they wait for a pause
+    // (never in the middle of a stroke). Saved after 4 quiet seconds, or
+    // every 15 while coloring nonstop, and always on leaving the page or app.
+    const now = performance.now();
+    if (!dirtyAt.current) dirtyAt.current = now;
+    const whenIdle = (timer, fn, ms) => {
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => (painterRef.current?.busy() ? whenIdle(timer, fn, 250) : fn()), ms);
+    };
+    whenIdle(saveTimer, saveNow, Math.max(300, Math.min(4000, 15000 - (now - dirtyAt.current))));
+    // brush strokes come in runs: counted once, when the run pauses
+    whenIdle(progressTimer, () => measure(true), painterRef.current?.tool === 'brush' ? 1500 : 500);
   }, [saveNow, measure]);
 
   /** Ask who's coloring this page; resolves with the name picked. */
@@ -395,7 +411,15 @@ export default function Editor({ bookId, page }) {
     // test hook (?debug in the address): lets a test read the page's shapes and codes
     if (new URLSearchParams(window.location.search).has('debug')) { window.__mcPainter = painter; window.__mcPalette = () => paletteRef.current; }
     if (window.location.search.includes('debug')) window.__mc = painter; // for testing
-    const onResize = () => painter.fit();
+    // Turning the iPad fits the page again; a browser bar sliding in or out
+    // (a little taller or shorter) keeps the zoom.
+    let vw = window.innerWidth, vh = window.innerHeight;
+    const onResize = () => {
+      const w = window.innerWidth, h = window.innerHeight;
+      const small = w === vw && Math.abs(h - vh) < 130;
+      vw = w; vh = h;
+      if (small && painter.W) painter.applyView(); else painter.fit();
+    };
     const onHide = () => { if (document.visibilityState === 'hidden') saveNow(); };
     window.addEventListener('resize', onResize);
     document.addEventListener('visibilitychange', onHide);
@@ -440,6 +464,7 @@ export default function Editor({ bookId, page }) {
         const was = artistRef.current || carryKid;
         const carried = was && names.includes(was) ? was : null;
         carryKid = null;
+        comingKid.current = carried; // (so flipping on before this page is up keeps who's coloring)
         const kidP = !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : names.length === 1 ? Promise.resolve(names[0]) : askKid(bookId, page, names);
         setLoading(b.kind === 'pdf' ? 'Rendering page…' : 'Loading photo page…');
         mark('render');
@@ -741,14 +766,17 @@ export default function Editor({ bookId, page }) {
 
   // Once this page is up, get the next page's clean redraw ready in the
   // background, so turning the page is instant.
+  const nearlyDone = pct >= 0.5;
   useEffect(() => {
     const b = book;
     if (loading || !b || b.kind !== 'pdf' || !settings || settings.redraw === false) return;
+    if (!nearlyDone) return; // not until this page is well along: it's seconds of full-speed work
     const next = stepPage(b, page, 1);
     if (!next) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
+        if (await hasCleanAlready(b.id, next, settings.quality, settings.threshold, settings.gap ?? 1) || cancelled) return;
         const canvas = await loadPageCanvas(b, next, settings.quality);
         if (cancelled) { canvas.width = canvas.height = 0; return; }
         const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height);
@@ -760,7 +788,7 @@ export default function Editor({ bookId, page }) {
       }
     }, 4000);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [book, page, loading, settings?.redraw, settings?.quality, settings?.threshold, settings?.gap]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [book, page, loading, nearlyDone, settings?.redraw, settings?.quality, settings?.threshold, settings?.gap]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     colorRef2.current = color;
@@ -1098,7 +1126,7 @@ export default function Editor({ bookId, page }) {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   };
 
-  const goPage = (n) => { saveNow(); carryKid = artistRef.current; go(`/book/${bookId}/page/${n}`); };
+  const goPage = (n) => { saveNow(); carryKid = artistRef.current || comingKid.current; go(`/book/${bookId}/page/${n}`); };
 
   const free = isFreeBook(book);
   const p = painterRef.current;
@@ -1247,7 +1275,7 @@ export default function Editor({ bookId, page }) {
               <button className={settings.mode !== 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'fill' })} title="Tap a shape to fill it" aria-pressed={settings.mode !== 'brush'}>
                 <Icon.fill width={20} height={20} /><span>Fill</span>
               </button>
-              <button className={settings.mode === 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'brush' })} title="Color by dragging. Snaps to the lines when you lift your finger" aria-pressed={settings.mode === 'brush'}>
+              <button className={settings.mode === 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'brush' })} title="Color freely by dragging, over any lines" aria-pressed={settings.mode === 'brush'}>
                 <Icon.brush width={20} height={20} /><span>Brush</span>
               </button>
             </div>
@@ -1426,7 +1454,7 @@ export default function Editor({ bookId, page }) {
             <button className="pill danger" onClick={startOver}><Icon.trash /> {pct >= DONE_AT || smooth ? 'Start over' : 'Clear page'}</button>
           </div>
           <p className="muted small">
-            Fill mode: tap a shape or its number (Undo takes a color back). Brush mode: drag to color. When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up. Brushed colors stay put, so if a fill spills into the wrong number, brush the right color over that part and later fills leave it alone. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            Fill mode: tap a shape or its number (Undo takes a color back). Brush mode: drag to color{!free && settings.brushLayer !== false ? ', right over the lines and numbers.' : ". When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up."} Brushed colors stay put, so if a fill spills into the wrong number, brush the right color over that part and later fills leave it alone. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
             {free ? 'Coloring book: tap the big color circle or More colors to pick any color; your latest colors stay in the bar.' : <>
             A ✓ on a swatch means every shape with that number is colored. The white swatch at the end is for spots the key leaves out.
             Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.</>}

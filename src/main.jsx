@@ -4,12 +4,27 @@ import App from './App.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import './styles.css';
 import { registerSW } from 'virtual:pwa-register';
+import { savesDone } from './lib/saves.js';
 
 // Look for a new version on start, when the app comes back to the screen and
 // every half hour while it stays open (an installed app is rarely reloaded).
-// The service worker normally swaps versions by itself (the page then reloads;
-// coloring is saved continuously, so nothing is lost). If it hasn't after a
-// while, the app drops it and reloads once, straight from the site.
+// It downloads in the background, then starts once nobody is coloring: right
+// away on the shelves, or when the open page is left (its coloring saved
+// first). If the service worker is stuck, the app drops it and reloads once,
+// straight from the site.
+let waiting = false;
+function whenFree(fn) {
+  if (waiting) return;
+  waiting = true;
+  const go = async () => {
+    await sleep(50); // the page being left hands in its save
+    await savesDone();
+    await fn();
+  };
+  if (/^#\/(book\/[^/]+\/page|photo|drawing)/.test(window.location.hash)) window.addEventListener('hashchange', go, { once: true });
+  else go();
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let checking = false;
 async function checkVersion(reg) {
@@ -21,12 +36,15 @@ async function checkVersion(reg) {
     const { build } = await res.json();
     if (!build || build === __BUILD__) return;
     await reg?.update().catch(() => {});
-    await sleep(20000); // the page reloads by itself if the update goes through
+    await sleep(20000); // time to download; it then starts by itself
+    if (waiting) return;
     const flag = `mc-moved-to-${build}`;
     if (sessionStorage.getItem(flag)) return; // tried once already this session
     sessionStorage.setItem(flag, '1');
-    await reg?.unregister().catch(() => {});
-    window.location.reload();
+    whenFree(async () => {
+      await reg?.unregister().catch(() => {});
+      window.location.reload();
+    });
   } catch {
     // offline or the site is unreachable: try again later
   } finally {
@@ -34,8 +52,13 @@ async function checkVersion(reg) {
   }
 }
 
-registerSW({
+const startNewVersion = registerSW({
   immediate: true,
+  onNeedRefresh: () => whenFree(async () => {
+    await startNewVersion(); // the page reloads as soon as it takes over
+    await sleep(5000);
+    window.location.reload();
+  }),
   onRegisteredSW(swUrl, reg) {
     const check = () => checkVersion(reg);
     check();
