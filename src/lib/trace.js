@@ -50,6 +50,9 @@ async function run(job) {
   return prepare(job);
 }
 
+/** Changes whenever clean pages have to be made again. */
+export const CLEAN_VERSION = `${REDRAW_VERSION}.${SPOT_VERSION}`;
+
 const cacheKey = (bookId, n) => `${bookId}:${n}:lines`;
 const sigOf = (W, H, threshold, gap) => `${REDRAW_VERSION}.${SPOT_VERSION}:${W}x${H}:${threshold}:${gap}`;
 
@@ -71,8 +74,9 @@ export async function preparePage(bookId, n, job, onWork, spot = null) {
   }
   const r = await run(spots?.length ? { ...job, lift: spotMask(spots, job.W, job.H) } : job);
   const rec = { sig, crop: r.crop, trace: r.trace, spots };
-  dbPut('thumbs', key, rec).catch((e) => console.warn('Could not keep the clean page', e));
-  return rec;
+  const saved = dbPut('thumbs', key, rec);
+  saved.catch((e) => console.warn('Could not keep the clean page', e));
+  return { ...rec, saved };
 }
 
 /** Is the clean page for book page n already kept for this page size? */

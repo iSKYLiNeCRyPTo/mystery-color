@@ -506,3 +506,9 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .join-pic.v { flex-direction: column; }
 .join-pic i { display: block; width: 14px; height: 18px; border: 2px solid currentColor; border-radius: 2px; }
 .join-pic.v i { width: 18px; height: 12px; }
+
+/* Get pages ready */
+.notice.prep { position: sticky; top: calc(var(--safe-t) + 60px); z-index: 5; box-shadow: 0 6px 20px rgba(0, 0, 0, .4); }
+.prep-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.prep-text small { color: var(--muted); }
+.prep-text progress { width: 100%; height: 8px; accent-color: var(--accent); }

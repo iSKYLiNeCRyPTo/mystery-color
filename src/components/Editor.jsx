@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
-import { loadPageCanvas, pageKey, kidKey, hiResSampler, stepPage, isColoringPage, isFreeBook } from '../lib/pages.js';
+import { loadPageCanvas, pageKey, kidKey, stepPage, isColoringPage, isFreeBook } from '../lib/pages.js';
 import ColorPicker, { STARTER_COLORS } from './ColorPicker.jsx';
 import { PATTERNS } from '../lib/media.js';
-import { analyzePage, codeStatus, confidentGlyphs, readWithKey } from '../lib/codes.js';
-import { preparePage, warmPage, hasCleanAlready } from '../lib/trace.js';
+import { codeStatus, confidentGlyphs, readWithKey } from '../lib/codes.js';
+import { warmPage, hasCleanAlready } from '../lib/trace.js';
 import { trackSave } from '../lib/saves.js';
-import { spotMarks } from '../lib/spot.js';
-import { readSig, keptRead, keepRead } from '../lib/reads.js';
+import { findNumbersFirst, cleanStep, keyPalette, readNumbers } from '../lib/pageprep.js';
+import { markReady } from '../lib/ready.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes, keyLabelGlyphs } from '../lib/key.js';
@@ -17,7 +17,7 @@ import KeyPicker from './KeyPicker.jsx';
 import SpotsLeft from './SpotsLeft.jsx';
 import AnswerBrowser from './AnswerBrowser.jsx';
 import {
-  detectLegend, paletteFromColors, FALLBACK_PALETTE, blobToCanvas, canvasToBlob, hexToRgb, CODES,
+  detectLegend, blobToCanvas, canvasToBlob, hexToRgb, CODES,
 } from '../lib/imageproc.js';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -63,14 +63,6 @@ async function framed(blob, frame) {
 function textOn(hex) {
   const [r, g, b] = hexToRgb(hex);
   return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#111' : '#fff';
-}
-
-/** Numbers first: find the printed numbers in the sharp print of a book page. */
-async function findNumbersFirst(book, n, W, H) {
-  const sampler = await hiResSampler(book, n, W, H).catch(() => null);
-  if (!sampler) return null;
-  try { return await spotMarks(sampler, W, H); }
-  finally { sampler.release?.(); }
 }
 
 function seenHint() {
@@ -481,10 +473,7 @@ export default function Editor({ bookId, page }) {
         // page first), lines redrawn as even strokes. Worked out once per page.
         // Cover, intro and answer pages are shown exactly as uploaded.
         const asIs = b.kind === 'pdf' && !isColoringPage(b, page);
-        const prepare = s.redraw !== false && !asIs
-          ? (job) => preparePage(bookId, page, job, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); },
-            b.kind === 'pdf' && !isFreeBook(b) ? () => findNumbersFirst(b, page, job.W, job.H) : null)
-          : null;
+        const prepare = cleanStep(b, page, s, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); });
         // A saved image of a page (not a camera photo) is cleaned like a
         // scanned book page.
         const photo = b.kind === 'photos' && !b.photoInfo?.[page]?.digital;
@@ -548,10 +537,8 @@ export default function Editor({ bookId, page }) {
         }
         if (!pal?.length) {
           const key = b.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
-          const read = key.length >= 3 ? [] : findKeyPalette(p.pageData, b.kind === 'photos', b.keyArea).pal;
           if (key.length >= 3) { pal = key; source = 'detected'; }
-          else if (read.length) { pal = read; source = 'detected'; }
-          else { pal = paletteFromColors(FALLBACK_PALETTE); source = 'default'; }
+          else ({ pal, source } = keyPalette(p, b));
         }
         paletteRef.current = pal;
         setPalette(pal);
@@ -835,38 +822,16 @@ export default function Editor({ bookId, page }) {
     statusRef.current = null;
     setCodeInfo(null);
     setReading(true);
-    let sampler = null;
     try {
       // (the key is book:page, with |kid after it when a kid is coloring)
       const pageNo = parseInt(keyRef.current?.split(':')[1], 10);
       mark('analysis');
-      const crop = p.crop;
       let an;
       try {
-        // Numbers printed against a line are read with the lines taken away.
-        let lines = null;
-        try { lines = p.numberLines(); } catch (e) { console.error('Line mask failed', e); }
-        const from = {
-          gray: p.printGray, W: p.W, H: p.H, partition: p.part,
-          codes: paletteRef.current.map((s) => s.code),
-          scale: Math.max(p.fullW || p.W, p.fullH || p.H), keyCut: crop ? 1 : 0.94,
-          lines: lines?.mask, knots: lines?.knots,
-          extra: p.spots,
-        };
-        // Read once per page: opened again, the same reading is used.
-        const sig = readSig(from);
-        an = await keptRead(b.id, pageNo, sig, from);
-        if (token !== analysisToken.current) return;
-        if (!an) {
-          sampler = await hiResSampler(b, pageNo, p.fullW || p.W, p.fullH || p.H).catch(() => null);
-          mark('sampler');
-          if (token !== analysisToken.current) return;
-          // On a cropped page, sharper crops are asked for in full-page coordinates.
-          const hiRes = sampler && crop ? (x, y, w, h) => sampler(x + crop.x, y + crop.y, w, h) : sampler;
-          an = await analyzePage({ ...from, hiRes });
-          // (without the sharper print the reading is a poorer one: not kept)
-          if (token === analysisToken.current && sampler) keepRead(b.id, pageNo, sig, an);
-        }
+        const r = await readNumbers(p, b, pageNo, paletteRef.current.map((x) => x.code), () => token === analysisToken.current);
+        if (!r) return;
+        an = r.an;
+        r.saved.then(() => b.kind === 'pdf' && markReady(b, pageNo, settingsRef.current)).catch((e) => console.warn('Could not keep the numbers read', e));
       } catch (e) { p.updateBarrier(); throw e; }
       mark('analyzed');
       if (token !== analysisToken.current || painterRef.current !== p) return;
@@ -965,7 +930,6 @@ export default function Editor({ bookId, page }) {
       console.error('Reading numbers failed', e);
     } finally {
       p.batchLines?.(false);
-      sampler?.release?.();
       if (token === analysisToken.current) { setReading(false); mark("read"); }
     }
   }, [measure]);

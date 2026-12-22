@@ -1,6 +1,12 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+
+// A fingerprint of the code that reads the numbers: readings kept on the
+// device are used until this changes (not on every new version of the app).
+const READER = createHash('sha1').update(['codes', 'fill', 'imageproc'].map((f) => readFileSync(new URL(`./src/lib/${f}.js`, import.meta.url), 'utf8')).join('')).digest('hex').slice(0, 8);
 
 const BUILD = (process.env.CF_PAGES_COMMIT_SHA || 'dev').slice(0, 7);
 
@@ -74,6 +80,7 @@ export default defineConfig({
   define: {
     // Short id of the build, shown in Settings (Cloudflare Pages sets the commit).
     __BUILD__: JSON.stringify(BUILD),
+    __READER__: JSON.stringify(READER),
   },
   build: {
     target: 'es2020',

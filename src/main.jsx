@@ -12,6 +12,7 @@ import { savesDone } from './lib/saves.js';
 // away on the shelves, or when the open page is left (its coloring saved
 // first). If the service worker is stuck, the app drops it and reloads once,
 // straight from the site.
+const coloring = () => /^#\/(book\/[^/]+\/page|photo|drawing)/.test(window.location.hash);
 let waiting = false;
 function whenFree(fn) {
   if (waiting) return;
@@ -19,9 +20,11 @@ function whenFree(fn) {
   const go = async () => {
     await sleep(50); // the page being left hands in its save
     await savesDone();
+    // (a page may have been opened meanwhile: wait for that one too)
+    if (coloring()) { window.addEventListener('hashchange', go, { once: true }); return; }
     await fn();
   };
-  if (/^#\/(book\/[^/]+\/page|photo|drawing)/.test(window.location.hash)) window.addEventListener('hashchange', go, { once: true });
+  if (coloring()) window.addEventListener('hashchange', go, { once: true });
   else go();
 }
 

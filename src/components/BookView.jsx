@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { dbGet, dbKeys, dbPut, deleteBook, loadSettings } from '../lib/db.js';
 import { DoneChips } from './Library.jsx';
 import { closePdf } from '../lib/pdf.js';
@@ -6,6 +6,8 @@ import { pageKey, splitKey, scanBook, needsScan, difficultyOf, isColoringPage, p
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
+import { notReady, getReady } from '../lib/ready.js';
+import { trackSave } from '../lib/saves.js';
 
 export default function BookView({ bookId }) {
   const [book, setBook] = useState(null);
@@ -52,6 +54,38 @@ export default function BookView({ bookId }) {
     })();
     return () => { alive = false; };
   }, [bookId]);
+
+  // Get pages ready: every page worked out ahead of time (see ready.js).
+  const [ready, setReady] = useState(null); // { todo, total }
+  const [prep, setPrep] = useState(null);   // while it runs: { done, of, left } (left: minutes)
+  const [prepNote, setPrepNote] = useState('');
+  const prepStop = useRef(null);
+  useEffect(() => {
+    let alive = true;
+    if (book && kidSettings && !scan && !needsScan(book)) notReady(book, kidSettings).then((r) => alive && setReady(r)).catch(() => {});
+    else setReady(null);
+    return () => { alive = false; };
+  }, [book, kidSettings, scan]);
+  useEffect(() => () => prepStop.current?.abort(), []); // leaving the book stops it
+  const startPrep = async () => {
+    if (prepStop.current || !ready?.todo.length) return;
+    const stop = new AbortController(), { todo } = ready, t0 = performance.now();
+    prepStop.current = stop;
+    setPrepNote('');
+    setPrep({ done: 0, of: todo.length });
+    const run = getReady(book, kidSettings, todo, (done) => {
+      if (!stop.signal.aborted) setPrep({ done, of: todo.length, left: Math.ceil(((performance.now() - t0) / done) * (todo.length - done) / 60000) });
+    }, stop.signal);
+    trackSave(run); // a new version of the app waits for it
+    const r = await run.catch((e) => { console.error(e); return null; });
+    prepStop.current = null;
+    setPrep(null);
+    setReady(await notReady(book, kidSettings).catch(() => null));
+    setPrepNote(!r ? 'Something went wrong. Tap Get pages ready to carry on.'
+      : r.full ? 'The iPad is out of space for this app, so the rest will be worked out when opened.'
+        : r.failed ? `Done, but ${r.failed} ${r.failed === 1 ? 'page' : 'pages'} couldn't be prepared.`
+          : stop.signal.aborted ? '' : 'All pages are ready.');
+  };
 
   const rename = async () => {
     const name = prompt('Book name', book.name);
@@ -119,7 +153,23 @@ export default function BookView({ bookId }) {
         {book.kind === 'photos' && (
           <button className="pill" onClick={() => go(`/${isFreeBook(book) ? 'drawing' : 'photo'}/${book.id}`)}><Icon.camera /> Add photo page</button>
         )}
+        {!prep && ready?.todo.length > 0 && (
+          <button className="pill" onClick={startPrep} title="Works out every page now, so each one opens quickly. Best while charging.">
+            <Icon.sparkle /> Get pages ready ({ready.todo.length})
+          </button>
+        )}
       </header>
+      {prep && (
+        <div className="notice prep" role="status">
+          <span className="prep-text">
+            <b>Getting pages ready: {prep.done} of {prep.of}</b>
+            <small>{prep.left ? `About ${prep.left} min left. ` : ''}Best while charging. Keep this screen open; opening a page or leaving pauses it.</small>
+            <progress max={prep.of} value={prep.done} />
+          </span>
+          <button className="pill" onClick={() => { prepStop.current?.abort(); setPrep((v) => v && { ...v, stopping: true }); }} disabled={prep.stopping}>{prep.stopping ? 'Stopping…' : 'Stop'}</button>
+        </div>
+      )}
+      {!prep && prepNote && <div className="notice" onClick={() => setPrepNote('')}>{prepNote}</div>}
       {book.pageCount > 0 && !isFreeBook(book) && (
         <div className="tabs small" role="tablist">
           {['all', 'easy', 'medium', 'hard'].map((f) => (
