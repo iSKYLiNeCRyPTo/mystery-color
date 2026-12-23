@@ -14,7 +14,9 @@ const RETYPE_FONT = 'Arial, Helvetica, "Liberation Sans", sans-serif';
 const TAP_SLOP = 12;          // px a finger may move and still count as a tap
 const GESTURE_TAP_MS = 350;   // two/three-finger tap window
 const PEN_SLOP = 18;          // same, for a pencil (its tip skids a little on glass)
-const PALM_PX = 48;           // a touch this wide is a hand, not a fingertip (pencil users)
+const PALM_PX = 80;           // a touch this wide is a hand, not a finger or thumb (pencil users)
+const PEN_LOST_MS = 4000;     // a pencil silent this long has left without saying so
+const TOGETHER_MS = 600;      // fingers landing this close in time belong together
 const PALM_AFTER_MS = 400;    // touches this soon after the pencil are the hand holding it
 const PEN_IDLE_MS = 120000;   // pencil unused this long: fingers draw again
 const FILL_ANIM_MAX = 4e6;    // shapes bigger than this (bounding box, px) fill at once
@@ -103,7 +105,8 @@ export class Painter {
     this.H = 0;
     this.view = { x: 0, y: 0, s: 1 };
     this.fitS = 1;
-    this.pointers = new Map();
+    this.pointers = new Map(); // what's drawing, dragging or zooming
+    this.touches = new Map();  // every finger (or hand) on the page
     this.action = null;
     this.gesture = null;
     this.undoStack = [];
@@ -137,7 +140,7 @@ export class Painter {
       pointermove: (e) => this.onMove(e),
       pointerup: (e) => this.onUp(e, false),
       pointercancel: (e) => this.onUp(e, true),
-      lostpointercapture: (e) => { if (this.pointers.has(e.pointerId)) this.onUp(e, false); },
+      lostpointercapture: (e) => { if (this.pointers.has(e.pointerId) || this.touches.has(e.pointerId)) this.onUp(e, false); },
       wheel: (e) => this.onWheel(e),
       contextmenu: (e) => e.preventDefault(),
       gesturestart: (e) => e.preventDefault(),
@@ -146,10 +149,30 @@ export class Painter {
     for (const [k, fn] of Object.entries(this.handlers)) v.addEventListener(k, fn, { passive: false });
     this.keyDown = (e) => this.onKey(e);
     window.addEventListener('keydown', this.keyDown);
+    // iPad sometimes takes a touch away without saying so (a swipe between
+    // apps, a notification): once the screen reports no fingers left, or the
+    // app is hidden, none may linger, or the next finger would "pinch" with it.
+    this.touchEnd = (e) => {
+      if (e.touches?.length || !this.touches.size) return;
+      const ids = [...this.touches.keys()];
+      setTimeout(() => this.release(ids), 0); // after the touches' own endings
+    };
+    this.onHidden = () => { if (document.visibilityState === 'hidden') this.release([...this.touches.keys()]); };
+    window.addEventListener('touchend', this.touchEnd, { passive: true });
+    window.addEventListener('touchcancel', this.touchEnd, { passive: true });
+    document.addEventListener('visibilitychange', this.onHidden);
+  }
+
+  /** Let go of touches that are no longer there. */
+  release(ids) {
+    for (const id of ids) if (this.touches.has(id)) this.onUp({ pointerId: id }, this.action?.type !== 'stroke');
   }
 
   destroy() {
     this.settle();
+    window.removeEventListener('touchend', this.touchEnd);
+    window.removeEventListener('touchcancel', this.touchEnd);
+    document.removeEventListener('visibilitychange', this.onHidden);
     for (const [k, fn] of Object.entries(this.handlers)) this.viewport.removeEventListener(k, fn);
     for (const c of [this.backup, this.strokeC]) if (c) { c.width = 0; c.height = 0; }
     cancelAnimationFrame(this.raf);
@@ -2289,7 +2312,15 @@ export class Painter {
   }
 
   applyView() {
-    const { x, y, s } = this.view;
+    const s = this.view.s, vw = this.viewport.clientWidth, vh = this.viewport.clientHeight;
+    if (vw && vh && this.W) {
+      // part of the page always stays in sight
+      const w = (this.dispW || this.W) * s, h = (this.dispH || this.H) * s;
+      const mx = Math.min(140, w / 2, vw / 2), my = Math.min(140, h / 2, vh / 2);
+      this.view.x = Math.min(vw - mx, Math.max(mx - w, this.view.x));
+      this.view.y = Math.min(vh - my, Math.max(my - h, this.view.y));
+    }
+    const { x, y } = this.view;
     this.stage.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
     this.cb.onZoom?.(s / this.fitS);
     this.viewMoved();
@@ -2355,24 +2386,42 @@ export class Painter {
     // Buttons and banners layered over the canvas handle their own taps.
     if (e.target !== this.viewport && !this.stage.contains(e.target)) return;
     e.preventDefault();
-    if (e.pointerType === 'touch' && this.isPalm(e)) return;
     this.vrect = this.viewport.getBoundingClientRect();
     try { this.viewport.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+    const p = { x: e.clientX, y: e.clientY, type: e.pointerType };
 
     if (e.pointerType === 'touch') {
-      const touches = [...this.pointers.entries()].filter(([, p]) => p.type === 'touch');
-      if (this.gesture?.type === 'pinch') {
-        this.gesture.fingers = Math.max(this.gesture.fingers, touches.length);
+      // Every touch is kept track of. One that may be the hand holding the
+      // pencil never draws, fills or drags by itself, but two fingers can
+      // always zoom, whatever the pencil just did.
+      const now = performance.now();
+      Object.assign(p, { x0: p.x, y0: p.y, t: now, hand: this.isPalm(e) });
+      const others = [...this.touches.entries()].sort((q, r) => r[1].t - q[1].t);
+      this.touches.set(e.pointerId, p);
+      if (this.penActive()) return;
+      const g = this.gesture?.type === 'pinch' ? this.gesture : null;
+      if (g) {
+        this.pointers.set(e.pointerId, p);
+        // a hand that was resting there isn't one of the two fingers zooming
+        const rest = g.ids.findIndex((id) => { const q = this.touches.get(id); return q && now - q.t > TOGETHER_MS && Math.hypot(q.x - q.x0, q.y - q.y0) < TAP_SLOP; });
+        if (rest >= 0) {
+          this.pointers.delete(g.ids[rest]);
+          this.startPinch(g.ids[1 - rest], e.pointerId);
+        } else g.fingers = Math.max(g.fingers, [...this.pointers.values()].filter((q) => q.type === 'touch').length);
         return;
       }
-      if (touches.length >= 2) {
+      const mate = others.find(([, q]) => !q.hand || now - q.t < TOGETHER_MS);
+      if (mate) {
         this.cancelStroke(); // a started stroke or pending tap becomes part of the gesture
         this.action = null;
-        this.startPinch(touches[0][0], touches[1][0]);
+        this.pointers.set(mate[0], mate[1]);
+        this.pointers.set(e.pointerId, p);
+        this.startPinch(mate[0], e.pointerId);
         return;
       }
+      if (p.hand) return;
     }
+    this.pointers.set(e.pointerId, p);
     if (e.pointerType === 'pen') {
       // Apple Pencil: from now on the pencil draws and fingers only move
       // the page, so a hand resting on the screen doesn't color. Whatever a
@@ -2383,7 +2432,7 @@ export class Painter {
       if (this.action?.type === 'stroke' && this.pointers.get(this.action.id)?.type === 'touch') this.cancelStroke();
       if (this.action && this.pointers.get(this.action.id)?.type === 'touch') this.action = null;
       this.gesture = null;
-      for (const [id, q] of [...this.pointers]) if (q.type === 'touch') this.pointers.delete(id);
+      for (const [id, q] of this.touches) { q.hand = true; this.pointers.delete(id); }
     }
     if (this.gesture || this.action) return;
     if (e.pointerType === 'touch' && this.penRecent() && this.mode === 'brush') {
@@ -2402,17 +2451,28 @@ export class Painter {
   /** Is the pencil in use (seen in the last couple of minutes)? */
   penRecent() { return !!this.penSeen && performance.now() - this.penAt < PEN_IDLE_MS; }
 
-  /** A touch that's the hand holding the pencil: ignored altogether. */
+  /** Is the pencil on the page right now? (Its lifting is sometimes never reported.) */
+  penActive() {
+    if (this.penDown == null) return false;
+    if (performance.now() - this.penAt < PEN_LOST_MS) return true;
+    this.onUp({ pointerId: this.penDown }, this.action?.type !== 'stroke');
+    this.penAt = 0; // long gone: what lands now isn't its hand
+    return false;
+  }
+
+  /** A touch that may be the hand holding the pencil: it does nothing by itself. */
   isPalm(e) {
+    if (this.penActive()) return true;
     if (!this.penRecent()) return false;
-    return this.penDown != null || performance.now() - this.penAt < PALM_AFTER_MS || Math.max(e.width || 0, e.height || 0) > PALM_PX;
+    return performance.now() - this.penAt < PALM_AFTER_MS || Math.max(e.width || 0, e.height || 0) > PALM_PX;
   }
 
   /** Something is touching the page: heavy work waits. */
   busy() { return this.pointers.size > 0 || !!this.action; }
 
   onMove(e) {
-    const p = this.pointers.get(e.pointerId);
+    if (e.pointerId === this.penDown) this.penAt = performance.now();
+    const p = this.pointers.get(e.pointerId) || this.touches.get(e.pointerId);
     if (!p) return;
     p.x = e.clientX;
     p.y = e.clientY;
@@ -2446,17 +2506,25 @@ export class Painter {
 
   onUp(e, cancelled) {
     this.pointers.delete(e.pointerId);
+    this.touches.delete(e.pointerId);
     if (e.pointerId === this.penDown) { this.penDown = null; this.penAt = performance.now(); }
     const g = this.gesture;
     if (g) {
       if (g.type === 'pinch' && g.ids.includes(e.pointerId)) {
         this.gesture = null;
-        if (!cancelled && !g.moved && performance.now() - g.t0 < GESTURE_TAP_MS) {
+        if (!cancelled && !g.moved && !g.wary && performance.now() - g.t0 < GESTURE_TAP_MS) {
           if (g.fingers >= 3) this.redo(); else this.undo();
           this.cb.onGestureTap?.(g.fingers >= 3 ? 'redo' : 'undo');
         }
-        // Fingers left over from a pinch must not turn into a tap.
+        // A finger left over from a pinch must not turn into a tap: it moves
+        // the page, and zooms again when a second finger comes back.
+        const id = g.ids[0] === e.pointerId ? g.ids[1] : g.ids[0], q = this.touches.get(id);
         this.pointers.clear();
+        if (g.moved && q) {
+          this.pointers.set(id, q);
+          q.hand = false;
+          this.gesture = { type: 'pan', id, sx: q.x, sy: q.y, v: { ...this.view } };
+        }
       } else if (g.type === 'pan' && g.id === e.pointerId) {
         this.gesture = null;
       }
@@ -2834,6 +2902,9 @@ export class Painter {
       t0: performance.now(),
       fingers: 2,
       moved: false,
+      // maybe a hand: only a clear pinch counts, and never as an undo tap
+      wary: !!(a.hand || b.hand),
+      p0: [{ x: a.x, y: a.y }, { x: b.x, y: b.y }],
     };
   }
 
@@ -2844,6 +2915,10 @@ export class Painter {
     const r = this.vrect;
     const d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
     const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (g.wary && !g.moved) {
+      const far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) > TAP_SLOP;
+      if (Math.abs(d - g.d0) < 2 * TAP_SLOP && !(far(a, g.p0[0]) && far(b, g.p0[1]))) return;
+    }
     if (Math.abs(d - g.d0) > TAP_SLOP || Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > TAP_SLOP) g.moved = true;
     if (!g.moved) return; // don't jiggle the page during a two-finger tap
     const s = this.clampScale(g.v.s * (d / g.d0));

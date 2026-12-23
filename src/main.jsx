@@ -6,6 +6,10 @@ import './styles.css';
 import { registerSW } from 'virtual:pwa-register';
 import { savesDone } from './lib/saves.js';
 
+// Safari on iPad ignores the page's "no zooming" setting: a pinch that starts
+// on a toolbar would blow up the whole app and leave it stuck like that.
+for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
+
 // Look for a new version on start, when the app comes back to the screen and
 // every half hour while it stays open (an installed app is rarely reloaded).
 // It downloads in the background, then starts once nobody is coloring: right
