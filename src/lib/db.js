@@ -11,29 +11,51 @@ const VERSION = 2;
 // gallery: finished pictures kept when a page is started over
 const STORES = ['books', 'files', 'progress', 'thumbs', 'settings', 'gallery'];
 
-let dbPromise;
+// iPad can drop the connection to the storage while the app is in the
+// background (every read and write then fails, or never answers), so a
+// connection that stops working is replaced and the step tried again.
+let dbPromise = null;
+
+/** p, or an error if it hasn't answered in ms. (A second look after a busy spell: the answer may be waiting.) */
+function answered(p, ms, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => { timer = setTimeout(() => reject(new DOMException(`${what} did not answer`, 'TimeoutError')), 1000); }, ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+function connect() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const s of STORES) {
+        if (!db.objectStoreNames.contains(s)) db.createObjectStore(s);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
 
 function openDb() {
   if (!dbPromise) {
-    dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        for (const s of STORES) {
-          if (!db.objectStoreNames.contains(s)) db.createObjectStore(s);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+    const mine = dbPromise = answered(connect(), 6000, 'Storage').catch(() => answered(connect(), 15000, 'Storage')).then((db) => {
+      const gone = () => { if (dbPromise === mine) dbPromise = null; };
+      db.onclose = gone;
+      db.onversionchange = () => { gone(); db.close(); };
+      return db;
     });
+    mine.catch(() => { if (dbPromise === mine) dbPromise = null; });
   }
   return dbPromise;
 }
 
-async function run(store, mode, fn) {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, mode);
+function attempt(db, store, mode, fn, ms) {
+  let tx;
+  const p = new Promise((resolve, reject) => {
+    tx = db.transaction(store, mode);
     const os = tx.objectStore(store);
     let result;
     const req = fn(os);
@@ -42,6 +64,34 @@ async function run(store, mode, fn) {
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
+  return answered(p, ms, 'Storage').catch((e) => {
+    if (e?.name === 'TimeoutError') try { tx.abort(); } catch { /* already gone */ }
+    throw e;
+  });
+}
+
+// Mistakes of ours, or a full iPad: trying again wouldn't help.
+const FINAL = new Set(['QuotaExceededError', 'DataCloneError', 'DataError', 'ConstraintError', 'NotFoundError']);
+
+async function run(store, mode, fn) {
+  const ms = store === 'files' ? 120000 : 10000; // (whole books take a while)
+  const used = await openDb();
+  try {
+    return await attempt(used, store, mode, fn, ms);
+  } catch (e) {
+    if (FINAL.has(e?.name)) throw e;
+    console.warn('Storage stopped answering; connecting again', e);
+    if (dbPromise && (await dbPromise.catch(() => null)) === used) dbPromise = null;
+    try { used.close(); } catch { /* gone */ }
+    return attempt(await openDb(), store, mode, fn, ms);
+  }
+}
+
+/** Make room when the iPad is full: drop what can be worked out again (pages made ready). */
+export async function freeUpSpace() {
+  const keys = (await dbKeys('thumbs')).filter((k) => /:(read|lines|ok)$/.test(String(k)));
+  if (keys.length) await run('thumbs', 'readwrite', (s) => { for (const k of keys) s.delete(k); });
+  return keys.length;
 }
 
 export const dbGet = (store, key) => run(store, 'readonly', (s) => s.get(key));

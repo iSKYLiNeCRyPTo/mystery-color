@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Painter } from '../lib/painter.js';
-import { dbGet, dbPut, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
+import { dbGet, dbPut, freeUpSpace, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
 import { loadPageCanvas, pageKey, kidKey, stepPage, isColoringPage, isFreeBook } from '../lib/pages.js';
 import ColorPicker, { STARTER_COLORS } from './ColorPicker.jsx';
 import { PATTERNS } from '../lib/media.js';
@@ -116,6 +116,7 @@ export default function Editor({ bookId, page }) {
   const pipTouch = useRef({ pts: new Map(), start: 0, w0: 0, pinched: false });
   const [hist, setHist] = useState({ canUndo: false, canRedo: false });
   const [saveState, setSaveState] = useState('saved');
+  const [saveAlert, setSaveAlert] = useState(''); // coloring that can't be saved: said loud and clear
   const [zoom, setZoom] = useState(1);
   const zoomTimer = useRef(0);
   const [toast, setToast] = useState(null);
@@ -192,39 +193,68 @@ export default function Editor({ bookId, page }) {
 
   // ------------------------------------------------------------- saving
 
+  /** The iPad dropped this page's picture from memory: open the page again from the last save. */
+  const recoverPage = useCallback(() => {
+    dirtyRef.current = false; // never save the emptied page over the good one
+    dirtyAt.current = 0;
+    clearTimeout(saveTimer.current);
+    carryKid = artistRef.current;
+    showToast('The iPad ran low on memory, so this page was opened again from the last save.', 6000);
+    setReload((n) => n + 1);
+  }, []);
+
   const saveNow = useCallback(async () => {
     const p = painterRef.current;
     const key = keyRef.current;
     clearTimeout(saveTimer.current);
     if (!p || !key || !dirtyRef.current || !p.W) return;
+    if (p.paintLost()) { recoverPage(); return; }
     dirtyRef.current = false;
     dirtyAt.current = 0;
     const before = savingRef.current; // saves land in the order they were made
     setSaveState('saving');
-    // Paint is always saved at the full page's size (a clean page is a crop of it).
-    const record = { w: p.fullW || p.W, h: p.fullH || p.H, hand: p.handData(), palette: paletteRef.current, progress: pctRef.current, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
-    // toBlob snapshots the canvas immediately, so switching pages right after is safe.
-    const paintP = p.paintBlob();
-    const thumbP = p.thumbBlob();
-    // a finished page also keeps a bigger picture, for the gallery
-    const artP = pctRef.current >= DONE_AT || p.locked ? p.artBlob() : Promise.resolve(null);
+    // The picture is taken right away (the page may be left the next moment).
+    let shot;
+    try {
+      // Paint is always saved at the full page's size (a clean page is a crop of it).
+      const record = { w: p.fullW || p.W, h: p.fullH || p.H, hand: p.handData(), palette: paletteRef.current, progress: pctRef.current, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
+      p.kept();
+      const none = (e) => { console.warn('No small picture this time', e); return null; };
+      shot = Promise.all([record,
+        p.paintBlob(), // toBlob snapshots the canvas immediately, so switching pages right after is safe
+        p.thumbBlob().catch(none),
+        // a finished page also keeps a bigger picture, for the gallery
+        pctRef.current >= DONE_AT || p.locked ? p.artBlob().catch(none) : null]);
+    } catch (e) { shot = Promise.reject(e); }
     const done = (async () => {
       try {
-        const [blob, thumb, art] = await Promise.all([paintP, thumbP, artP, before]);
-        await dbPut('progress', key, { ...record, blob, thumb, art });
+        const [record, blob, thumb, art] = await shot;
+        await before;
+        const rec = { ...record, blob, thumb, art };
+        try { await dbPut('progress', key, rec); }
+        catch (e) {
+          // full: pages made ready ahead of time make room for the coloring
+          if (e?.name !== 'QuotaExceededError' || !(await freeUpSpace())) throw e;
+          await dbPut('progress', key, rec);
+        }
+        setSaveAlert('');
         setSaveState(dirtyRef.current ? 'unsaved' : 'saved');
       } catch (e) {
-        console.error(e);
-        dirtyRef.current = true;
+        console.error('Save failed', e);
         setSaveState('error');
+        setSaveAlert(e?.name === 'QuotaExceededError'
+          ? 'Not saved: the iPad is out of space. Free some up, and keep this page open.'
+          : "This page isn't saving. Keep it open, still trying…");
+        if (painterRef.current !== p || keyRef.current !== key) return; // another page by now
+        dirtyRef.current = true;
         clearTimeout(saveTimer.current);
-        saveTimer.current = setTimeout(() => saveNow(), 10000); // try again
+        saveTimer.current = setTimeout(() => saveNow(), 4000); // try again
       }
     })();
     savingRef.current = done;
     trackSave(done);
     await done;
-  }, []);
+  }, [recoverPage]);
 
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
@@ -293,6 +323,7 @@ export default function Editor({ bookId, page }) {
     } else {
       p.loadPaint(null);
     }
+    p.kept();
     keyRef.current = kidKey(bookId, page, kid);
     dirtyRef.current = false;
     setSaveState('saved');
@@ -416,7 +447,11 @@ export default function Editor({ bookId, page }) {
       vw = w; vh = h;
       if (small && painter.W) painter.applyView(); else painter.fit();
     };
-    const onHide = () => { if (document.visibilityState === 'hidden') saveNow(); };
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') { saveNow(); return; }
+      // back from the background: is the picture still there?
+      setTimeout(() => { if (painter.W && keyRef.current && painter.paintLost()) recoverPage(); }, 300);
+    };
     window.addEventListener('resize', onResize);
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('pagehide', saveNow);
@@ -430,7 +465,7 @@ export default function Editor({ bookId, page }) {
       painter.destroy();
       painterRef.current = null;
     };
-  }, [markDirty, saveNow]);
+  }, [markDirty, saveNow, recoverPage]);
 
   // ------------------------------------------------------------- page load
 
@@ -1441,6 +1476,7 @@ export default function Editor({ bookId, page }) {
         </div>
       )}
 
+      {saveAlert && <div className="save-alert" role="alert">{saveAlert}</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

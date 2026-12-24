@@ -991,6 +991,8 @@ export async function fileToCanvas(file, maxEdge = 3200) {
 
 export function canvasToBlob(canvas, type = 'image/png', quality) {
   return new Promise((resolve, reject) => {
+    // (short of memory, iPad may never answer)
+    setTimeout(() => reject(new Error('Could not encode image in time')), 20000);
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not encode image'))), type, quality);
   });
 }

@@ -1933,6 +1933,7 @@ export class Painter {
   /** Replace the paint layer with an image (saved progress). */
   loadPaint(source) {
     this.settle();
+    this.mayShrink = true;
     this.cctx.clearRect(0, 0, this.W, this.H);
     if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     if (source && !this.crop) this.cctx.drawImage(source, 0, 0, this.W, this.H);
@@ -2106,7 +2107,7 @@ export class Painter {
     if (!this.inkActive()) return;
     const glide = this.stage.classList.contains('glide');
     this.inkTimer = setTimeout(() => {
-      if (this.pointers.size) { this.viewMoved(); return; } // still being touched
+      if (this.busy()) { this.viewMoved(); return; } // still being touched
       this.drawInkNow();
     }, glide ? 480 : 140);
   }
@@ -2383,6 +2384,8 @@ export class Painter {
 
   onDown(e) {
     if (!this.W) return;
+    this.inputAt = performance.now();
+    this.dropLost(e);
     // Buttons and banners layered over the canvas handle their own taps.
     if (e.target !== this.viewport && !this.stage.contains(e.target)) return;
     e.preventDefault();
@@ -2448,6 +2451,23 @@ export class Painter {
     this.action = { id: e.pointerId, cx: e.clientX, cy: e.clientY, ix, iy, v: { ...this.view }, t0: performance.now(), slop: e.pointerType === 'pen' ? PEN_SLOP : TAP_SLOP, touch: e.pointerType === 'touch' };
   }
 
+  /**
+   * A new touch while an old pencil or mouse touch still counts as down: the
+   * old one's lifting was never reported (iPad does that now and then).
+   * Finish it here, or everything after it would be ignored.
+   */
+  dropLost(e) {
+    if (e.pointerType !== 'touch') {
+      for (const [id, q] of [...this.pointers]) {
+        if (id !== e.pointerId && q.type !== 'touch') this.onUp({ pointerId: id }, this.action?.type !== 'stroke');
+      }
+    }
+    // nothing may be held by a touch that isn't there
+    const a = this.action, g = this.gesture;
+    if (a && !this.pointers.has(a.id)) { if (a.type === 'stroke') this.cancelStroke(); this.action = null; }
+    if (g && !(g.type === 'pinch' ? g.ids.every((id) => this.pointers.has(id)) : this.pointers.has(g.id))) this.gesture = null;
+  }
+
   /** Is the pencil in use (seen in the last couple of minutes)? */
   penRecent() { return !!this.penSeen && performance.now() - this.penAt < PEN_IDLE_MS; }
 
@@ -2468,9 +2488,13 @@ export class Painter {
   }
 
   /** Something is touching the page: heavy work waits. */
-  busy() { return this.pointers.size > 0 || !!this.action; }
+  busy() {
+    // (a touch that says nothing for 2 seconds is resting, or gone)
+    return (this.pointers.size > 0 || !!this.action) && performance.now() - (this.inputAt || 0) < 2000;
+  }
 
   onMove(e) {
+    if (this.pointers.has(e.pointerId)) this.inputAt = performance.now();
     if (e.pointerId === this.penDown) this.penAt = performance.now();
     const p = this.pointers.get(e.pointerId) || this.touches.get(e.pointerId);
     if (!p) return;
@@ -2861,6 +2885,7 @@ export class Painter {
   }
 
   commitMedia(a) {
+    if (a.media === 'eraser') this.mayShrink = true;
     cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.dirty = null;
@@ -3000,6 +3025,7 @@ export class Painter {
     const hand = this.keepsBrushed() ? this.hand : null;
     const [kr, kg, kb] = hexToRgb(this.color);
     const unmark = [];
+    if (!rgb) this.mayShrink = true;
     // coloring books: a pattern fill (dots, stripes...) in this color
     const pattern = rgb && this.free && this.pattern ? this.pattern : null;
     const pSize = Math.max(8, Math.round(Math.max(this.W, this.H) / 70));
@@ -3364,6 +3390,7 @@ export class Painter {
 
   clearPaint() {
     this.settle();
+    this.mayShrink = true;
     if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     const before = this.cctx.getImageData(0, 0, this.W, this.H);
     this.cctx.clearRect(0, 0, this.W, this.H);
@@ -3475,6 +3502,7 @@ export class Painter {
     if (this.locked) return false;
     const e = from.pop();
     if (!e) return false;
+    this.mayShrink = true;
     const tiles = e.tiles.map((t) => {
       const cur = { x: t.x, y: t.y, w: t.w, h: t.h, before: this.cctx.getImageData(t.x, t.y, t.w, t.h), hand: this.handRect(t) };
       this.cctx.putImageData(t.before, t.x, t.y);
@@ -3543,6 +3571,31 @@ export class Painter {
   }
 
   /** The paint as a PNG of the full page (same size as before any crop). */
+  /**
+   * Has the paint vanished by itself? An iPad short of memory can empty a
+   * canvas without a word. True when much of the color seen last time is gone
+   * and nobody undid, erased or cleared anything. kept(): it was saved like this.
+   */
+  paintLost() {
+    if (!this.W || this.mayShrink || !(this.seenPaint > 4)) return false;
+    return this.paintCells() < this.seenPaint * 0.5;
+  }
+
+  kept() { this.seenPaint = this.paintCells(); this.mayShrink = false; }
+
+  /** How many cells of a coarse grid over the page have color. */
+  paintCells() {
+    this.settle();
+    const c = this._cells || (this._cells = makeCanvas(128, 176)), x = c.getContext('2d', { willReadFrequently: true });
+    x.globalCompositeOperation = 'copy';
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(this.colorCanvas, 0, 0, c.width, c.height);
+    const d = x.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+    return n;
+  }
+
   paintBlob() {
     this.settle();
     if (!this.crop) return canvasToBlob(this.colorCanvas, 'image/png');
