@@ -53,7 +53,6 @@ const sizeAt = (v) => SIZE_MIN * Math.pow(SIZE_MAX / SIZE_MIN, v);
 const sizeTo = (px) => Math.log(px / SIZE_MIN) / Math.log(SIZE_MAX / SIZE_MIN);
 const strengthAt = (v) => 0.1 + 0.9 * v;
 const penMode = (s) => s?.mode === 'brush' || s?.mode === 'erase'; // number pages
-const STEADY = { off: 0, some: 5, lots: 14 };
 const FEEL = { light: 0.6, normal: 1, firm: 1.6 };
 
 /** The picture on a mat inside a frame in the kid's color. */
@@ -885,9 +884,8 @@ export default function Editor({ bookId, page }) {
     p.erasing = !p.free && settings.mode === 'erase';
     p.brushScreen = mine?.size || (p.erasing ? settings.eraserSize : settings.penSize) || 11;
     p.strength = mine?.strength ?? 1;
-    p.steady = STEADY[settings.steady] || 0;
-    p.smoothing = { off: 0, some: 1, lots: 2.4 }[settings.steady] ?? 1; // number pages
-    if (!p.free) p.warmPen();
+    p.smoothing = { off: 0, some: 1, lots: 2.4 }[settings.steady] ?? 1;
+    p.warmPen();
     p.feel = FEEL[settings.feel] || 1;
     p.brushClip = settings.brushClip !== false;
     p.brushLayer = settings.brushLayer !== false;
@@ -1502,8 +1500,8 @@ export default function Editor({ bookId, page }) {
             <small>Light touch: a gentle press already colors wide and dark.</small>
           </div>
           <div className="settings-pick" role="group" aria-label="Steady lines"><b>Steady lines</b>
-            <div className="seg">{[['off', 'Off'], ['some', 'A little'], ['lots', 'A lot']].map(([k, l]) => <button key={k} className={(settings.steady || (free ? 'off' : 'some')) === k ? 'on' : ''} aria-pressed={(settings.steady || (free ? 'off' : 'some')) === k} onClick={() => updateSettings({ steady: k })}>{l}</button>)}</div>
-            <small>{free ? 'Smooths out a shaky hand. The line trails the pencil a bit.' : 'Smooths out a shaky hand.'}</small>
+            <div className="seg">{[['off', 'Off'], ['some', 'A little'], ['lots', 'A lot']].map(([k, l]) => <button key={k} className={(settings.steady || 'some') === k ? 'on' : ''} aria-pressed={(settings.steady || 'some') === k} onClick={() => updateSettings({ steady: k })}>{l}</button>)}</div>
+            <small>Smooths out a shaky hand.</small>
           </div>
           <label>Close line gaps <span>{settings.gap}px</span>
             <input type="range" min="0" max="4" step="1" value={settings.gap} onChange={(e) => updateSettings({ gap: +e.target.value })} />

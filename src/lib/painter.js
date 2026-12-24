@@ -109,14 +109,13 @@ export class Painter {
     this.brushSize = 40;       // brush diameter in page pixels (used when brushScreen is not set)
     this.brushScreen = 0;      // brush diameter in screen points: the same under the finger at any zoom
     this.brushClip = true;     // the brush only colors inside the shape a stroke starts in
-    this.smoothing = 1;        // number pages: how much hand shake is taken out (0 = none)
+    this.smoothing = 1;        // how much hand shake is taken out (0 = none)
     this.erasing = false;      // color by number: the pen rubs out
     this.brushLayer = true;    // color by number: the brush colors freely, as a layer over the page
     this.analysis = null;      // printed-code analysis (set by the editor)
     this.getStatus = null;     // () => latest codeStatus result
     this.paper = null;         // a blank drawing page: its color [r, g, b] (the bottom coat of paint)
     this.strength = 1;         // coloring-book tools: how strong the color goes on (0..1)
-    this.steady = 0;           // steady lines: how far the line trails the pencil (screen points)
     this.feel = 1;             // pencil feel: below 1 a light touch counts for more, above 1 for less
     this.locked = false; // true while the smooth finish is shown
 
@@ -196,6 +195,7 @@ export class Painter {
     document.removeEventListener('visibilitychange', this.onHidden);
     for (const [k, fn] of Object.entries(this.handlers)) this.viewport.removeEventListener(k, fn);
     for (const c of [this.backup, this.strokeC]) if (c) { c.width = 0; c.height = 0; }
+    this.strokeC?.remove();
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.inkRaf);
     cancelAnimationFrame(this.outlineRaf);
@@ -327,11 +327,18 @@ export class Painter {
     this.lctx = this.lineCanvas.getContext('2d');
     // Brush helpers: a copy of the paint taken at stroke start, and the stroke.
     for (const cv of [this.backup, this.strokeC]) if (cv) { cv.width = 0; cv.height = 0; }
+    this.strokeC?.remove();
     this.backup = makeCanvas(W, H);
     this.bctx = this.backup.getContext('2d', { willReadFrequently: true });
     this.stale = 'all';
     this.dropClip();
     this.strokeC = makeCanvas(W, H);
+    // Coloring books and drawings: the stroke's own canvas sits on the page
+    // (over the paint, under the lines) and shows the stroke as it's drawn,
+    // so the paint under it isn't sent to the screen again at every step.
+    this.strokeC.className = 'layer live-layer';
+    this.strokeC.style.display = 'none';
+    this.stage.append(this.strokeC);
     this.sctx = this.strokeC.getContext('2d');
 
     this.dispW = W;
@@ -2658,8 +2665,9 @@ export class Painter {
     // Coloring books: markers, watercolor, pencil and eraser lay their color
     // down like the real thing (see media.js) instead of solid paint.
     const media = this.free && this.medium ? this.medium : null;
-    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media && media !== 'blend' ? new WetStroke(media) : null, layer: layer || rub, rub, even: !this.free,
+    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media && media !== 'blend' ? new WetStroke(media) : null, layer: layer || rub, rub, even: !this.free, live: this.free,
       load: media === 'blend' ? { n: 0, c: null } : null, stamps: [], tilt: 0, at: { x: ix, y: iy } };
+    if (this.free) this.strokeC.style.display = '';
     this.penPoint(ix, iy, e);
     this.schedule();
     // Coloring books: hold still on a color to pick it up.
@@ -2702,22 +2710,16 @@ export class Painter {
       a.tilt = a.mid ? a.tilt * 0.7 + t * 0.3 : t;
     }
     a.end = { x: ix, y: iy };
-    if (a.even) [ix, iy] = this.smoothPoint(a, ix, iy, e);
-    if (!a.even && this.steady > 0) {
-      // the line follows as if on a short string: small shakes never reach it
-      const len = this.steady / (this.view.s || 1), dx = ix - a.at.x, dy = iy - a.at.y, d = Math.hypot(dx, dy);
-      if (a.mid && d <= len) return;
-      if (a.mid) { ix = a.at.x + dx * (1 - len / d); iy = a.at.y + dy * (1 - len / d); }
-      a.at = { x: ix, y: iy };
-    }
+    [ix, iy] = this.smoothPoint(a, ix, iy, e);
     const p = a.pen ? e.pressure : e.pressure || 0.5;
     this.strokeTo(ix, iy, a.pen && this.feel !== 1 ? Math.pow(Math.max(0, p), this.feel) : p);
   }
 
   /**
-   * Number pages: takes the shake out of the hand. Slow movement is smoothed
-   * a lot, quick movement hardly at all (so it doesn't fall behind); what's
-   * still missing up to the pencil is drawn as the line's loose tip.
+   * Takes the shake out of the hand. Slow movement is smoothed a lot, quick
+   * movement hardly at all (so it doesn't fall behind). On number pages what's
+   * still missing up to the pencil is drawn as the line's loose tip; the wide
+   * coloring-book brushes have no tip, so they're smoothed a bit less.
    */
   smoothPoint(a, x, y, e) {
     const s = this.view.s || 1, t = e.timeStamp || performance.now(), f = a.f;
@@ -2731,8 +2733,9 @@ export class Painter {
     f.vx += ((x - f.rx) / dt - f.vx) * kv;
     f.vy += ((y - f.ry) / dt - f.vy) * kv;
     f.rx = x; f.ry = y;
-    if (!(this.smoothing > 0)) { f.x = x; f.y = y; return [x, y]; }
-    const k = ease((2.4 + 0.012 * Math.hypot(f.vx, f.vy) * s) / this.smoothing);
+    const much = this.smoothing * (a.even ? 1 : 0.6);
+    if (!(much > 0)) { f.x = x; f.y = y; return [x, y]; }
+    const k = ease((2.4 + 0.012 * Math.hypot(f.vx, f.vy) * s) / much);
     f.x += (x - f.x) * k;
     f.y += (y - f.y) * k;
     return [f.x, f.y];
@@ -2763,10 +2766,17 @@ export class Painter {
   warmPen() {
     clearTimeout(this.warmTimer);
     this.warmTimer = setTimeout(() => {
-      if (!this.W || this.free || this.mode !== 'brush' || this.locked) return;
+      if (!this.W) return;
+      this.strokeC.style.display = this.free && this.mode === 'brush' && !this.locked ? '' : 'none';
+      if (this.mode !== 'brush' || this.locked) return;
       if (this.busy()) { this.warmPen(); return; }
-      this.wetSize();
       this.syncBackup();
+      if (this.free) {
+        // (makes the paper and marker textures)
+        if (this.medium) layStroke(new Uint8ClampedArray(4), new Float32Array(1), 1, 1, [0, 0, 0], this.medium, 0, 0);
+        return;
+      }
+      this.wetSize();
       if (this.coverOn()) this.lineOnlyMask();
     }, 250);
   }
@@ -2929,7 +2939,7 @@ export class Painter {
   /** Finish the curve at the last point touched. */
   endStroke() {
     const a = this.action;
-    if (a?.mid && (a.even || this.steady > 0) && a.end) this.strokeTo(a.end.x, a.end.y, a.pr); // the last bit of string
+    if (a?.mid && a.end) this.strokeTo(a.end.x, a.end.y, a.pr); // up to where the pencil lifted
     if (a?.mid && a.last) this.strokeSeg(a.mid, a.mid, a.last);
   }
 
@@ -3008,6 +3018,19 @@ export class Painter {
     if (!a || a.type !== 'stroke' || !r) return;
     if (a.media === 'blend') { this.blendPut(a, r); return; }
     if (a.media) { this.mediaPut(a, r, false); return; }
+    if (a.live) {
+      // it's on the page already: only cut it to the starting shape
+      if (!a.clip) return;
+      const s = this.sctx;
+      s.save();
+      s.beginPath();
+      s.rect(r.x, r.y, r.w, r.h);
+      s.clip();
+      s.globalCompositeOperation = 'destination-in';
+      s.drawImage(a.clip.canvas, a.clip.x, a.clip.y);
+      s.restore();
+      return;
+    }
     const c = this.cctx;
     c.clearRect(r.x, r.y, r.w, r.h);
     c.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
@@ -3121,7 +3144,12 @@ export class Painter {
 
     // Decide per shape.
     const [cr, cg, cb] = hexToRgb(this.color);
-    const base = this.bctx.getImageData(0, 0, W, this.H).data; // paint before this stroke
+    // the paint before this stroke, over the shapes it touched
+    const box = { x0: W, y0: this.H, x1: -1, y1: -1 };
+    for (const id of count.keys()) { const R = shapes[id]; if (R) { box.x0 = Math.min(box.x0, R.x0); box.y0 = Math.min(box.y0, R.y0); box.x1 = Math.max(box.x1, R.x1); box.y1 = Math.max(box.y1, R.y1); } }
+    const bw = Math.max(1, box.x1 - box.x0 + 1);
+    const base = box.x1 < 0 ? [] : this.bctx.getImageData(box.x0, box.y0, bw, box.y1 - box.y0 + 1).data;
+    const from = (x, y) => ((y - box.y0) * bw + x - box.x0) * 4;
     const fill = [], keep = new Set();
     for (const [id, n] of count) {
       const R = shapes[id];
@@ -3132,12 +3160,12 @@ export class Painter {
         const i = y * W + x;
         if (L[i] !== id) continue;
         seen++;
-        const p = i * 4;
+        const p = from(x, y);
         if (base[p + 3] === 255 && base[p] === cr && base[p + 1] === cg && base[p + 2] === cb) same++;
       }
       const coverage = n / R.area + (seen ? same / seen : 0);
       // a shape already fixed by hand in another color keeps exactly what's brushed
-      if (coverage >= 0.5 && !this.handOtherColor(R, id, [cr, cg, cb], base)) fill.push(id);
+      if (coverage >= 0.5 && !this.handOtherColor(R, id, [cr, cg, cb], base, from)) fill.push(id);
       else if (n / total >= 0.2) keep.add(id);
       // else: a stray bit over a line, dropped
     }
@@ -3208,23 +3236,39 @@ export class Painter {
     return cov;
   }
 
-  /** Show the stroke over rect r: the paint from before the stroke with the stroke laid on it. */
+  /** Show the page's paint as it's becoming (RGBA over rect r) on top of the paint as it is. */
+  showLive(px, r) {
+    const d = new Uint8ClampedArray(px);
+    for (let o = 3; o < d.length; o += 4) {
+      const al = d[o];
+      if (al === 255) continue;
+      // see-through paint: as it looks on white paper
+      const k = al / 255;
+      d[o - 3] = 255 + (d[o - 3] - 255) * k; d[o - 2] = 255 + (d[o - 2] - 255) * k; d[o - 1] = 255 + (d[o - 1] - 255) * k;
+      d[o] = 255;
+    }
+    this.sctx.putImageData(new ImageData(d, r.w, r.h), r.x, r.y);
+  }
+
+  /** The paint with the stroke laid on it, over rect r: shown while drawing, or (wet) put into the page. */
   mediaPut(a, r, wet) {
     const cov = this.strokeCoverage(a, r);
     const base = this.bctx.getImageData(r.x, r.y, r.w, r.h);
     const out = layStroke(base.data, cov, r.w, r.h, hexToRgb(this.color), a.media, r.x, r.y, wet, this.strength, this.paper);
-    this.cctx.putImageData(new ImageData(out, r.w, r.h), r.x, r.y);
+    if (wet) this.cctx.putImageData(new ImageData(out, r.w, r.h), r.x, r.y);
+    else this.showLive(out, r);
     return base;
   }
 
-  /** Drag the color under the stroke's new stamps along (r covers them). */
+  /** Drag the color under the stroke's new stamps along (r covers them): worked out in the backup, the page gets it at the end. */
   blendPut(a, r) {
     if (!a.stamps.length) return;
-    const img = this.cctx.getImageData(r.x, r.y, r.w, r.h), m = a.clip?.m;
+    const img = this.bctx.getImageData(r.x, r.y, r.w, r.h), m = a.clip?.m;
     const inside = m ? (x, y) => { const u = x - m.x, v = y - m.y; return u >= 0 && v >= 0 && u < m.w && v < m.h && !!m.mask[v * m.w + u]; } : () => true;
     smudge(img.data, r.w, r.h, r.x, r.y, a.stamps, a.load, inside);
     a.stamps = [];
-    this.cctx.putImageData(img, r.x, r.y);
+    this.bctx.putImageData(img, r.x, r.y);
+    this.showLive(img.data, r);
   }
 
   commitMedia(a) {
@@ -3235,7 +3279,12 @@ export class Painter {
     const r = this.clampRect(a.bbox);
     if (!r) return;
     // the watercolor settles: its edges darken and the pigment granulates
-    const before = a.media === 'blend' ? this.bctx.getImageData(r.x, r.y, r.w, r.h) : this.mediaPut(a, r, true);
+    let before;
+    if (a.media === 'blend') {
+      before = this.cctx.getImageData(r.x, r.y, r.w, r.h);
+      this.cctx.putImageData(this.bctx.getImageData(r.x, r.y, r.w, r.h), r.x, r.y);
+    } else before = this.mediaPut(a, r, true);
+    this.sctx.clearRect(r.x, r.y, r.w, r.h);
     this.pushUndo({ ...r, before }, this.cctx.getImageData(r.x, r.y, r.w, r.h));
     this.paintChanged(r);
     this.cb.onChange?.();
@@ -3251,8 +3300,11 @@ export class Painter {
     this.wetClear();
     const r = this.clampRect(a.bbox);
     if (r) {
-      this.cctx.clearRect(r.x, r.y, r.w, r.h);
-      this.cctx.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+      // (a coloring book's page hasn't been touched yet)
+      if (!a.live) {
+        this.cctx.clearRect(r.x, r.y, r.w, r.h);
+        this.cctx.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+      }
       this.sctx.clearRect(r.x, r.y, r.w, r.h);
       this.paintChanged(r);
     }
@@ -3830,14 +3882,14 @@ export class Painter {
   keepsBrushed() { return this.settings?.keepBrushed !== false; }
 
   /** Does shape `id` have pixels brushed by hand in a color other than rgb? */
-  handOtherColor(R, id, rgb, data) {
+  handOtherColor(R, id, rgb, data, from) {
     const h = this.hand;
     if (!h || !this.keepsBrushed()) return false;
     const W = this.W, L = this.part.label;
     for (let y = R.y0; y <= R.y1; y++) for (let x = R.x0; x <= R.x1; x++) {
       const i = y * W + x;
       if (!h[i] || L[i] !== id) continue;
-      const p = i * 4;
+      const p = from(x, y);
       if (data[p + 3] && !(data[p] === rgb[0] && data[p + 1] === rgb[1] && data[p + 2] === rgb[2])) return true;
     }
     return false;

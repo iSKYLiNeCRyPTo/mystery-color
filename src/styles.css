@@ -125,6 +125,8 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
    only (overlay leaves white paper and black ink as they are). */
 .layer.paint { z-index: 1; }
 .layer.focus-layer { z-index: 2; }
+.layer.live-layer { z-index: 2; pointer-events: none; }
+.stage.smooth .live-layer { visibility: hidden; }
 .layer.lines { z-index: 3; }
 .layer.outline-layer { z-index: 4; display: none; pointer-events: none; }
 .layer.solids-layer { z-index: 5; display: none; pointer-events: none; }
