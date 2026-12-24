@@ -472,6 +472,7 @@ export default function Library() {
             <h3>Color by number</h3>
             <div className="lib-actions">
               <button className="big-btn" onClick={() => pickPdf(null)}><Icon.book /> <span><b>Import a PDF book</b><small>Scanned mystery coloring books work best</small></span></button>
+              <button className="big-btn" onClick={() => go('/make')}><Icon.image /> <span><b>Make one from a picture</b><small>Any photo or drawing becomes a page with numbers</small></span></button>
               <button className="big-btn" onClick={() => go('/photo')}><Icon.camera /> <span><b>Add a page from a photo</b><small>Snap a page you own, get its color key</small></span></button>
             </div>
             <h3>Coloring book</h3>

@@ -10,6 +10,7 @@ import { warmPage, hasCleanAlready } from '../lib/trace.js';
 import { trackSave } from '../lib/saves.js';
 import { findNumbersFirst, cleanStep, keyPalette, readNumbers } from '../lib/pageprep.js';
 import { markReady } from '../lib/ready.js';
+import { isMade, loadMade, madeAnalysis } from '../lib/made.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes, keyLabelGlyphs } from '../lib/key.js';
@@ -132,6 +133,7 @@ export default function Editor({ bookId, page }) {
   const [saveAlert, setSaveAlert] = useState(''); // coloring that can't be saved: said loud and clear
   const [zoom, setZoom] = useState(1);
   const zoomTimer = useRef(0);
+  const madeRef = useRef(null); // a page made from a picture: all that's known about it
   const pickRef = useRef(null); // latest useFreeColor, for the painter
   const [toast, setToast] = useState(null);
   const [pct, setPct] = useState(0);
@@ -515,6 +517,8 @@ export default function Editor({ bookId, page }) {
         const kidP = !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : names.length === 1 ? Promise.resolve(names[0]) : askKid(bookId, page, names);
         setLoading(b.kind === 'pdf' ? 'Rendering page…' : 'Loading photo page…');
         mark('render');
+        const made = madeRef.current = isMade(b, page) ? await loadMade(b.id, page) : null;
+        if (cancelled) return;
         const canvas = await loadPageCanvas(b, page, s.quality);
         mark('rendered');
         if (cancelled) { canvas.width = canvas.height = 0; return; }
@@ -523,7 +527,7 @@ export default function Editor({ bookId, page }) {
         // page first), lines redrawn as even strokes. Worked out once per page.
         // Cover, intro and answer pages are shown exactly as uploaded.
         const asIs = b.kind === 'pdf' && !isColoringPage(b, page);
-        const prepare = cleanStep(b, page, s, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); });
+        const prepare = made ? async () => ({ crop: null, trace: made.trace }) : cleanStep(b, page, s, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); });
         // A saved image of a page (not a camera photo) is cleaned like a
         // scanned book page.
         const photo = b.kind === 'photos' && !b.photoInfo?.[page]?.digital;
@@ -585,6 +589,7 @@ export default function Editor({ bookId, page }) {
             dirtyRef.current = true;
           }
         }
+        if (!pal?.length && made) { pal = made.palette; source = 'made'; }
         if (!pal?.length) {
           const key = b.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
           if (key.length >= 3) { pal = key; source = 'detected'; }
@@ -880,6 +885,19 @@ export default function Editor({ bookId, page }) {
       // (the key is book:page, with |kid after it when a kid is coloring)
       const pageNo = parseInt(keyRef.current?.split(':')[1], 10);
       mark('analysis');
+      if (madeRef.current) {
+        // nothing to read: the app drew this page itself
+        const known = madeAnalysis(p, madeRef.current);
+        p.batchLines(true);
+        p.useAnalysis(known);
+        if (p.sealSeams()) p.updateLines();
+        const sure = confidentGlyphs(known, paletteRef.current);
+        p.retype(sure, sure.rest);
+        p.batchLines(false);
+        measure(false);
+        if (p.locked) p.setSmooth(true);
+        return;
+      }
       let an;
       try {
         const r = await readNumbers(p, b, pageNo, paletteRef.current.map((x) => x.code), () => token === analysisToken.current);
@@ -1114,6 +1132,7 @@ export default function Editor({ bookId, page }) {
   const redetect = () => {
     const p = painterRef.current;
     if (!p?.pageData) return;
+    if (madeRef.current) { setPal(madeRef.current.palette); setPaletteSource('made'); return; }
     let pal = book?.kind === 'photos' ? detectKeyPalette(p.pageData) : [];
     let area = null;
     if (pal.length < 3) ({ pal, area } = findKeyPalette(p.pageData, book?.kind === 'photos', bookRef.current?.keyArea));

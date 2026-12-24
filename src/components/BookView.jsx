@@ -150,7 +150,8 @@ export default function BookView({ bookId }) {
       <header className="topbar">
         <button className="icon-btn" onClick={() => go('/')} title="Library"><Icon.back /></button>
         <h1 onClick={rename} title="Rename">{book.name}</h1>
-        {book.kind === 'photos' && (
+        {book.made && <button className="pill" onClick={() => go(`/make/${book.id}`)}><Icon.image /> Make another page</button>}
+        {book.kind === 'photos' && !book.made && (
           <button className="pill" onClick={() => go(`/${isFreeBook(book) ? 'drawing' : 'photo'}/${book.id}`)}><Icon.camera /> Add photo page</button>
         )}
         {!prep && ready?.todo.length > 0 && (

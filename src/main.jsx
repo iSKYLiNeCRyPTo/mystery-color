@@ -16,7 +16,7 @@ for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, 
 // away on the shelves, or when the open page is left (its coloring saved
 // first). If the service worker is stuck, the app drops it and reloads once,
 // straight from the site.
-const coloring = () => /^#\/(book\/[^/]+\/page|photo|drawing)/.test(window.location.hash);
+const coloring = () => /^#\/(book\/[^/]+\/page|photo|drawing|make)/.test(window.location.hash);
 let waiting = false;
 function whenFree(fn) {
   if (waiting) return;

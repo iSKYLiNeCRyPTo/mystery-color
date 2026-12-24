@@ -1,0 +1,364 @@
+// Turns any picture into a color by number page: picks the colors, flattens
+// the picture to them, merges shapes too small to hold a number, and traces
+// the outlines as smooth curves. No DOM here: it runs in a worker.
+
+export const PAGE_EDGE = 2400; // long edge of the finished page
+export const WORK_EDGE = 800;  // the picture is worked on at this size
+export const DETAIL = {
+  // r: smallest room for a number (page pixels); soft: how much shading is ironed out
+  low: { r: 34, soft: 15, rounds: 4, vote: 4 },
+  medium: { r: 22, soft: 11, rounds: 3, vote: 3 },
+  high: { r: 14, soft: 8, rounds: 2, vote: 2 },
+};
+const LOOK_ALIKE = 9; // colors closer than this can't be told apart on the bar
+
+// ---------------------------------------------------------------- color
+
+const lin = new Float32Array(256);
+for (let i = 0; i < 256; i++) { const c = i / 255; lin[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }
+const cube = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+
+export function toLab(r, g, b) {
+  const R = lin[r], G = lin[g], B = lin[b];
+  const x = cube((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), y = cube(0.2126 * R + 0.7152 * G + 0.0722 * B), z = cube((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const hexOf = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+
+/** Iron out shading and grain but keep edges (a bilateral filter, repeated). */
+function soften(lab, w, h, soft, rounds) {
+  let src = lab, out = new Float32Array(lab.length);
+  const R = 3, near = [];
+  for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) if (x * x + y * y <= R * R + 1) near.push([x, y, Math.exp(-(x * x + y * y) / 9)]);
+  const steps = 256, reach = 9 * soft * soft, fall = new Float32Array(steps + 1);
+  for (let i = 0; i <= steps; i++) fall[i] = Math.exp(-((i / steps) * reach) / (2 * soft * soft));
+  for (let k = 0; k < rounds; k++) {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 3, l = src[i], a = src[i + 1], b = src[i + 2];
+      let sl = 0, sa = 0, sb = 0, sw = 0;
+      for (let q = 0; q < near.length; q++) {
+        const n = near[q], X = x + n[0], Y = y + n[1];
+        if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+        const j = (Y * w + X) * 3, e = (src[j] - l) ** 2 + (src[j + 1] - a) ** 2 + (src[j + 2] - b) ** 2;
+        if (e >= reach) continue;
+        const t = n[2] * fall[(e / reach * steps) | 0];
+        sl += src[j] * t; sa += src[j + 1] * t; sb += src[j + 2] * t; sw += t;
+      }
+      out[i] = sl / sw; out[i + 1] = sa / sw; out[i + 2] = sb / sw;
+    }
+    const t = src === lab ? new Float32Array(lab.length) : src;
+    src = out; out = t;
+  }
+  return src;
+}
+
+/** The k colors that describe the picture best, all clearly different. Returns Lab centers. */
+function pickColors(lab, k) {
+  // the picture's colors, counted in small boxes; small vivid spots weigh
+  // more than their size (eyes, a flower), or big skies would take them all
+  const bins = new Map();
+  for (let i = 0; i < lab.length; i += 3) {
+    const key = ((lab[i] / 3) | 0) * 1e6 + (((lab[i + 1] + 130) / 4) | 0) * 1e3 + (((lab[i + 2] + 130) / 4) | 0);
+    let b = bins.get(key);
+    if (!b) bins.set(key, (b = [0, 0, 0, 0]));
+    b[0] += lab[i]; b[1] += lab[i + 1]; b[2] += lab[i + 2]; b[3]++;
+  }
+  const total = lab.length / 3, pts = [];
+  for (const b of bins.values()) if (b[3] > total * 2e-5) pts.push([b[0] / b[3], b[1] / b[3], b[2] / b[3], b[3] ** 0.7]);
+  let cs = [pts.reduce((a, b) => (b[3] > a[3] ? b : a)).slice(0, 3)];
+  const dist = pts.map((p) => d2(p, cs[0]));
+  while (cs.length < Math.min(k + 10, pts.length)) {
+    let bi = -1, bv = 0;
+    for (let i = 0; i < pts.length; i++) { const v = dist[i] * pts[i][3]; if (v > bv) { bv = v; bi = i; } }
+    if (bi < 0) break;
+    cs.push(pts[bi].slice(0, 3));
+    for (let i = 0; i < pts.length; i++) dist[i] = Math.min(dist[i], d2(pts[i], cs[cs.length - 1]));
+  }
+  let ws = [];
+  const settle = (rounds) => {
+    for (let r = 0; r < rounds; r++) {
+      const s = cs.map(() => [0, 0, 0, 0]);
+      for (const p of pts) {
+        let b = 0, bd = Infinity;
+        for (let c = 0; c < cs.length; c++) { const d = d2(p, cs[c]); if (d < bd) { bd = d; b = c; } }
+        for (let q = 0; q < 3; q++) s[b][q] += p[q] * p[3];
+        s[b][3] += p[3];
+      }
+      const kept = s.filter((x) => x[3] > 0);
+      cs = kept.map((x) => [x[0] / x[3], x[1] / x[3], x[2] / x[3]]);
+      ws = kept.map((x) => x[3]);
+    }
+  };
+  settle(12);
+  // join the two that matter least apart, until there are k and none look alike
+  for (;;) {
+    let best = null, like = null;
+    for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
+      const d = d2(cs[i], cs[j]), v = d * ((ws[i] * ws[j]) / (ws[i] + ws[j]));
+      if (!best || v < best[2]) best = [i, j, v];
+      if (d < LOOK_ALIKE ** 2 && (!like || d < like[2])) like = [i, j, d];
+    }
+    const m = like || (cs.length > k ? best : null);
+    if (!m || cs.length < 3) break;
+    const [i, j] = m, t = ws[i] + ws[j];
+    cs[i] = cs[i].map((v, q) => (v * ws[i] + cs[j][q] * ws[j]) / t);
+    ws[i] = t;
+    cs.splice(j, 1); ws.splice(j, 1);
+  }
+  settle(4);
+  return cs;
+}
+
+// ---------------------------------------------------------------- shapes
+
+function nearestColors(lab, cs) {
+  const out = new Uint8Array(lab.length / 3);
+  for (let i = 0, p = 0; i < out.length; i++, p += 3) {
+    let b = 0, bd = Infinity;
+    for (let c = 0; c < cs.length; c++) {
+      const q = cs[c], d = (lab[p] - q[0]) ** 2 + (lab[p + 1] - q[1]) ** 2 + (lab[p + 2] - q[2]) ** 2;
+      if (d < bd) { bd = d; b = c; }
+    }
+    out[i] = b;
+  }
+  return out;
+}
+
+/** Each pixel takes the color most of its neighbourhood has: frayed edges and specks go. */
+function vote(L, w, h, r, k) {
+  const out = new Uint8Array(L.length), n = new Int32Array(k);
+  for (let y = 0; y < h; y++) {
+    n.fill(0);
+    const y0 = Math.max(0, y - r), y1 = Math.min(h - 1, y + r);
+    const col = (x, s) => { if (x >= 0 && x < w) for (let Y = y0; Y <= y1; Y++) n[L[Y * w + x]] += s; };
+    for (let x = 0; x < r; x++) col(x, 1);
+    for (let x = 0; x < w; x++) {
+      col(x + r, 1);
+      let b = L[y * w + x];
+      for (let c = 0; c < k; c++) if (n[c] > n[b]) b = c;
+      out[y * w + x] = b;
+      col(x - r, -1);
+    }
+  }
+  return out;
+}
+
+/** Connected shapes of one color: { id (per pixel), list: [{ c, area, r, at }] }; r: room for a number, at: its roomiest pixel. */
+function shapesOf(L, w, h) {
+  const N = w * h, id = new Int32Array(N).fill(-1), stack = new Int32Array(N), list = [];
+  for (let s = 0; s < N; s++) {
+    if (id[s] >= 0) continue;
+    const me = list.length, c = L[s];
+    let top = 0, area = 0;
+    stack[top++] = s; id[s] = me;
+    while (top) {
+      const i = stack[--top], x = i % w;
+      area++;
+      if (x > 0 && id[i - 1] < 0 && L[i - 1] === c) { id[i - 1] = me; stack[top++] = i - 1; }
+      if (x < w - 1 && id[i + 1] < 0 && L[i + 1] === c) { id[i + 1] = me; stack[top++] = i + 1; }
+      if (i >= w && id[i - w] < 0 && L[i - w] === c) { id[i - w] = me; stack[top++] = i - w; }
+      if (i < N - w && id[i + w] < 0 && L[i + w] === c) { id[i + w] = me; stack[top++] = i + w; }
+    }
+    list.push({ c, area, r: 0, at: s });
+  }
+  // how far each pixel is from its shape's edge
+  const d = new Float32Array(N), D = Math.SQRT2;
+  const step = (i, j, v) => { const t = id[j] === id[i] ? d[j] + v : 0.5 * v; if (t < d[i]) d[i] = t; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    d[i] = Math.min(x, y, w - 1 - x, h - 1 - y) + 0.5;
+    if (x > 0) step(i, i - 1, 1);
+    if (y > 0) { step(i, i - w, 1); if (x > 0) step(i, i - w - 1, D); if (x < w - 1) step(i, i - w + 1, D); }
+  }
+  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+    const i = y * w + x;
+    if (x < w - 1) step(i, i + 1, 1);
+    if (y < h - 1) { step(i, i + w, 1); if (x < w - 1) step(i, i + w + 1, D); if (x > 0) step(i, i + w - 1, D); }
+    const S = list[id[i]];
+    if (d[i] > S.r) { S.r = d[i]; S.at = i; }
+  }
+  return { id, list, d };
+}
+
+/**
+ * Where the numbers go: one in every roomy part of a shape. Parts that hang
+ * together only by a narrow neck (under 2 x neck wide) look like shapes of
+ * their own, so each gets the number.
+ */
+function numberSpots(L, w, h, d, neck, minR, list) {
+  const N = w * h, seen = new Uint8Array(N), stack = new Int32Array(N), out = [];
+  const main = new Set(list.map((s) => s.at));
+  for (let s = 0; s < N; s++) {
+    if (seen[s] || d[s] <= neck || L[s] === 255) continue;
+    let top = 0, at = s, own = false;
+    stack[top++] = s; seen[s] = 1;
+    while (top) {
+      const i = stack[--top], x = i % w;
+      if (d[i] > d[at]) at = i;
+      if (main.has(i)) own = true;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
+        if (j >= 0 && j < N && !seen[j] && L[j] === L[s] && d[j] > neck) { seen[j] = 1; stack[top++] = j; }
+      }
+    }
+    if (own || d[at] >= minR) out.push({ c: L[s], r: d[at], at });
+  }
+  return out;
+}
+
+/** Shapes without room for a number join the neighbour most like them. Changes L. */
+function joinSmall(L, w, h, cs, minR) {
+  const minArea = Math.PI * minR * minR * 1.5;
+  for (let pass = 0; pass < 14; pass++) {
+    const { id, list } = shapesOf(L, w, h);
+    const small = list.map((s) => s.r < minR || s.area < minArea);
+    if (!small.some(Boolean) || list.length < 2) return;
+    const touch = new Map();
+    const add = (a, b) => { if (!small[a]) return; let m = touch.get(a); if (!m) touch.set(a, (m = new Map())); m.set(b, (m.get(b) || 0) + 1); };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, a = id[i];
+      if (x < w - 1 && id[i + 1] !== a) { add(a, id[i + 1]); add(id[i + 1], a); }
+      if (y < h - 1 && id[i + w] !== a) { add(a, id[i + w]); add(id[i + w], a); }
+    }
+    const now = list.map((s) => s.c);
+    const order = [...touch.keys()].sort((a, b) => list[a].area - list[b].area);
+    for (const a of order) {
+      let best = -1, bv = -1;
+      for (const [b, n] of touch.get(a)) {
+        const v = n / (6 + Math.sqrt(d2(cs[list[a].c], cs[now[b]]))) * (small[b] ? 0.5 : 1);
+        if (v > bv) { bv = v; best = b; }
+      }
+      now[a] = now[best];
+    }
+    for (let i = 0; i < L.length; i++) L[i] = now[id[i]];
+  }
+}
+
+// ---------------------------------------------------------------- outlines
+
+/**
+ * The edges between shapes as smooth curves, each drawn once. Points are at
+ * pixel corners; where three shapes meet (or an edge meets the frame) the
+ * curves share that very point. Returns { coords, starts } in page pixels.
+ */
+function outlines(L, w, h, scale, inset) {
+  const cw = w + 1, at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? 255 : L[y * w + x]);
+  // which of its 4 edges each corner has: 1 right, 2 down, 4 left, 8 up
+  const e = new Uint8Array(cw * (h + 1));
+  for (let y = 0; y <= h; y++) for (let x = 0; x <= w; x++) {
+    const a = at(x - 1, y - 1), b = at(x, y - 1), c = at(x - 1, y), d = at(x, y);
+    e[y * cw + x] = (b !== d ? 1 : 0) | (c !== d ? 2 : 0) | (a !== c ? 4 : 0) | (a !== b ? 8 : 0);
+  }
+  const move = { 1: 1, 2: cw, 4: -1, 8: -cw }, back = { 1: 4, 2: 8, 4: 1, 8: 2 };
+  const plain = (m) => (m & (m - 1)) && !((m & (m - 1)) & ((m & (m - 1)) - 1)); // exactly two edges
+  const left = e.slice(), chains = [];
+  const follow = (start, dir) => {
+    const pts = [start];
+    let i = start, d = dir;
+    for (;;) {
+      left[i] &= ~d;
+      i += move[d];
+      left[i] &= ~back[d];
+      pts.push(i);
+      if (i === start || !plain(e[i]) || !left[i]) break;
+      d = left[i];
+    }
+    chains.push(pts);
+  };
+  const corner = (i) => { const x = i % cw, y = (i / cw) | 0; return (x === 0 || x === w) && (y === 0 || y === h); };
+  for (let i = 0; i < e.length; i++) if (e[i] && !plain(e[i])) for (const d of [1, 2, 4, 8]) if (left[i] & d) follow(i, d);
+  for (let i = 0; i < e.length; i++) if (left[i] && corner(i)) for (const d of [1, 2]) if (left[i] & d) follow(i, d);
+  for (let i = 0; i < e.length; i++) while (left[i]) follow(i, left[i] & -left[i]);
+
+  const coords = [], starts = [0];
+  const W = w * scale - inset, H = h * scale - inset;
+  for (const c of chains) {
+    let p = c.map((i) => [i % cw, (i / cw) | 0]);
+    const loop = c[0] === c[c.length - 1];
+    const frame = p.every(([x]) => x === 0) || p.every(([x]) => x === w) || p.every(([, y]) => y === 0) || p.every(([, y]) => y === h) || (loop && p.some(([x, y]) => x === 0 && y === 0));
+    if (!frame) {
+      // the stairs of the pixels, rounded off
+      for (let k = 0; k < 7; k++) {
+        const n = p.length;
+        const q = p.map((v, i) => {
+          if (!loop && (i === 0 || i === n - 1)) return v;
+          const a = p[i === 0 ? n - 2 : i - 1], b = p[i === n - 1 ? 1 : i + 1];
+          return [(a[0] + 2 * v[0] + b[0]) / 4, (a[1] + 2 * v[1] + b[1]) / 4];
+        });
+        p = q;
+      }
+    }
+    p = thin(p, frame ? 0.01 : 0.12);
+    for (const [x, y] of p) coords.push(Math.min(W, Math.max(inset, x * scale)), Math.min(H, Math.max(inset, y * scale)));
+    starts.push(coords.length / 2);
+  }
+  return { coords: Float32Array.from(coords), starts: Uint32Array.from(starts) };
+}
+
+/** Drop points that lie (nearly) on the line between their neighbours. */
+function thin(p, tol) {
+  const keep = new Uint8Array(p.length), todo = [];
+  keep[0] = keep[p.length - 1] = 1;
+  const n = p.length - 1;
+  if (n > 3 && p[0][0] === p[n][0] && p[0][1] === p[n][1]) { const m = n >> 1; keep[m] = 1; todo.push([0, m], [m, n]); } else todo.push([0, n]);
+  while (todo.length) {
+    const [a, b] = todo.pop();
+    const [x0, y0] = p[a], dx = p[b][0] - x0, dy = p[b][1] - y0, len = Math.hypot(dx, dy) || 1;
+    let far = 0, at = -1;
+    for (let i = a + 1; i < b; i++) { const d = Math.abs((p[i][0] - x0) * dy - (p[i][1] - y0) * dx) / len; if (d > far) { far = d; at = i; } }
+    if (at > 0 && far > tol) { keep[at] = 1; todo.push([a, at], [at, b]); }
+  }
+  return p.filter((_, i) => keep[i]);
+}
+
+// ---------------------------------------------------------------- all together
+
+/**
+ * A maker for one picture (rgba: its pixels at working size). make(options):
+ *   n: how many colors, or colors: ['#rrggbb', ...] to use exactly those
+ *   detail: 'low' | 'medium' | 'high'
+ * Returns { w, h, scale, labels (per working pixel: palette index, 255 = stays
+ * white), palette: ['#..'], lost (asked-for colors that ended up unused),
+ * trace, spots: [{ x, y, r, i }] (page pixels), shapes }.
+ */
+export function pageMaker({ data, w, h }) {
+  const lab = new Float32Array(w * h * 3);
+  for (let i = 0, p = 0, q = 0; i < w * h; i++, p += 4, q += 3) {
+    const a = data[p + 3] / 255, mix = (v) => Math.round(255 + (v - 255) * a); // see-through = paper
+    const t = toLab(mix(data[p]), mix(data[p + 1]), mix(data[p + 2]));
+    lab[q] = t[0]; lab[q + 1] = t[1]; lab[q + 2] = t[2];
+  }
+  const softened = {};
+  const scale = PAGE_EDGE / Math.max(w, h);
+  return ({ n = 16, detail = 'medium', colors = null }) => {
+    const D = DETAIL[detail] || DETAIL.medium;
+    const flat = softened[detail] || (softened[detail] = soften(lab, w, h, D.soft, D.rounds));
+    const cs = colors ? colors.map((c) => toLab(...rgbOf(c))) : pickColors(flat, n);
+    let L = nearestColors(flat, cs);
+    for (let k = 0; k < 2; k++) L = vote(L, w, h, D.vote, cs.length);
+    joinSmall(L, w, h, cs, D.r / scale);
+
+    // each color as it really is in the picture (the average of its pixels)
+    const sum = cs.map(() => [0, 0, 0, 0]);
+    for (let i = 0, p = 0; i < L.length; i++, p += 4) { const s = sum[L[i]]; s[0] += data[p]; s[1] += data[p + 1]; s[2] += data[p + 2]; s[3]++; }
+    let used = cs.map((c, i) => ({ i, lab: c, n: sum[i][3], hex: colors ? colors[i] : hexOf(sum[i][0] / (sum[i][3] || 1), sum[i][1] / (sum[i][3] || 1), sum[i][2] / (sum[i][3] || 1)) }));
+    const lost = colors ? used.filter((u) => !u.n).map((u) => u.hex) : [];
+    // paper-white shapes stay white: nothing to color, no number
+    const white = (u) => u.lab[0] > 95.5 && Math.hypot(u.lab[1], u.lab[2]) < 5;
+    const map = new Uint8Array(256).fill(255);
+    used = used.filter((u) => u.n && !white(u));
+    if (!colors) used.sort((a, b) => b.lab[0] - a.lab[0]); // light to dark
+    used.forEach((u, k) => { map[u.i] = k; });
+    const labels = L.map((v) => map[v]);
+    const width = detail === 'high' ? 3.4 : 4;
+    const trace = { v: 0, W: Math.round(w * scale), H: Math.round(h * scale), width, ...outlines(labels, w, h, scale, width / 2), keep: new Uint32Array(0), stats: {} };
+    const { list, d } = shapesOf(labels, w, h);
+    const spots = numberSpots(labels, w, h, d, 9 / scale, Math.min(D.r, 18) / scale, list)
+      .map((s) => ({ x: ((s.at % w) + 0.5) * scale, y: (((s.at / w) | 0) + 0.5) * scale, r: s.r * scale, i: s.c }));
+    return { w, h, scale, labels, palette: used.map((u) => u.hex), lost, trace, spots, shapes: list.filter((s) => s.c !== 255).length };
+  };
+}
+
+/** How tall a number with this many digits can be in a spot with room r. */
+export const numberHeight = (r, digits) => Math.max(9, Math.min(34, r * (digits > 1 ? 1.1 : 1.35)));
