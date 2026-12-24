@@ -6,12 +6,12 @@ import Drawings from './Drawings.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 
-// Bottom bar: four big buttons a kid can read at a glance.
+// Bottom bar: one button for each kind of thing, then what's going on.
 const SECTIONS = [
-  { id: 'home', label: 'Books', icon: 'book' },
+  { id: 'numbers', label: 'Numbers', icon: 'numbers' },
+  { id: 'coloring', label: 'Coloring', icon: 'brush' },
   { id: 'draw', label: 'Draw', icon: 'pencil' },
-  { id: 'wip', label: 'Keep going', icon: 'brush' },
-  { id: 'levels', label: 'Pick a page', icon: 'star' },
+  { id: 'wip', label: 'Keep going', icon: 'clock' },
   { id: 'gallery', label: 'Pictures', icon: 'image' },
 ];
 const LEVEL_INFO = {
@@ -65,11 +65,15 @@ export default function Library() {
   const [usage, setUsage] = useState(null);
   const [progress, setProgress] = useState(new Map()); // key -> { thumb, done }
   const [section, setSection] = useState(() => {
-    let t = 'home';
-    try { t = sessionStorage.getItem('mc-section') || 'home'; } catch { /* ignore */ }
-    return SECTIONS.some((x) => x.id === t) ? t : 'home';
+    let t = null;
+    try { t = sessionStorage.getItem('mc-section'); } catch { /* ignore */ }
+    return SECTIONS.some((x) => x.id === t) ? t : 'numbers';
   });
-  const [level, setLevel] = useState('easy');
+  // Numbers tab: whole books, or single pages by how hard they are
+  const [byLevel, setByLevelState] = useState(() => { try { return sessionStorage.getItem('mc-by-level') === '1'; } catch { return false; } });
+  const setByLevel = (on) => { setByLevelState(on); try { sessionStorage.setItem('mc-by-level', on ? '1' : ''); } catch { /* ignore */ } };
+  const [level, setLevelState] = useState(() => { try { const l = sessionStorage.getItem('mc-level'); return LEVELS.includes(l) ? l : 'easy'; } catch { return 'easy'; } });
+  const setLevel = (l) => { setLevelState(l); try { sessionStorage.setItem('mc-level', l); } catch { /* ignore */ } };
   const [adding, setAdding] = useState(false);     // the "Add a book" sheet
   const [coverFor, setCoverFor] = useState(null);  // book whose cover is being picked
   const importStyle = useRef(null);
@@ -263,13 +267,10 @@ export default function Library() {
     }
   };
 
-  const shelves = useMemo(() => {
-    if (!books) return null;
-    return [
-      { id: 'cbn', title: 'Color by number', books: books.filter((b) => b.style !== 'free') },
-      { id: 'free', title: 'Coloring books', books: books.filter((b) => b.style === 'free' && !b.draw) },
-    ];
-  }, [books]);
+  const shelf = useMemo(() => {
+    if (!books || (section !== 'numbers' && section !== 'coloring')) return null;
+    return books.filter((b) => !b.draw && (b.style === 'free') === (section === 'coloring'));
+  }, [books, section]);
 
   // How far each book is: pages finished and pages being colored.
   const bookStats = useMemo(() => {
@@ -285,7 +286,7 @@ export default function Library() {
 
   // Pages for the difficulty levels, easiest first.
   const levelPages = useMemo(() => {
-    if (!books || section !== 'levels') return [];
+    if (!books || section !== 'numbers' || !byLevel) return [];
     const out = [];
     for (const b of books) {
       if (b.style === 'free') continue; // levels are for color by number
@@ -294,13 +295,15 @@ export default function Library() {
     }
     out.sort((a, b) => a.colors - b.colors || a.book.name.localeCompare(b.book.name) || a.page - b.page);
     return out;
-  }, [books, section, level]);
+  }, [books, section, byLevel, level]);
 
   const ranges = LEVEL_RANGES;
 
-  const keepGoing = inProgress.slice(0, 12);
+  // pages being colored, of the kind this tab is about
+  const going = inProgress.filter((x) => !x.book.draw && (x.book.style === 'free') === (section === 'coloring'));
+  const keepGoing = going.slice(0, 12);
   const drawBook = books?.find((b) => b.draw) || null;
-  const noBooks = books && !books.some((b) => !b.draw);
+  const free = section === 'coloring';
 
   const wipTile = ({ key, book, page, pr, kid }) => (
     <button key={key} className="page-tile started wip-tile" style={kid ? { '--kid': kidColor(appSettings, kid) } : undefined} onClick={() => go(`/book/${book.id}/page/${page}`)}>
@@ -323,47 +326,55 @@ export default function Library() {
       {error && <div className="notice error">{error}</div>}
       <input ref={fileRef} type="file" accept="application/pdf,.pdf" hidden onChange={onPdf} />
 
-      {section === 'home' && (
+      {(section === 'numbers' || section === 'coloring') && (
         <>
-          {keepGoing.length > 0 && (
-            <section className="home-sec">
-              <div className="sec-head">
-                <h2>Keep coloring</h2>
-                {inProgress.length > keepGoing.length && <button className="link-btn" onClick={() => pickSection('wip')}>See all {inProgress.length}</button>}
+          <div className="tab-head">
+            <h2 className="sec-title">{free ? 'Coloring books' : 'Color by number'}</h2>
+            {!free && shelf?.length > 0 && (
+              <div className="seg tab-seg">
+                <button className={!byLevel ? 'on' : ''} aria-pressed={!byLevel} onClick={() => setByLevel(false)}>Books</button>
+                <button className={byLevel ? 'on' : ''} aria-pressed={byLevel} onClick={() => setByLevel(true)}>Pick a page</button>
               </div>
-              <div className="strip">{keepGoing.map(wipTile)}</div>
-            </section>
-          )}
+            )}
+            {shelf?.length > 0 && <button className="pill" onClick={() => setAdding(true)}><Icon.plus /> Add a book</button>}
+          </div>
 
-          {noBooks && !status && (
+          {shelf && !shelf.length && !status && (
             <div className="empty">
-              <p>No books yet.</p>
+              <p>{free ? 'No coloring books yet.' : 'No color by number books yet.'}</p>
               <button className="pill primary" onClick={() => setAdding(true)}><Icon.plus /> Add a book</button>
               <p className="muted">Your books and coloring stay on this device. Nothing is uploaded.</p>
             </div>
           )}
 
-          {shelves?.filter((sh) => sh.books.length).map((sh) => (
-            <section key={sh.id} className="home-sec">
-              <div className="sec-head"><h2>{sh.title}</h2></div>
-              <div className="shelf">
-                {sh.books.map((b) => (
-                  <BookCard key={b.id} book={b} stats={bookStats.get(b.id)} onOpen={() => go(`/book/${b.id}`)} onCover={() => setCoverFor(b)} />
-                ))}
+          {(free || !byLevel) && shelf?.length > 0 && (
+            <>
+              {keepGoing.length > 0 && (
+                <section className="home-sec">
+                  <div className="sec-head">
+                    <h3>Keep coloring</h3>
+                    {going.length > keepGoing.length && <button className="link-btn" onClick={() => pickSection('wip')}>See all {going.length}</button>}
+                  </div>
+                  <div className="strip">{keepGoing.map(wipTile)}</div>
+                </section>
+              )}
+              <section className="home-sec">
+                {keepGoing.length > 0 && <div className="sec-head"><h3>All books</h3></div>}
+                <div className="shelf">
+                  {shelf.map((b) => (
+                    <BookCard key={b.id} book={b} stats={bookStats.get(b.id)} onOpen={() => go(`/book/${b.id}`)} onCover={() => setCoverFor(b)} />
+                  ))}
+                </div>
+              </section>
+              <div className="grownups">
+                <p className="muted footnote">
+                  Press and hold a cover to change it.<br />
+                  {usage && <>Using {formatSize(usage.usage)} of storage on this device. </>}
+                  Version {__BUILD__}
+                </p>
+                <Storage onFreed={() => navigator.storage?.estimate?.().then(setUsage)} />
               </div>
-            </section>
-          ))}
-
-          {!noBooks && books && (
-            <div className="grownups">
-              <button className="pill" onClick={() => setAdding(true)}><Icon.plus /> Add a book</button>
-              <p className="muted footnote">
-                Press and hold a cover to change it.<br />
-                {usage && <>Using {formatSize(usage.usage)} of storage on this device. </>}
-                Version {__BUILD__}
-              </p>
-              <Storage onFreed={() => navigator.storage?.estimate?.().then(setUsage)} />
-            </div>
+            </>
           )}
         </>
       )}
@@ -378,9 +389,8 @@ export default function Library() {
         </>
       )}
 
-      {section === 'levels' && (
+      {section === 'numbers' && byLevel && shelf?.length > 0 && (
         <>
-          <h2 className="sec-title">Pick a page</h2>
           <div className="level-pick">
             {LEVELS.map((l) => (
               <button key={l} className={`level-btn lv-${l}${level === l ? ' on' : ''}`} onClick={() => setLevel(l)} aria-pressed={level === l}>
@@ -474,17 +484,19 @@ export default function Library() {
         <div className="sheet-back" onClick={() => setAdding(false)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-head"><b>Add a book</b><button className="icon-btn" aria-label="Close" onClick={() => setAdding(false)}><Icon.close /></button></div>
-            <h3>Color by number</h3>
+            {!free && <><h3>Color by number</h3>
             <div className="lib-actions">
               <button className="big-btn" onClick={() => pickPdf(null)}><Icon.book /> <span><b>Import a PDF book</b><small>Scanned mystery coloring books work best</small></span></button>
               <button className="big-btn" onClick={() => go('/make')}><Icon.image /> <span><b>Make one from a picture</b><small>Any photo or drawing becomes a page with numbers</small></span></button>
               <button className="big-btn" onClick={() => go('/photo')}><Icon.camera /> <span><b>Add a page from a photo</b><small>Snap a page you own, get its color key</small></span></button>
             </div>
-            <h3>Coloring book</h3>
+            </>}
+            {free && <><h3>Coloring book</h3>
             <div className="lib-actions">
               <button className="big-btn" onClick={() => pickPdf('free')}><Icon.book /> <span><b>Import a PDF book</b><small>Any coloring book: pick your own colors</small></span></button>
               <button className="big-btn" onClick={() => go('/drawing')}><Icon.camera /> <span><b>Add a page from a photo</b><small>Snap a coloring page you own</small></span></button>
             </div>
+            </>}
             <p className="muted small">Your books and coloring stay on this device. Nothing is uploaded.</p>
           </div>
         </div>
