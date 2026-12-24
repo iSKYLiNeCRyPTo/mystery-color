@@ -2,6 +2,7 @@
 // page in a background worker and kept on the device.
 
 import { dbGet, dbPut } from './db.js';
+import { pack, unpack } from './pack.js';
 import { REDRAW_VERSION, prepare } from './redraw.js';
 import { SPOT_VERSION, spotMask } from './spot.js';
 
@@ -64,7 +65,14 @@ export async function preparePage(bookId, n, job, onWork, spot = null) {
   const sig = sigOf(job.W, job.H, job.threshold, job.gap);
   const key = cacheKey(bookId, n);
   const cached = await dbGet('thumbs', key).catch(() => null);
-  if (cached?.sig === sig && cached.trace) return cached;
+  if (cached?.sig === sig && cached.z) {
+    try { return await unpack(cached); } catch (e) { console.warn('Kept page unreadable, making it again', e); }
+  }
+  if (cached?.sig === sig && cached.trace) {
+    // kept by an earlier version, unpacked: keep it small from now on
+    pack({ crop: cached.crop, trace: cached.trace, spots: cached.spots }).then((p) => dbPut('thumbs', key, { sig, ...p })).catch(() => {});
+    return cached;
+  }
   onWork?.();
   // Numbers first (see spot.js): found in the sharp print, then kept out of
   // the line tracing.
@@ -73,8 +81,8 @@ export async function preparePage(bookId, n, job, onWork, spot = null) {
     try { spots = await spot(); } catch (e) { console.warn('Finding the numbers first failed', e); }
   }
   const r = await run(spots?.length ? { ...job, lift: spotMask(spots, job.W, job.H) } : job);
-  const rec = { sig, crop: r.crop, trace: r.trace, spots };
-  const saved = dbPut('thumbs', key, rec);
+  const rec = { crop: r.crop, trace: r.trace, spots };
+  const saved = pack(rec).then((p) => dbPut('thumbs', key, { sig, ...p }));
   saved.catch((e) => console.warn('Could not keep the clean page', e));
   return { ...rec, saved };
 }
@@ -82,7 +90,7 @@ export async function preparePage(bookId, n, job, onWork, spot = null) {
 /** Is the clean page for book page n already kept for this page size? */
 export async function hasCleanPage(bookId, n, W, H, threshold, gap) {
   const cached = await dbGet('thumbs', cacheKey(bookId, n)).catch(() => null);
-  return cached?.sig === sigOf(W, H, threshold, gap) && !!cached.trace;
+  return cached?.sig === sigOf(W, H, threshold, gap) && !!(cached.z || cached.trace);
 }
 
 /**
@@ -105,13 +113,13 @@ export async function warmPage(bookId, n, pageData, { threshold, gap }, spot = n
     pending.set(id, { resolve, reject });
     w.postMessage({ id, raw: { data, W, H, threshold, gap, lift } }, lift ? [data, lift.buffer] : [data]);
   });
-  await dbPut('thumbs', cacheKey(bookId, n), { sig: sigOf(W, H, threshold, gap), crop: r.crop, trace: r.trace, spots });
+  await dbPut('thumbs', cacheKey(bookId, n), { sig: sigOf(W, H, threshold, gap), ...(await pack({ crop: r.crop, trace: r.trace, spots })) });
 }
 
 /** Same, before the page is rendered: a clean page kept at this detail (long edge). */
 export async function hasCleanAlready(bookId, n, quality, threshold, gap) {
   const cached = await dbGet('thumbs', cacheKey(bookId, n)).catch(() => null);
   const [ver, size, t, g] = (cached?.sig || '').split(':');
-  if (!cached?.trace || ver !== `${REDRAW_VERSION}.${SPOT_VERSION}` || t !== String(threshold) || g !== String(gap)) return false;
+  if (!(cached?.z || cached?.trace) || ver !== `${REDRAW_VERSION}.${SPOT_VERSION}` || t !== String(threshold) || g !== String(gap)) return false;
   return Math.abs(Math.max(...size.split('x').map(Number)) - quality) <= 2;
 }

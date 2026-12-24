@@ -7,6 +7,7 @@
 
 import { dbGet, dbPut } from './db.js';
 import { describeGlyph } from './codes.js';
+import { pack, unpack } from './pack.js';
 
 /** Quick fingerprint of a big array. */
 function hash(a) {
@@ -17,16 +18,6 @@ function hash(a) {
   for (let i = 0; i < words; i++) h = Math.imul(h ^ v[i], 0x01000193) ^ (h >>> 15);
   for (let i = words << 2; i < a.byteLength && a.BYTES_PER_ELEMENT === 1; i++) h = Math.imul(h ^ a[i], 0x01000193);
   return h >>> 0;
-}
-
-/** Packed small (the marks are mostly blank paper): a page's reading takes a few MB as it is. */
-async function pack(bytes) {
-  if (typeof CompressionStream === 'undefined') return bytes; // older iPads: kept as it is
-  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
-}
-async function unpack(bytes, size) {
-  if (bytes.byteLength === size) return bytes;
-  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
 }
 
 const keyOf = (bookId, n) => `${bookId}:${n}:read`;
@@ -41,14 +32,12 @@ export function readSig(o) {
 /** The kept reading, in the shape analyzePage gives it, or null. */
 export async function keptRead(bookId, n, sig, { partition, W, H, codes }) {
   const rec = await dbGet('thumbs', keyOf(bookId, n)).catch(() => null);
-  if (rec?.sig !== sig || !rec.packed) return null;
-  let inks;
-  try {
-    inks = await unpack(rec.packed, rec.size);
-    if (inks.byteLength !== rec.size) return null;
-  } catch { return null; } // read again
+  if (rec?.sig !== sig || !rec.z) return null;
+  let kept;
+  try { kept = await unpack(rec); } catch { return null; } // read again
+  const { inks } = kept;
   const regions = partition.regions.map((r) => (r ? { ...r, glyphs: [] } : null));
-  const glyphs = rec.glyphs.map((k) => {
+  const glyphs = kept.glyphs.map((k) => {
     const g = { ...k };
     g.hi = { ink: Float32Array.from(inks.subarray(k.hi.at, k.hi.at + k.hi.w * k.hi.h)), w: k.hi.w, h: k.hi.h };
     g.vec = describeGlyph(g.hi.ink, g.hi.w, g.hi.h).vec; // (worked out from the mark: too big to keep)
@@ -71,5 +60,5 @@ export async function keepRead(bookId, n, sig, an) {
     if (g.scores) g.scores = [...g.scores];
     return g;
   });
-  await dbPut('thumbs', keyOf(bookId, n), { sig, glyphs, size: inks.byteLength, packed: await pack(inks) });
+  await dbPut('thumbs', keyOf(bookId, n), { sig, ...(await pack({ glyphs, inks })) });
 }

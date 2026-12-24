@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listBooks, importPdf, pageKey, splitKey, scanBook, needsScan, difficultyOf, LEVEL_RANGES } from '../lib/pages.js';
-import { dbAll, dbKeys, dbGet, dbPut, dbDel, loadSettings, kidColor } from '../lib/db.js';
+import { dbAll, dbKeys, dbGet, dbPut, dbDel, loadSettings, kidColor, preparedSize, freeUpSpace } from '../lib/db.js';
 import Thumb from './Thumb.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -24,6 +24,36 @@ function formatSize(bytes) {
   if (!bytes) return '';
   if (bytes > 1e9) return (bytes / 1e9).toFixed(1) + ' GB';
   return Math.round(bytes / 1e6) + ' MB';
+}
+
+/** Pages made ready take room; they can go and be worked out again. Coloring and books are never touched. */
+function Storage({ onFreed }) {
+  const [state, setState] = useState(null); // null, 'busy', or { pages, bytes }
+  const [note, setNote] = useState('');
+  const look = async () => {
+    setNote('');
+    setState('busy');
+    try { setState(await preparedSize()); } catch (e) { console.error(e); setState(null); setNote("Couldn't check right now. Try again."); }
+  };
+  const clear = async () => {
+    setState('busy');
+    try { await freeUpSpace(); onFreed(); setNote('Done. Pages will be prepared again when opened.'); } catch (e) { console.error(e); setNote("Couldn't clear them. Try again."); }
+    setState(null);
+  };
+  return (
+    <div className="storage-box">
+      {!state && <button className="pill" onClick={look}>Free up space</button>}
+      {state === 'busy' && <span className="muted">Checking…</span>}
+      {state?.pages === 0 && <span className="muted">Nothing to clear: no prepared pages.</span>}
+      {state?.pages > 0 && (
+        <>
+          <p className="muted">{state.pages} prepared {state.pages === 1 ? 'page uses' : 'pages use'} {formatSize(state.bytes) === '0 MB' ? 'less than 1 MB' : formatSize(state.bytes)}. Clearing them keeps all books and coloring, but those pages open slower the next time.</p>
+          <button className="pill" onClick={clear}>Clear prepared pages</button> <button className="pill" onClick={() => setState(null)}>Keep them</button>
+        </>
+      )}
+      {note && <p className="muted" role="status">{note}</p>}
+    </div>
+  );
 }
 
 export default function Library() {
@@ -329,6 +359,7 @@ export default function Library() {
                 {usage && <>Using {formatSize(usage.usage)} of storage on this device. </>}
                 Version {__BUILD__}
               </p>
+              <Storage onFreed={() => navigator.storage?.estimate?.().then(setUsage)} />
             </div>
           )}
         </>

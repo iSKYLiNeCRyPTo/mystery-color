@@ -87,9 +87,29 @@ async function run(store, mode, fn) {
   }
 }
 
-/** Make room when the iPad is full: drop what can be worked out again (pages made ready). */
+// Pages made ready (clean copies and read numbers): worked out again when needed.
+const PREPARED = /:(read|lines|ok)$/;
+
+/** How much room pages made ready take: { pages, bytes }. */
+export async function preparedSize() {
+  const out = { pages: 0, bytes: 0 };
+  const count = (v) => {
+    if (ArrayBuffer.isView(v)) out.bytes += v.byteLength;
+    else if (Array.isArray(v)) out.bytes += v.length * 8;
+    else if (v && typeof v === 'object') for (const x of Object.values(v)) count(x);
+  };
+  // one at a time: together they could be hundreds of MB
+  for (const k of (await dbKeys('thumbs')).map(String)) {
+    if (!PREPARED.test(k)) continue;
+    if (k.endsWith(':lines')) out.pages++;
+    count(await dbGet('thumbs', k));
+  }
+  return out;
+}
+
+/** Drop the pages made ready (coloring is never touched). */
 export async function freeUpSpace() {
-  const keys = (await dbKeys('thumbs')).filter((k) => /:(read|lines|ok)$/.test(String(k)));
+  const keys = (await dbKeys('thumbs')).filter((k) => PREPARED.test(String(k)));
   if (keys.length) await run('thumbs', 'readwrite', (s) => { for (const k of keys) s.delete(k); });
   return keys.length;
 }

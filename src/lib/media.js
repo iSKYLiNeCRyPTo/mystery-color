@@ -55,6 +55,8 @@ export const MEDIA = {
   watercolor: { label: 'Watercolor', opacity: 0.38, edge: 0.45, bleed: 0.18 },
   // colored pencil: grainy, follows the paper's tooth, fills in as you layer
   pencil: { label: 'Pencil', opacity: 0.6, edge: 0.3 },
+  // spray: very soft, covers what's under it, builds up slowly
+  spray: { label: 'Spray', opacity: 0.4, edge: 1 },
   eraser: { label: 'Eraser', edge: 0.3 },
 };
 
@@ -87,7 +89,7 @@ export class WetStroke {
   seg(x0, y0, x1, y1, w, level, W, H) {
     const r = w / 2, soft = Math.max(0.75, r * (MEDIA[this.medium]?.edge ?? 0.3));
     const dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy, len = Math.sqrt(len2);
-    const gap = Math.max(3, 1.6 * r);
+    const gap = Math.max(3, 1.6 * r), cloud = this.medium === 'spray';
     const bx0 = Math.max(0, Math.floor(Math.min(x0, x1) - r - 1)), by0 = Math.max(0, Math.floor(Math.min(y0, y1) - r - 1));
     const bx1 = Math.min(W - 1, Math.ceil(Math.max(x0, x1) + r + 1)), by1 = Math.min(H - 1, Math.ceil(Math.max(y0, y1) + r + 1));
     for (let y = by0; y <= by1; y++) {
@@ -100,6 +102,7 @@ export class WetStroke {
         if (d >= r + 0.5) continue;
         let c = (r + 0.5 - d) / soft;
         if (c > 1) c = 1;
+        if (cloud) c = c * c * (3 - 2 * c);
         const v = c * level;
         if (v <= 0.002) continue;
         const tl = this.tile((x / TILE) | 0, ty), i = oy + (x - ((x / TILE) | 0) * TILE);
@@ -137,6 +140,7 @@ export function strokeLevel(medium, pressure, pen) {
   if (!pen) return medium === 'pencil' ? 0.75 : 1;
   const p = Math.max(0.05, Math.min(1, pressure || 0.5));
   if (medium === 'pencil') return 0.25 + 0.75 * p; // press harder, darker
+  if (medium === 'spray') return 0.25 + 0.75 * p;
   if (medium === 'watercolor') return 0.45 + 0.55 * p; // more pigment
   return 0.8 + 0.2 * p; // markers are even
 }
@@ -145,10 +149,11 @@ export function strokeLevel(medium, pressure, pen) {
  * Lay a stroke down: base (RGBA of the paint before the stroke), cov
  * (0..1 per pixel: how much of the stroke is on it), rgb the color.
  * ox, oy: where the area sits on the page (textures stay put as you layer).
+ * strength: 0..1, how strong the color goes on.
  * `wet`: the watercolor has settled (edges darken, pigment granulates).
  * Returns new RGBA.
  */
-export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false) {
+export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false, strength = 1) {
   const out = new Uint8ClampedArray(base);
   const t = tex();
   const m = MEDIA[medium] || MEDIA.marker;
@@ -162,10 +167,10 @@ export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false) {
     const c = Math.min(1, k), layers = Math.max(1, k);
     const o = i * 4, gx = ox + x, gy = oy + y;
     if (medium === 'eraser') {
-      out[o + 3] = Math.round(out[o + 3] * (1 - c));
+      out[o + 3] = Math.round(out[o + 3] * (1 - c * strength));
       continue;
     }
-    let a = m.opacity * c;
+    let a = m.opacity * c * strength;
     if (medium === 'marker') a *= 0.93 + 0.14 * at(t.streak, gx, gy);
     else if (medium === 'pencil') {
       // the pencil catches the tops of the paper's tooth; more layers fill the dips
@@ -180,6 +185,11 @@ export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false) {
     // multiply onto what's there (white paper where nothing is): each layer darkens
     const painted = out[o + 3] / 255;
     const br = 255 + (out[o] - 255) * painted, bg = 255 + (out[o + 1] - 255) * painted, bb = 255 + (out[o + 2] - 255) * painted;
+    if (medium === 'spray') {
+      const s = 1 - Math.pow(1 - a, layers);
+      out[o] = br + (cr - br) * s; out[o + 1] = bg + (cg - bg) * s; out[o + 2] = bb + (cb - bb) * s; out[o + 3] = 255;
+      continue;
+    }
     const f = (v) => (layers > 1 ? Math.pow(1 - a + (a * v) / 255, layers) : 1 - a + (a * v) / 255);
     out[o] = br * f(cr);
     out[o + 1] = bg * f(cg);
@@ -196,6 +206,35 @@ function edgePool(cov, w, h) {
   const pool = new Float32Array(w * h);
   for (let i = 0; i < pool.length; i++) if (cov[i] > 0.05) pool[i] = Math.max(0, Math.min(1, cov[i]) - Math.min(1, near[i])) * 2.2;
   return pool;
+}
+
+/**
+ * Blend: a clean finger dragged through the color. It carries some of what
+ * it touched and leaves it further on. d: RGBA of the area at (ox, oy), w
+ * wide, changed in place; stamps: [{ x, y, r, k }] in page pixels, close
+ * together; load: what the finger carries (pass the same one all stroke);
+ * inside(x, y): may this pixel change?
+ */
+export function smudge(d, w, h, ox, oy, stamps, load, inside) {
+  for (const { x, y, r, k } of stamps) {
+    const R = Math.ceil(r), n = 2 * R + 1;
+    if (load.n !== n) { load.n = n; load.c = null; }
+    const cx = Math.round(x), cy = Math.round(y), fresh = !load.c;
+    const c = load.c || (load.c = new Float32Array(n * n * 4));
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const gx = cx - R + i, gy = cy - R + j, dist = Math.hypot(i - R, j - R);
+      const o = ((gy - oy) * w + gx - ox) * 4, q = (j * n + i) * 4;
+      if (dist > r || gx < ox || gy < oy || gx >= ox + w || gy >= oy + h || !inside(gx, gy)) { if (fresh) c[q] = c[q + 1] = c[q + 2] = c[q + 3] = 0; continue; }
+      const al = d[o + 3] / 255, p0 = d[o] * al, p1 = d[o + 1] * al, p2 = d[o + 2] * al, p3 = d[o + 3];
+      if (fresh) { c[q] = p0; c[q + 1] = p1; c[q + 2] = p2; c[q + 3] = p3; continue; }
+      const edge = Math.min(1, (r - dist) / Math.max(1, r * 0.5)), t = k * edge;
+      const n0 = p0 + (c[q] - p0) * t, n1 = p1 + (c[q + 1] - p1) * t, n2 = p2 + (c[q + 2] - p2) * t, n3 = p3 + (c[q + 3] - p3) * t;
+      // the finger picks up a little of what's here
+      c[q] += (p0 - c[q]) * 0.12; c[q + 1] += (p1 - c[q + 1]) * 0.12; c[q + 2] += (p2 - c[q + 2]) * 0.12; c[q + 3] += (p3 - c[q + 3]) * 0.12;
+      if (n3 < 3) { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; continue; }
+      d[o] = Math.round((n0 * 255) / n3); d[o + 1] = Math.round((n1 * 255) / n3); d[o + 2] = Math.round((n2 * 255) / n3); d[o + 3] = Math.round(n3);
+    }
+  }
 }
 
 export function boxBlur(src, w, h, r) {

@@ -3,6 +3,7 @@ import { Painter } from '../lib/painter.js';
 import { dbGet, dbPut, freeUpSpace, loadSettings, saveSettings, newId, kidColor } from '../lib/db.js';
 import { loadPageCanvas, pageKey, kidKey, stepPage, isColoringPage, isFreeBook } from '../lib/pages.js';
 import ColorPicker, { STARTER_COLORS } from './ColorPicker.jsx';
+import Dial from './Dial.jsx';
 import { PATTERNS } from '../lib/media.js';
 import { codeStatus, confidentGlyphs, readWithKey } from '../lib/codes.js';
 import { warmPage, hasCleanAlready } from '../lib/trace.js';
@@ -35,10 +36,22 @@ const TOOLS = [
   { id: 'pattern', label: 'Patterns', icon: 'pattern', tip: 'Fill a shape with dots, stripes, hearts, glitter…' },
   { id: 'marker', label: 'Marker', icon: 'marker', tip: 'Alcohol marker: color over it again to make it darker' },
   { id: 'watercolor', label: 'Paint', icon: 'water', tip: 'Watercolor: see-through, darker at the edges and where it overlaps' },
-  { id: 'pencil', label: 'Pencil', icon: 'pencil', tip: 'Colored pencil: press harder for darker' },
+  { id: 'pencil', label: 'Pencil', icon: 'pencil', tip: 'Colored pencil: press harder for darker, lay it on its side to shade' },
+  { id: 'spray', label: 'Spray', icon: 'spray', tip: 'Soft spray: good for shading, light colors show over dark ones' },
   { id: 'brush', label: 'Crayon', icon: 'brush', tip: 'Solid color that snaps to the shape' },
+  { id: 'blend', label: 'Blend', icon: 'blend', tip: 'Smudge colors into each other' },
   { id: 'eraser', label: 'Eraser', icon: 'eraser', tip: 'Rub out color' },
 ];
+const MEDIA_TOOLS = ['marker', 'watercolor', 'pencil', 'spray', 'blend', 'eraser'];
+// Each tool keeps its own size (screen points) and strength.
+const TOOL_START = { marker: { size: 24 }, watercolor: { size: 40 }, pencil: { size: 12 }, spray: { size: 56, strength: 0.7 }, brush: { size: 20 }, blend: { size: 32, strength: 0.8 }, eraser: { size: 28 } };
+const toolOf = (settings, id) => ({ strength: 1, ...TOOL_START[id], ...(settings?.toolFeel?.[id] || {}) });
+const SIZE_MIN = 3, SIZE_MAX = 110; // the slider gives small sizes more room
+const sizeAt = (v) => SIZE_MIN * Math.pow(SIZE_MAX / SIZE_MIN, v);
+const sizeTo = (px) => Math.log(px / SIZE_MIN) / Math.log(SIZE_MAX / SIZE_MIN);
+const strengthAt = (v) => 0.1 + 0.9 * v;
+const STEADY = { off: 0, some: 5, lots: 14 };
+const FEEL = { light: 0.6, normal: 1, firm: 1.6 };
 
 /** The picture on a mat inside a frame in the kid's color. */
 async function framed(blob, frame) {
@@ -119,6 +132,7 @@ export default function Editor({ bookId, page }) {
   const [saveAlert, setSaveAlert] = useState(''); // coloring that can't be saved: said loud and clear
   const [zoom, setZoom] = useState(1);
   const zoomTimer = useRef(0);
+  const pickRef = useRef(null); // latest useFreeColor, for the painter
   const [toast, setToast] = useState(null);
   const [pct, setPct] = useState(0);
   const [smooth, setSmooth] = useState(false);
@@ -270,7 +284,7 @@ export default function Editor({ bookId, page }) {
     };
     whenIdle(saveTimer, saveNow, Math.max(300, Math.min(4000, 15000 - (now - dirtyAt.current))));
     // brush strokes come in runs: counted once, when the run pauses
-    whenIdle(progressTimer, () => measure(true), painterRef.current?.tool === 'brush' ? 1500 : 500);
+    whenIdle(progressTimer, () => measure(true), painterRef.current?.mode === 'brush' ? 2500 : 500);
   }, [saveNow, measure]);
 
   /** Ask who's coloring this page; resolves with the name picked. */
@@ -398,6 +412,7 @@ export default function Editor({ bookId, page }) {
       viewportRef.current, stageRef.current, colorRef.current, lineRef.current, smoothRef.current,
       {
         onChange: markDirty,
+        onPick: (hex) => { pickRef.current?.(hex); showToast('Picked up that color.', 1500); },
         onHistory: setHist,
         // (shown once the pinch pauses: redoing the toolbars at every step of
         // it would make it stutter)
@@ -837,13 +852,17 @@ export default function Editor({ bookId, page }) {
       // coloring books: the tool on the left rail
       const tool = TOOLS.some((t) => t.id === settings.tool) ? settings.tool : 'fill';
       p.mode = tool === 'fill' || tool === 'pattern' ? 'fill' : 'brush';
-      p.medium = ['marker', 'watercolor', 'pencil', 'eraser'].includes(tool) ? tool : null;
+      p.medium = MEDIA_TOOLS.includes(tool) ? tool : null;
       p.pattern = tool === 'pattern' ? settings.pattern || 'dots' : null;
     } else {
       p.mode = settings.mode === 'brush' ? 'brush' : 'fill';
       p.medium = p.pattern = null;
     }
-    p.brushScreen = BRUSH[settings.brush] || BRUSH.s;
+    const mine = p.free ? toolOf(settings, settings.tool) : null;
+    p.brushScreen = mine?.size || BRUSH[settings.brush] || BRUSH.s;
+    p.strength = mine?.strength ?? 1;
+    p.steady = STEADY[settings.steady] || 0;
+    p.feel = FEEL[settings.feel] || 1;
     p.brushClip = settings.brushClip !== false;
     p.brushLayer = settings.brushLayer !== false;
   }, [settings, loading]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1020,6 +1039,11 @@ export default function Editor({ bookId, page }) {
     setColor(palette[i].color);
   };
 
+  const setToolFeel = (id, patch) => {
+    const all = settingsRef.current?.toolFeel || {};
+    updateSettings({ toolFeel: { ...all, [id]: { ...(all[id] || {}), ...patch } } });
+  };
+
   /** Coloring books: use a color, and keep it at the front of the bar. */
   const useFreeColor = (hex) => {
     const c = hex.toLowerCase();
@@ -1030,6 +1054,8 @@ export default function Editor({ bookId, page }) {
     paletteRef.current = pal;
     setPalette(pal);
   };
+
+  pickRef.current = useFreeColor;
 
   const onColorInput = (e) => {
     const hex = e.target.value;
@@ -1240,19 +1266,23 @@ export default function Editor({ bookId, page }) {
               </button>
             );
           })}
-          {brushy && (
-            <div className="rail-sizes" aria-label="Size">
-              {['xs', 's', 'm', 'l'].map((k) => (
-                <button key={k} className={(BRUSH[settings.brush] ? settings.brush : 's') === k ? 'on' : ''} onClick={() => updateSettings({ brush: k })} title={{ xs: 'Tiny', s: 'Small', m: 'Medium', l: 'Big' }[k]}>
-                  <span style={{ width: { xs: 4, s: 7, m: 11, l: 17 }[k], height: { xs: 4, s: 7, m: 11, l: 17 }[k] }} />
-                </button>
-              ))}
-            </div>
-          )}
           <button className="tool done-tool" onClick={imDone} title="Frame it and put it in the Gallery">
             <Icon.star width={24} height={24} /><span>I'm done!</span>
           </button>
         </aside>
+      )}
+
+      {free && brushy && settings && !loading && (
+        <div className="brush-dials">
+          <Dial label="Size" value={sizeTo(toolOf(settings, tool).size)} onChange={(v) => { if (p) p.brushScreen = sizeAt(v); }}
+            onDone={(v) => setToolFeel(tool, { size: Math.round(sizeAt(v) * 10) / 10 })}
+            preview={(v) => <i style={{ width: sizeAt(v), height: sizeAt(v), background: tool === 'eraser' || tool === 'blend' ? '#d8d8dc' : color }} />} />
+          {tool !== 'brush' && (
+            <Dial label="Strength" value={(toolOf(settings, tool).strength - 0.1) / 0.9} onChange={(v) => { if (p) p.strength = strengthAt(v); }}
+              onDone={(v) => setToolFeel(tool, { strength: Math.round(strengthAt(v) * 100) / 100 })}
+              preview={(v) => <em>{Math.round(strengthAt(v) * 100)}%</em>} />
+          )}
+        </div>
       )}
 
       {free && tool === 'pattern' && settings && !loading && (
@@ -1415,6 +1445,14 @@ export default function Editor({ bookId, page }) {
               ) : <small className="muted">Looking for the answer…</small>}
             </div>
           )}
+          <div className="settings-pick" role="group" aria-label="Pencil feel"><b>Pencil feel</b>
+            <div className="seg">{[['light', 'Light touch'], ['normal', 'Normal'], ['firm', 'Firm press']].map(([k, l]) => <button key={k} className={(settings.feel || 'normal') === k ? 'on' : ''} aria-pressed={(settings.feel || 'normal') === k} onClick={() => updateSettings({ feel: k })}>{l}</button>)}</div>
+            <small>Light touch: a gentle press already colors wide and dark.</small>
+          </div>
+          <div className="settings-pick" role="group" aria-label="Steady lines"><b>Steady lines</b>
+            <div className="seg">{[['off', 'Off'], ['some', 'A little'], ['lots', 'A lot']].map(([k, l]) => <button key={k} className={(settings.steady || 'off') === k ? 'on' : ''} aria-pressed={(settings.steady || 'off') === k} onClick={() => updateSettings({ steady: k })}>{l}</button>)}</div>
+            <small>Smooths out a shaky hand. The line trails the pencil a bit.</small>
+          </div>
           <label>Close line gaps <span>{settings.gap}px</span>
             <input type="range" min="0" max="4" step="1" value={settings.gap} onChange={(e) => updateSettings({ gap: +e.target.value })} />
             <small>Raise it if a fill leaks into a neighboring shape.</small>

@@ -516,3 +516,23 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .prep-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .prep-text small { color: var(--muted); }
 .prep-text progress { width: 100%; height: 8px; accent-color: var(--accent); }
+
+/* Brush size and strength (coloring books) */
+.brush-dials { position: fixed; left: calc(var(--safe-l, 0px) + 94px); top: 50%; transform: translateY(-50%); z-index: 4; display: flex; flex-direction: column; gap: 14px;
+  padding: 14px 6px 10px; border-radius: 22px; background: rgba(28,28,30,.92); box-shadow: 0 6px 24px rgba(0,0,0,.35); }
+.dial { position: relative; width: 52px; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 11px; font-weight: 600; color: #d8d8dc; }
+.dial-track { position: relative; width: 52px; height: min(150px, 20vh); touch-action: none; cursor: ns-resize; }
+.dial-track::before { content: ''; position: absolute; left: 21px; top: 0; bottom: 0; width: 10px; border-radius: 5px; background: #48484a; }
+.dial-track i { position: absolute; left: 21px; bottom: 0; width: 10px; border-radius: 5px; background: #d8d8dc; }
+.dial-track b { position: absolute; left: 11px; width: 30px; height: 18px; border-radius: 9px; background: #fff; transform: translateY(50%); box-shadow: 0 1px 5px rgba(0,0,0,.5); }
+.dial-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
+.dial-preview { position: absolute; left: 66px; top: 50%; transform: translateY(-50%); width: 130px; height: 130px; border-radius: 20px; background: rgba(28,28,30,.92); display: grid; place-items: center; pointer-events: none; }
+.dial-preview i { display: block; border-radius: 50%; }
+.dial-preview em { font-style: normal; font-size: 26px; color: #fff; }
+.brush-ring { position: absolute; left: 0; top: 0; z-index: 3; border-radius: 50%; border: 1.5px solid rgba(0,0,0,.65); box-shadow: 0 0 0 1px rgba(255,255,255,.8); pointer-events: none; display: none; }
+.settings-pick { display: flex; flex-direction: column; gap: 6px; }
+.settings-pick small { color: var(--muted); }
+.seg { display: flex; background: var(--panel-2); border-radius: 12px; padding: 3px; }
+.seg button { flex: 1; min-height: 40px; border: 0; border-radius: 10px; background: transparent; color: inherit; }
+.seg button.on { background: #fff; color: #1c1c1e; font-weight: 600; }
+.storage-box { margin-top: 10px; }

@@ -26,6 +26,8 @@ export const Icon = {
   star: (p) => <svg {...base} {...p}><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z" /></svg>,
   marker: (p) => <svg {...base} {...p}><path d="M14.5 4.5l5 5L10 19H5v-5z" /><path d="M12 7l5 5" /><path d="M3 22h8" /></svg>,
   water: (p) => <svg {...base} {...p}><path d="M12 2.7s6 6.4 6 11a6 6 0 01-12 0c0-4.6 6-11 6-11z" /><path d="M9 14.5a3 3 0 003 3" /></svg>,
+  spray: (p) => <svg {...base} {...p}><rect x="8" y="9" width="9" height="13" rx="2" /><path d="M10 9V6h5v3" /><path d="M6 5h.01M3 3h.01M3 7h.01" /></svg>,
+  blend: (p) => <svg {...base} {...p}><circle cx="9" cy="12" r="6" /><circle cx="15" cy="12" r="6" /></svg>,
   pencil: (p) => <svg {...base} {...p}><path d="M17 3l4 4L8 20l-5 1 1-5z" /><path d="M4 16l4 4" /><path d="M15 5l4 4" /></svg>,
   pattern: (p) => <svg {...base} {...p}><rect x="3" y="3" width="18" height="18" rx="4" /><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" /><circle cx="15.5" cy="8.5" r="1.3" fill="currentColor" /><circle cx="8.5" cy="15.5" r="1.3" fill="currentColor" /><circle cx="15.5" cy="15.5" r="1.3" fill="currentColor" /></svg>,
   palette: (p) => <svg {...base} {...p}><path d="M12 22a10 10 0 110-20c5.5 0 10 4 10 9a5 5 0 01-5 5h-1.8a1.7 1.7 0 00-1.2 2.9 1.7 1.7 0 01-1.2 3.1z" /><circle cx="7.5" cy="11" r="1.2" fill="currentColor" /><circle cx="10.5" cy="7" r="1.2" fill="currentColor" /><circle cx="15.5" cy="7.5" r="1.2" fill="currentColor" /></svg>,
