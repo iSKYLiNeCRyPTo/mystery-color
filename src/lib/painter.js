@@ -112,6 +112,7 @@ export class Painter {
     this.brushLayer = true;    // color by number: the brush colors freely, as a layer over the page
     this.analysis = null;      // printed-code analysis (set by the editor)
     this.getStatus = null;     // () => latest codeStatus result
+    this.paper = null;         // a blank drawing page: its color [r, g, b] (the bottom coat of paint)
     this.strength = 1;         // coloring-book tools: how strong the color goes on (0..1)
     this.steady = 0;           // steady lines: how far the line trails the pencil (screen points)
     this.feel = 1;             // pencil feel: below 1 a light touch counts for more, above 1 for less
@@ -1973,10 +1974,16 @@ export class Painter {
   }
 
   /** Replace the paint layer with an image (saved progress). */
+  /** Empty the paint: nothing at all, or a drawing page's own paper. */
+  barePaper() {
+    this.cctx.clearRect(0, 0, this.W, this.H);
+    if (this.paper) { this.cctx.fillStyle = `rgb(${this.paper.join()})`; this.cctx.fillRect(0, 0, this.W, this.H); }
+  }
+
   loadPaint(source) {
     this.settle();
     this.mayShrink = true;
-    this.cctx.clearRect(0, 0, this.W, this.H);
+    this.barePaper();
     if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     if (source && !this.crop) this.cctx.drawImage(source, 0, 0, this.W, this.H);
     else if (source) {
@@ -2009,7 +2016,7 @@ export class Painter {
 
   /** Fraction (0..1) of the colorable area that has paint. */
   progress(d = this.W ? this.paintData() : null) {
-    if (!this.W || !this.colorableTotal) return 0;
+    if (!this.W || !this.colorableTotal || this.paper) return 0; // (a drawing is never 'all colored in')
     const skip = this.skip;
     let painted = 0;
     for (let i = 0, p = 3; i < skip.length; i++, p += 4) if (!skip[i] && d[p] > 0) painted++;
@@ -2348,9 +2355,11 @@ export class Painter {
     const r = this.viewport.getBoundingClientRect();
     if (!r.width || !this.W) return;
     const w = this.dispW || this.W, h = (this.dispH || this.H) + this.keyShown();
-    const s = Math.min(r.width / w, r.height / h) * 0.94;
+    // a drawing page keeps clear of the tools on the left
+    const left = this.paper ? 166 : 0;
+    const s = Math.min((r.width - left) / w, r.height / h) * 0.94;
     this.fitS = s;
-    this.view = { s, x: (r.width - w * s) / 2, y: (r.height - h * s) / 2 };
+    this.view = { s, x: left + (r.width - left - w * s) / 2, y: (r.height - h * s) / 2 };
     this.applyView();
   }
 
@@ -2634,7 +2643,7 @@ export class Painter {
     // (a start on a line picks the shape next to it, like a tap does).
     let clip = null;
     // Color by number with the brush as a free layer: no lines to stay in
-    const layer = !this.free && this.brushLayer;
+    const layer = !!this.paper || (!this.free && this.brushLayer);
     if (this.brushClip && this.part && !layer) {
       const [sx, sy] = this.pickTapPoint(ix, iy);
       const xi = Math.round(sx), yi = Math.round(sy);
@@ -2713,6 +2722,7 @@ export class Painter {
       const stroke = this.action.type === 'stroke';
       if (!stroke) this.settle();
       const d = (stroke ? this.bctx : this.cctx).getImageData(px, py, 1, 1).data, al = d[3] / 255;
+      if (this.paper && this.paper.every((v, k) => Math.abs(v - d[k]) < 6)) return; // bare paper: just a slow dot
       if (al < 0.3) return;
       if (stroke) this.cancelStroke();
       this.action = null;
@@ -3024,7 +3034,7 @@ export class Painter {
   mediaPut(a, r, wet) {
     const cov = this.strokeCoverage(a, r);
     const base = this.bctx.getImageData(r.x, r.y, r.w, r.h);
-    const out = layStroke(base.data, cov, r.w, r.h, hexToRgb(this.color), a.media, r.x, r.y, wet, this.strength);
+    const out = layStroke(base.data, cov, r.w, r.h, hexToRgb(this.color), a.media, r.x, r.y, wet, this.strength, this.paper);
     this.cctx.putImageData(new ImageData(out, r.w, r.h), r.x, r.y);
     return base;
   }
@@ -3118,6 +3128,7 @@ export class Painter {
   doFill(x, y) {
     this.settle();
     this.clearHint();
+    if (this.paper) return this.pourPaint(Math.round(x), Math.round(y));
     const tap = { x, y };
     [x, y] = this.pickTapPoint(x, y);
     const W = this.W, xi = Math.round(x), yi = Math.round(y);
@@ -3158,6 +3169,85 @@ export class Painter {
     this.paintShapes(masks, erase ? null : [r, g, b], erase ? null : tap);
     if (!erase && reg.area > this.W * this.H * 0.2) this.cb.onLeak?.();
     if (this.settings.fillTouching && masks.length > 1) this.cb.onSpread?.(masks.length - 1);
+    return true;
+  }
+
+  /**
+   * Drawing pages have no printed shapes: the fill runs over everything of
+   * the color tapped, up to the lines the kid drew.
+   */
+  pourPaint(px, py) {
+    const W = this.W, H = this.H;
+    if (px < 0 || py < 0 || px >= W || py >= H) return false;
+    const img = this.cctx.getImageData(0, 0, W, H), d = img.data, at = (py * W + px) * 4;
+    const T = [d[at], d[at + 1], d[at + 2]], C = hexToRgb(this.color), pattern = this.pattern;
+    const off = (i) => Math.max(Math.abs(d[i * 4] - T[0]), Math.abs(d[i * 4 + 1] - T[1]), Math.abs(d[i * 4 + 2] - T[2]));
+    if (!pattern && C.every((v, k) => v === T[k])) { this.cb.onAlreadyColored?.(); return false; }
+    const NEAR = 30; // marker and pencil are never one flat color
+    const mask = new Uint8Array(W * H), stack = [py * W + px];
+    let x0 = px, x1 = px, y0 = py, y1 = py;
+    while (stack.length) {
+      const s = stack.pop();
+      if (mask[s]) continue;
+      const y = (s / W) | 0, row = y * W;
+      let a = s, b = s;
+      while (a > row && !mask[a - 1] && off(a - 1) <= NEAR) a--;
+      while (b < row + W - 1 && !mask[b + 1] && off(b + 1) <= NEAR) b++;
+      for (const up of [-W, W]) {
+        let open = false;
+        for (let i = a; i <= b; i++) {
+          const j = i + up, ok = j >= 0 && j < mask.length && !mask[j] && off(j) <= NEAR;
+          if (ok && !open) stack.push(j);
+          open = ok;
+        }
+      }
+      mask.fill(1, a, b + 1);
+      if (a - row < x0) x0 = a - row;
+      if (b - row > x1) x1 = b - row;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    // The soft edge of a drawn line is part line, part what was behind it: that
+    // second part takes the new color, so no pale rim is left along the line.
+    const rim = [];
+    let edge = [];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const i = y * W + x;
+      if (!mask[i]) continue;
+      if (x > 0 && !mask[i - 1]) edge.push(i - 1);
+      if (x < W - 1 && !mask[i + 1]) edge.push(i + 1);
+      if (y > 0 && !mask[i - W]) edge.push(i - W);
+      if (y < H - 1 && !mask[i + W]) edge.push(i + W);
+    }
+    for (let ring = 0; ring < 3; ring++) {
+      const next = [];
+      for (const i of edge) {
+        if (mask[i]) continue;
+        mask[i] = 2;
+        const x = i % W, y = (i / W) | 0, me = off(i);
+        let line = me;
+        for (let v = Math.max(0, y - 3); v <= Math.min(H - 1, y + 3); v++) for (let u = Math.max(0, x - 3); u <= Math.min(W - 1, x + 3); u++) line = Math.max(line, off(v * W + u));
+        rim.push([i, 1 - me / line]);
+        if (me >= line * 0.95) continue; // the line itself
+        for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) if (j >= 0 && j < mask.length && !mask[j]) next.push(j);
+      }
+      edge = next;
+    }
+    x0 = Math.max(0, x0 - 4); y0 = Math.max(0, y0 - 4); x1 = Math.min(W - 1, x1 + 4); y1 = Math.min(H - 1, y1 + 4);
+    const box = { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, size = Math.max(8, Math.round(Math.max(W, H) / 70));
+    const color = (i) => (pattern ? patternColor(pattern, C, i % W, (i / W) | 0, size, box) : C);
+    const before = this.cctx.getImageData(box.x, box.y, box.w, box.h);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const i = y * W + x;
+      if (mask[i] !== 1) continue;
+      const c = color(i);
+      d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
+    }
+    for (const [i, share] of rim) { const c = color(i); for (let k = 0; k < 3; k++) d[i * 4 + k] = Math.round(d[i * 4 + k] + (c[k] - T[k]) * share); }
+    this.cctx.putImageData(img, 0, 0, box.x, box.y, box.w, box.h);
+    this.pushUndo({ ...box, before }, this.cctx.getImageData(box.x, box.y, box.w, box.h));
+    this.paintChanged(box);
+    this.cb.onChange?.();
     return true;
   }
 
@@ -3546,8 +3636,8 @@ export class Painter {
     this.mayShrink = true;
     if (this.basePaint) { this.basePaint.width = this.basePaint.height = 0; this.basePaint = null; }
     const before = this.cctx.getImageData(0, 0, this.W, this.H);
-    this.cctx.clearRect(0, 0, this.W, this.H);
-    this.pushUndo({ x: 0, y: 0, w: this.W, h: this.H, before }, new ImageData(this.W, this.H), this.hand);
+    this.barePaper();
+    this.pushUndo({ x: 0, y: 0, w: this.W, h: this.H, before }, this.cctx.getImageData(0, 0, this.W, this.H), this.hand);
     this.hand = null;
     this.paintChanged();
     this.cb.onChange?.();

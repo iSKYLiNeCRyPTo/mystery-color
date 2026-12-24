@@ -10,6 +10,7 @@ import { warmPage, hasCleanAlready } from '../lib/trace.js';
 import { trackSave } from '../lib/saves.js';
 import { findNumbersFirst, cleanStep, keyPalette, readNumbers } from '../lib/pageprep.js';
 import { markReady } from '../lib/ready.js';
+import { blankOf } from '../lib/drawings.js';
 import { isMade, loadMade, madeAnalysis } from '../lib/made.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
@@ -514,26 +515,35 @@ export default function Editor({ bookId, page }) {
         const carried = was && names.includes(was) ? was : null;
         carryKid = null;
         comingKid.current = carried; // (so flipping on before this page is up keeps who's coloring)
-        const kidP = !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : names.length === 1 ? Promise.resolve(names[0]) : askKid(bookId, page, names);
+        const blank = blankOf(b, page); // a drawing belongs to whoever started it
+        const kidP = blank?.artist ? Promise.resolve(blank.artist) : !names.length ? Promise.resolve(null) : carried ? Promise.resolve(carried) : names.length === 1 ? Promise.resolve(names[0]) : askKid(bookId, page, names);
         setLoading(b.kind === 'pdf' ? 'Rendering page…' : 'Loading photo page…');
         mark('render');
         const made = madeRef.current = isMade(b, page) ? await loadMade(b.id, page) : null;
         if (cancelled) return;
-        const canvas = await loadPageCanvas(b, page, s.quality);
+        let canvas;
+        if (blank) {
+          canvas = document.createElement('canvas');
+          canvas.width = blank.w; canvas.height = blank.h;
+          const x = canvas.getContext('2d');
+          x.fillStyle = '#fff';
+          x.fillRect(0, 0, blank.w, blank.h);
+        } else canvas = await loadPageCanvas(b, page, s.quality);
         mark('rendered');
         if (cancelled) { canvas.width = canvas.height = 0; return; }
         const p = painterRef.current;
         // Clean page: cropped to the picture (the key is read from the full
         // page first), lines redrawn as even strokes. Worked out once per page.
         // Cover, intro and answer pages are shown exactly as uploaded.
-        const asIs = b.kind === 'pdf' && !isColoringPage(b, page);
-        const prepare = made ? async () => ({ crop: null, trace: made.trace }) : cleanStep(b, page, s, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); });
+        const asIs = !!blank || (b.kind === 'pdf' && !isColoringPage(b, page));
+        const prepare = blank ? null : made ? async () => ({ crop: null, trace: made.trace }) : cleanStep(b, page, s, () => { if (!cancelled) setLoading('Making a clean copy of this page…'); });
         // A saved image of a page (not a camera photo) is cleaned like a
         // scanned book page.
         const photo = b.kind === 'photos' && !b.photoInfo?.[page]?.digital;
         // A plain coloring book has no numbers to cover: its lines are the
         // outlines, so the colors always go under the whole printed line.
         p.free = isFreeBook(b);
+        p.paper = blank ? hexToRgb(blank.paper) : null;
         const ok = await p.setPage(canvas, s, { photo, prepare, asIs });
         mark('setPage');
         canvas.width = canvas.height = 0;
@@ -1187,6 +1197,7 @@ export default function Editor({ bookId, page }) {
   const goPage = (n) => { saveNow(); carryKid = artistRef.current || comingKid.current; go(`/book/${bookId}/page/${n}`); };
 
   const free = isFreeBook(book);
+  const blank = blankOf(book, page);
   const p = painterRef.current;
   const tool = TOOLS.some((t) => t.id === settings?.tool) ? settings.tool : 'fill';
   const brushy = free ? !['fill', 'pattern'].includes(tool) : settings?.mode === 'brush';
@@ -1198,32 +1209,33 @@ export default function Editor({ bookId, page }) {
   return (
     <div className={`editor${free ? ' free' : ''}`}>
       <header className="topbar editor-top">
-        <button className="icon-btn" onClick={() => { saveNow(); go(`/book/${bookId}`); }} title="Back to pages"><Icon.back /></button>
+        <button className="icon-btn" onClick={() => { saveNow(); go(blank ? '/' : `/book/${bookId}`); }} title="Back to pages"><Icon.back /></button>
         <div className="page-nav">
           <button className="icon-btn sm" disabled={!book || !stepPage(book, page, -1)} onClick={() => goPage(stepPage(book, page, -1))} title="Previous page"><Icon.back /></button>
-          <span className="page-title">Page {page}<span className="of">{book ? ` / ${book.pageCount}` : ''}</span></span>
+          <span className="page-title">{blank ? 'Drawing' : 'Page'} {page}<span className="of">{book && !blank ? ` / ${book.pageCount}` : ''}</span></span>
           <button className="icon-btn sm" disabled={!book || !stepPage(book, page, 1)} onClick={() => goPage(stepPage(book, page, 1))} title="Next page"><Icon.next /></button>
         </div>
-        {artist && (settings?.artists || []).length > 1 && (
+        {artist && blank && <span className="kid-chip" style={{ '--kid': kidColor(settings, artist) }}>{artist}</span>}
+        {artist && !blank && (settings?.artists || []).length > 1 && (
           <button className="kid-chip" style={{ '--kid': kidColor(settings, artist) }} title="Switch who's coloring"
             onClick={() => { const names = settings.artists; setArtist(names[(names.indexOf(artist) + 1) % names.length]); }}>
             {artist}
           </button>
         )}
-        <div className="progress-chip" title="How much of the page is colored">
+        {!blank && <div className="progress-chip" title="How much of the page is colored">
           <div className="progress-bar"><div style={{ width: `${Math.min(100, pct * 100)}%` }} /></div>
           <span>{pctLabel}</span>
-        </div>
+        </div>}
         <span className={`save-state ${saveState}`}>{saveLabel}</span>
         {reading && <span className="reading-chip"><span className="spinner sm" /> Reading numbers…</span>}
         <div className="spacer" />
-        <button
+        {!blank && <button
           className={`pill smooth-btn ${smooth ? 'on' : ''} ${done && !smooth ? 'glow' : ''}`}
           onClick={() => toggleSmooth()}
           title="Hide the divider lines and numbers in colored areas"
         >
           <Icon.sparkle /> {smooth ? 'Show lines' : 'Finished look'}
-        </button>
+        </button>}
         <button className="zoom-chip" onClick={() => p?.fit()} title="Fit page (0)">{Math.round(zoom * 100)}%</button>
         <button className="icon-btn" onClick={exportImage} title="Save image"><Icon.share /></button>
         <button className={`icon-btn ${showSettings ? 'on' : ''}`} onClick={() => setShowSettings((v) => !v)} title="Settings"><Icon.gear /></button>

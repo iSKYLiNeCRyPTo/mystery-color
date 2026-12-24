@@ -149,17 +149,21 @@ export function strokeLevel(medium, pressure, pen) {
  * Lay a stroke down: base (RGBA of the paint before the stroke), cov
  * (0..1 per pixel: how much of the stroke is on it), rgb the color.
  * ox, oy: where the area sits on the page (textures stay put as you layer).
+ * paper: [r, g, b] on a drawing page (the paper is part of the paint there):
+ *   the eraser brings it back, and on dark paper color covers instead of
+ *   darkening, or nothing would show.
  * strength: 0..1, how strong the color goes on.
  * `wet`: the watercolor has settled (edges darken, pigment granulates).
  * Returns new RGBA.
  */
-export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false, strength = 1) {
+export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false, strength = 1, paper = null) {
   const out = new Uint8ClampedArray(base);
   const t = tex();
   const m = MEDIA[medium] || MEDIA.marker;
   let pool = null;
   if (medium === 'watercolor' && wet) pool = edgePool(cov, w, h);
   const [cr, cg, cb] = rgb;
+  const covers = medium === 'spray' || (paper && paper[0] * 0.299 + paper[1] * 0.587 + paper[2] * 0.114 < 120);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
     const k = cov[i]; // layers of paint here (2 = went over it twice)
@@ -167,6 +171,7 @@ export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false, str
     const c = Math.min(1, k), layers = Math.max(1, k);
     const o = i * 4, gx = ox + x, gy = oy + y;
     if (medium === 'eraser') {
+      if (paper) { const e = c * strength; for (let q = 0; q < 3; q++) out[o + q] += (paper[q] - out[o + q]) * e; continue; }
       out[o + 3] = Math.round(out[o + 3] * (1 - c * strength));
       continue;
     }
@@ -185,7 +190,7 @@ export function layStroke(base, cov, w, h, rgb, medium, ox, oy, wet = false, str
     // multiply onto what's there (white paper where nothing is): each layer darkens
     const painted = out[o + 3] / 255;
     const br = 255 + (out[o] - 255) * painted, bg = 255 + (out[o + 1] - 255) * painted, bb = 255 + (out[o + 2] - 255) * painted;
-    if (medium === 'spray') {
+    if (covers) {
       const s = 1 - Math.pow(1 - a, layers);
       out[o] = br + (cr - br) * s; out[o + 1] = bg + (cg - bg) * s; out[o + 2] = bb + (cb - bb) * s; out[o + 3] = 255;
       continue;

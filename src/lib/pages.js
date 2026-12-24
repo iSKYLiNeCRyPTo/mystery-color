@@ -322,6 +322,7 @@ export function difficultyOf(book) {
  * shown. Before the scan finishes, every page is shown.
  */
 export function isColoringPage(book, n) {
+  if (book.gone?.includes(n)) return false; // a drawing that was thrown away
   if (book.kind !== 'pdf') return true;
   // the second half of a picture across two pages is part of the first
   if (spreadStart(book, n)) return false;

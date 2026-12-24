@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { listBooks, importPdf, pageKey, splitKey, scanBook, needsScan, difficultyOf, LEVEL_RANGES } from '../lib/pages.js';
 import { dbAll, dbKeys, dbGet, dbPut, dbDel, loadSettings, kidColor, preparedSize, freeUpSpace } from '../lib/db.js';
 import Thumb from './Thumb.jsx';
+import Drawings from './Drawings.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 
 // Bottom bar: four big buttons a kid can read at a glance.
 const SECTIONS = [
   { id: 'home', label: 'Books', icon: 'book' },
+  { id: 'draw', label: 'Draw', icon: 'pencil' },
   { id: 'wip', label: 'Keep going', icon: 'brush' },
   { id: 'levels', label: 'Pick a page', icon: 'star' },
   { id: 'gallery', label: 'Pictures', icon: 'image' },
@@ -96,7 +98,7 @@ export default function Library() {
     }
     for (const g of kept) {
       if (!g.art) continue;
-      const book = byId.get(g.bookId) || null;
+      const from = byId.get(g.bookId), book = from && !from.gone?.includes(g.page) ? from : null;
       out.push({ key: `kept:${g.id}`, keptId: g.id, book, bookName: book?.name || g.bookName || 'A book', page: g.page, pic: g.art, when: g.when, artist: g.artist });
     }
     return out.sort((a, b) => b.when - a.when);
@@ -265,7 +267,7 @@ export default function Library() {
     if (!books) return null;
     return [
       { id: 'cbn', title: 'Color by number', books: books.filter((b) => b.style !== 'free') },
-      { id: 'free', title: 'Coloring books', books: books.filter((b) => b.style === 'free') },
+      { id: 'free', title: 'Coloring books', books: books.filter((b) => b.style === 'free' && !b.draw) },
     ];
   }, [books]);
 
@@ -297,7 +299,8 @@ export default function Library() {
   const ranges = LEVEL_RANGES;
 
   const keepGoing = inProgress.slice(0, 12);
-  const noBooks = books && books.length === 0;
+  const drawBook = books?.find((b) => b.draw) || null;
+  const noBooks = books && !books.some((b) => !b.draw);
 
   const wipTile = ({ key, book, page, pr, kid }) => (
     <button key={key} className="page-tile started wip-tile" style={kid ? { '--kid': kidColor(appSettings, kid) } : undefined} onClick={() => go(`/book/${book.id}/page/${page}`)}>
@@ -364,6 +367,8 @@ export default function Library() {
           )}
         </>
       )}
+
+      {section === 'draw' && books && <Drawings key={artists.join()} book={drawBook} byPage={byPage} artists={artists} settings={appSettings} onChange={refresh} />}
 
       {section === 'wip' && (
         <>
