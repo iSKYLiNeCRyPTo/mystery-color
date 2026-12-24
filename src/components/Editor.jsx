@@ -886,6 +886,8 @@ export default function Editor({ bookId, page }) {
     p.brushScreen = mine?.size || (p.erasing ? settings.eraserSize : settings.penSize) || 11;
     p.strength = mine?.strength ?? 1;
     p.steady = STEADY[settings.steady] || 0;
+    p.smoothing = { off: 0, some: 1, lots: 2.4 }[settings.steady] ?? 1; // number pages
+    if (!p.free) p.warmPen();
     p.feel = FEEL[settings.feel] || 1;
     p.brushClip = settings.brushClip !== false;
     p.brushLayer = settings.brushLayer !== false;
@@ -1264,6 +1266,7 @@ export default function Editor({ bookId, page }) {
           <canvas className="layer hint-layer" width="1" height="1" />
           <canvas className="key-strip" width="1" height="1" aria-label="The color key as printed" />
         </div>
+        <canvas className="wet-layer" width="1" height="1" />
         <canvas className="ink-layer" width="1" height="1" />
         {settings?.showAnswer && answer?.src && !loading && (
           <div className="answer-pip" ref={pipRef} style={{ width: pipWidth }} title="Pinch to make it bigger or smaller"
@@ -1499,8 +1502,8 @@ export default function Editor({ bookId, page }) {
             <small>Light touch: a gentle press already colors wide and dark.</small>
           </div>
           <div className="settings-pick" role="group" aria-label="Steady lines"><b>Steady lines</b>
-            <div className="seg">{[['off', 'Off'], ['some', 'A little'], ['lots', 'A lot']].map(([k, l]) => <button key={k} className={(settings.steady || 'off') === k ? 'on' : ''} aria-pressed={(settings.steady || 'off') === k} onClick={() => updateSettings({ steady: k })}>{l}</button>)}</div>
-            <small>Smooths out a shaky hand. The line trails the pencil a bit.</small>
+            <div className="seg">{[['off', 'Off'], ['some', 'A little'], ['lots', 'A lot']].map(([k, l]) => <button key={k} className={(settings.steady || (free ? 'off' : 'some')) === k ? 'on' : ''} aria-pressed={(settings.steady || (free ? 'off' : 'some')) === k} onClick={() => updateSettings({ steady: k })}>{l}</button>)}</div>
+            <small>{free ? 'Smooths out a shaky hand. The line trails the pencil a bit.' : 'Smooths out a shaky hand.'}</small>
           </div>
           <label>Close line gaps <span>{settings.gap}px</span>
             <input type="range" min="0" max="4" step="1" value={settings.gap} onChange={(e) => updateSettings({ gap: +e.target.value })} />

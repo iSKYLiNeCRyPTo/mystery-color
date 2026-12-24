@@ -109,6 +109,7 @@ export class Painter {
     this.brushSize = 40;       // brush diameter in page pixels (used when brushScreen is not set)
     this.brushScreen = 0;      // brush diameter in screen points: the same under the finger at any zoom
     this.brushClip = true;     // the brush only colors inside the shape a stroke starts in
+    this.smoothing = 1;        // number pages: how much hand shake is taken out (0 = none)
     this.erasing = false;      // color by number: the pen rubs out
     this.brushLayer = true;    // color by number: the brush colors freely, as a layer over the page
     this.analysis = null;      // printed-code analysis (set by the editor)
@@ -135,6 +136,7 @@ export class Painter {
     this.hand = null;
     // Sharp ink drawn at screen resolution (see ink.js), when the page has one.
     this.inkCanvas = viewport.querySelector('.ink-layer');
+    this.wetCanvas = viewport.querySelector('.wet-layer');
     this.inkGeo = null;
     // Print that paint never covers (solid black areas), drawn above the paint.
     this.solidsCanvas = stage.querySelector('.solids-layer');
@@ -201,13 +203,13 @@ export class Painter {
     this.inkGeo = null;
     this.ring?.remove();
     this.dropClip();
-    for (const t of [this.holdTimer, this.grainTimer, this.hintTimer, this.glideTimer]) clearTimeout(t);
+    for (const t of [this.warmTimer, this.holdTimer, this.grainTimer, this.hintTimer, this.glideTimer]) clearTimeout(t);
     if (this._grainUrl) URL.revokeObjectURL(this._grainUrl);
     // Page-size canvases are big (tens of MB each) and iPad only gives them
     // back when it gets around to it; several pages in a row could run out.
     this.W = 0;
     this.pageToken = (this.pageToken || 0) + 1; // a page still being prepared stops here
-    for (const cv of [this.inkCanvas, this.colorCanvas, this.lineCanvas, this.smoothCanvas, this.bareCanvas, this.outlineCanvas, this.solidsCanvas,
+    for (const cv of [this.inkCanvas, this.wetCanvas, this.colorCanvas, this.lineCanvas, this.smoothCanvas, this.bareCanvas, this.outlineCanvas, this.solidsCanvas,
       this.focusCanvas, this.hintCanvas, this.keyCanvas, this.lineOnly, this.coverC, this._clipTmp, this._grainMask, this.basePaint, this.fin?.print]) {
       if (cv) cv.width = cv.height = 0;
     }
@@ -2620,8 +2622,9 @@ export class Painter {
     if (a.type === 'stroke') {
       if (cancelled) { this.cancelStroke(); return; }
       this.endStroke();
-      this.flush();
+      this.flush(true);
       this.commitStroke();
+      this.wetClear();
       return;
     }
     this.action = null;
@@ -2699,7 +2702,8 @@ export class Painter {
       a.tilt = a.mid ? a.tilt * 0.7 + t * 0.3 : t;
     }
     a.end = { x: ix, y: iy };
-    if (this.steady > 0) {
+    if (a.even) [ix, iy] = this.smoothPoint(a, ix, iy, e);
+    if (!a.even && this.steady > 0) {
       // the line follows as if on a short string: small shakes never reach it
       const len = this.steady / (this.view.s || 1), dx = ix - a.at.x, dy = iy - a.at.y, d = Math.hypot(dx, dy);
       if (a.mid && d <= len) return;
@@ -2708,6 +2712,150 @@ export class Painter {
     }
     const p = a.pen ? e.pressure : e.pressure || 0.5;
     this.strokeTo(ix, iy, a.pen && this.feel !== 1 ? Math.pow(Math.max(0, p), this.feel) : p);
+  }
+
+  /**
+   * Number pages: takes the shake out of the hand. Slow movement is smoothed
+   * a lot, quick movement hardly at all (so it doesn't fall behind); what's
+   * still missing up to the pencil is drawn as the line's loose tip.
+   */
+  smoothPoint(a, x, y, e) {
+    const s = this.view.s || 1, t = e.timeStamp || performance.now(), f = a.f;
+    if (!f) { a.f = { x, y, rx: x, ry: y, vx: 0, vy: 0, t }; return [x, y]; }
+    let dt = (t - f.t) / 1000;
+    if (!(dt > 0.0005)) dt = 1 / 240;
+    dt = Math.min(dt, 0.1);
+    f.t = t;
+    const ease = (hz) => 1 - Math.exp(-2 * Math.PI * hz * dt);
+    const kv = ease(4);
+    f.vx += ((x - f.rx) / dt - f.vx) * kv;
+    f.vy += ((y - f.ry) / dt - f.vy) * kv;
+    f.rx = x; f.ry = y;
+    if (!(this.smoothing > 0)) { f.x = x; f.y = y; return [x, y]; }
+    const k = ease((2.4 + 0.012 * Math.hypot(f.vx, f.vy) * s) / this.smoothing);
+    f.x += (x - f.x) * k;
+    f.y += (y - f.y) * k;
+    return [f.x, f.y];
+  }
+
+  // ---- the line while it's being drawn (number pages): on a light layer of
+  // its own the size of the screen, so the big page isn't sent to the screen
+  // again at every step. It goes into the page when the pencil lifts.
+
+  wetOn(a) { return !!a.even && !a.media && !!this.wetCanvas && this.viewport.classList.contains('inked') && !!this.inkXf; }
+
+  wetSize() {
+    const c = this.wetCanvas;
+    if (!c) return 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.round(this.viewport.clientWidth * dpr), h = Math.round(this.viewport.clientHeight * dpr);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return dpr;
+  }
+
+  wetClear() {
+    const c = this.wetCanvas;
+    if (c && this.wetUsed) c.getContext('2d').clearRect(0, 0, c.width, c.height);
+    this.wetUsed = false;
+  }
+
+  /** Get the slow first things out of the way before the pen touches down. */
+  warmPen() {
+    clearTimeout(this.warmTimer);
+    this.warmTimer = setTimeout(() => {
+      if (!this.W || this.free || this.mode !== 'brush' || this.locked) return;
+      if (this.busy()) { this.warmPen(); return; }
+      this.wetSize();
+      this.syncBackup();
+      if (this.coverOn()) this.lineOnlyMask();
+    }, 250);
+  }
+
+  wetFlush(a, done) {
+    const join = (p, q) => (!p ? q : !q ? p : { x0: Math.min(p.x0, q.x0), y0: Math.min(p.y0, q.y0), x1: Math.max(p.x1, q.x1), y1: Math.max(p.y1, q.y1) });
+    a.inkDirty = join(a.inkDirty, this.dirty);
+    // the numbers under the line go a few times a second, and all at the end
+    const now = performance.now();
+    if (!a.rub && a.inkDirty && this.coverOn() && (done || now - (a.inkAt || 0) > 90)) {
+      const r = this.clampRect(a.inkDirty);
+      a.inkDirty = null;
+      a.inkAt = now;
+      if (r) this.eraseUnder(a, r);
+    }
+    if (done) { this.dirty = null; return; } // it goes into the page now
+    // the tip: from the smoothed line on to where the pencil is, and a hair
+    // further, as the screen shows it a moment late
+    const f = a.f, s = this.view.s || 1, w = a.w || a.size;
+    let tip = null;
+    if (f && a.mid && a.last) {
+      const v = Math.hypot(f.vx, f.vy) * s, ahead = v > 120 ? Math.min(0.012, 14 / v) : 0;
+      tip = { x: f.rx + f.vx * ahead, y: f.ry + f.vy * ahead };
+      const m = w / 2 + 2;
+      tip.box = { x0: Math.min(a.mid.x, a.last.x, tip.x) - m, y0: Math.min(a.mid.y, a.last.y, tip.y) - m, x1: Math.max(a.mid.x, a.last.x, tip.x) + m, y1: Math.max(a.mid.y, a.last.y, tip.y) + m };
+    }
+    const r = this.clampRect(join(join(this.dirty, a.tipBox), tip?.box));
+    a.tipBox = tip?.box || null;
+    this.dirty = null;
+    if (!r) return;
+    const t = this.scratch(r), tc = t.getContext('2d');
+    tc.globalCompositeOperation = 'copy';
+    tc.drawImage(this.strokeC, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    tc.globalCompositeOperation = 'source-over';
+    if (tip) {
+      tc.strokeStyle = this.color;
+      tc.lineWidth = w;
+      tc.lineCap = tc.lineJoin = 'round';
+      tc.beginPath();
+      tc.moveTo(a.mid.x - r.x, a.mid.y - r.y);
+      tc.quadraticCurveTo(a.last.x - r.x, a.last.y - r.y, tip.x - r.x, tip.y - r.y);
+      tc.stroke();
+    }
+    if (a.clip) {
+      tc.globalCompositeOperation = 'destination-in';
+      tc.drawImage(a.clip.canvas, a.clip.x - r.x, a.clip.y - r.y);
+    }
+    if (a.rub) {
+      // rubbing out shows the white paper
+      tc.globalCompositeOperation = 'source-in';
+      tc.fillStyle = '#fff';
+      tc.fillRect(0, 0, r.w, r.h);
+    }
+    tc.globalCompositeOperation = 'source-over';
+    // onto the screen, in whole screen dots so no seams show
+    const dpr = this.wetSize(), c = this.wetCanvas.getContext('2d'), k = dpr * s, ox = dpr * this.view.x, oy = dpr * this.view.y;
+    const x0 = Math.ceil(ox + r.x * k), y0 = Math.ceil(oy + r.y * k), x1 = Math.floor(ox + (r.x + r.w) * k), y1 = Math.floor(oy + (r.y + r.h) * k);
+    if (x1 <= x0 || y1 <= y0) return;
+    c.save();
+    c.beginPath();
+    c.rect(x0, y0, x1 - x0, y1 - y0);
+    c.clip();
+    c.clearRect(x0, y0, x1 - x0, y1 - y0);
+    c.drawImage(t, 0, 0, r.w, r.h, ox + r.x * k, oy + r.y * k, r.w * k, r.h * k);
+    c.restore();
+    this.wetUsed = true;
+  }
+
+  /** A spare canvas at least as big as r. */
+  scratch(r) {
+    const t = this._clipTmp || (this._clipTmp = makeCanvas(1, 1));
+    if (t.width < r.w || t.height < r.h) { t.width = Math.max(t.width, r.w); t.height = Math.max(t.height, r.h); }
+    return t;
+  }
+
+  /** Take the numbers under the stroke off the sharp ink (lines stay). */
+  eraseUnder(a, r) {
+    const t = this.scratch(r), tc = t.getContext('2d');
+    tc.globalCompositeOperation = 'copy';
+    tc.drawImage(this.strokeC, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    if (a.clip) {
+      tc.globalCompositeOperation = 'destination-in';
+      tc.drawImage(a.clip.canvas, a.clip.x - r.x, a.clip.y - r.y);
+    }
+    tc.globalCompositeOperation = 'destination-out';
+    if (this.solidsCanvas && this.solidsCanvas.width === this.W) tc.drawImage(this.solidsCanvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    tc.drawImage(this.lineOnlyMask(), r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    tc.globalCompositeOperation = 'source-over';
+    this.eraseInk(t, 0, 0, r.w, r.h, r.x, r.y);
   }
 
   /** Held still on some color (no matter the tool): that color is picked up. */
@@ -2769,7 +2917,8 @@ export class Painter {
     if (!first && Math.hypot(x1 - p0.x, y1 - p0.y) < 0.35) return; // hasn't really moved
     // pressure eased a little, so the width doesn't jump
     const pr = Math.min(1, Math.max(0, pressure));
-    a.pr = first ? pr : a.pr * 0.55 + pr * 0.45;
+    const ez = a.even ? 0.15 : 0.45; // (the number pen's width changes slowly)
+    a.pr = first ? pr : a.pr * (1 - ez) + pr * ez;
     const from = a.mid || { x: x1, y: y1 };
     const to = first ? from : { x: (p0.x + x1) / 2, y: (p0.y + y1) / 2 };
     this.strokeSeg(from, p0, to);
@@ -2780,7 +2929,7 @@ export class Painter {
   /** Finish the curve at the last point touched. */
   endStroke() {
     const a = this.action;
-    if (a?.mid && this.steady > 0 && a.end) this.strokeTo(a.end.x, a.end.y, a.pr); // the last bit of string
+    if (a?.mid && (a.even || this.steady > 0) && a.end) this.strokeTo(a.end.x, a.end.y, a.pr); // the last bit of string
     if (a?.mid && a.last) this.strokeSeg(a.mid, a.mid, a.last);
   }
 
@@ -2793,6 +2942,7 @@ export class Painter {
     // shows, only a light touch thins it. The eraser is always full width.
     const press = !a.pen || a.rub ? 1 : a.even ? 0.45 + 0.55 * Math.min(1, a.pr / 0.35) : 0.35 + 0.65 * a.pr;
     const w = Math.max(2, (a.size || this.brushSize) * press * (1 + 2.4 * side));
+    a.w = w;
     const ctx = this.sctx;
     if (a.media === 'blend') {
       // stamps close together, laid down by flush()
@@ -2848,10 +2998,11 @@ export class Painter {
   }
 
   /** Redraw the changed area: paint = paint before the stroke + stroke. */
-  flush() {
+  flush(done = false) {
     cancelAnimationFrame(this.raf);
     this.raf = 0;
     const a = this.action;
+    if (a?.type === 'stroke' && this.wetOn(a)) { this.wetFlush(a, done); return; }
     const r = this.clampRect(this.dirty);
     this.dirty = null;
     if (!a || a.type !== 'stroke' || !r) return;
@@ -3097,6 +3248,7 @@ export class Painter {
     cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.dirty = null;
+    this.wetClear();
     const r = this.clampRect(a.bbox);
     if (r) {
       this.cctx.clearRect(r.x, r.y, r.w, r.h);
