@@ -109,6 +109,7 @@ export class Painter {
     this.brushSize = 40;       // brush diameter in page pixels (used when brushScreen is not set)
     this.brushScreen = 0;      // brush diameter in screen points: the same under the finger at any zoom
     this.brushClip = true;     // the brush only colors inside the shape a stroke starts in
+    this.erasing = false;      // color by number: the pen rubs out
     this.brushLayer = true;    // color by number: the brush colors freely, as a layer over the page
     this.analysis = null;      // printed-code analysis (set by the editor)
     this.getStatus = null;     // () => latest codeStatus result
@@ -2644,7 +2645,8 @@ export class Painter {
     let clip = null;
     // Color by number with the brush as a free layer: no lines to stay in
     const layer = !!this.paper || (!this.free && this.brushLayer);
-    if (this.brushClip && this.part && !layer) {
+    const rub = !this.free && this.erasing;
+    if (this.brushClip && this.part && !layer && !rub) {
       const [sx, sy] = this.pickTapPoint(ix, iy);
       const xi = Math.round(sx), yi = Math.round(sy);
       const id = xi >= 0 && yi >= 0 && xi < this.W && yi < this.H ? this.part.label[yi * this.W + xi] : 0;
@@ -2653,12 +2655,12 @@ export class Painter {
     // Coloring books: markers, watercolor, pencil and eraser lay their color
     // down like the real thing (see media.js) instead of solid paint.
     const media = this.free && this.medium ? this.medium : null;
-    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media && media !== 'blend' ? new WetStroke(media) : null, layer,
+    this.action = { type: 'stroke', id: e.pointerId, pen: e.pointerType === 'pen', last: { x: ix, y: iy }, bbox: null, size, clip, media, wet: media && media !== 'blend' ? new WetStroke(media) : null, layer: layer || rub, rub, even: !this.free,
       load: media === 'blend' ? { n: 0, c: null } : null, stamps: [], tilt: 0, at: { x: ix, y: iy } };
     this.penPoint(ix, iy, e);
     this.schedule();
     // Coloring books: hold still on a color to pick it up.
-    if (this.free && media !== 'eraser' && media !== 'blend') this.holdToPick(e, ix, iy);
+    if (this.free ? media !== 'eraser' && media !== 'blend' : !rub) this.holdToPick(e, ix, iy);
   }
 
   /**
@@ -2718,6 +2720,13 @@ export class Painter {
       this.hold = null;
       const px = Math.round(ix), py = Math.round(iy);
       if (px < 0 || py < 0 || px >= this.W || py >= this.H) return;
+      if (!this.free) {
+        // color by number: the pen held on a shape takes that number's color
+        const [tx, ty] = this.pickTapPoint(ix, iy), qx = Math.round(tx), qy = Math.round(ty);
+        const spot = qx >= 0 && qy >= 0 && qx < this.W && qy < this.H ? this.part?.label[qy * this.W + qx] : 0;
+        if (spot && this.cb.onHoldSpot?.(spot)) { this.cancelStroke(); this.action = null; }
+        return;
+      }
       // the color from before this stroke's own dot
       const stroke = this.action.type === 'stroke';
       if (!stroke) this.settle();
@@ -2780,7 +2789,10 @@ export class Painter {
     const a = this.action;
     // a pencil laid on its side shades wide and soft, like a real one
     const side = a.media === 'pencil' ? a.tilt : 0;
-    const w = Math.max(2, (a.size || this.brushSize) * (a.pen ? 0.35 + 0.65 * a.pr : 1) * (1 + 2.4 * side));
+    // The pen on number pages: an ordinary press draws as wide as its ring
+    // shows, only a light touch thins it. The eraser is always full width.
+    const press = !a.pen || a.rub ? 1 : a.even ? 0.45 + 0.55 * Math.min(1, a.pr / 0.35) : 0.35 + 0.65 * a.pr;
+    const w = Math.max(2, (a.size || this.brushSize) * press * (1 + 2.4 * side));
     const ctx = this.sctx;
     if (a.media === 'blend') {
       // stamps close together, laid down by flush()
@@ -2848,6 +2860,12 @@ export class Painter {
     const c = this.cctx;
     c.clearRect(r.x, r.y, r.w, r.h);
     c.drawImage(this.backup, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+    if (a.rub) {
+      c.globalCompositeOperation = 'destination-out';
+      c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+      c.globalCompositeOperation = 'source-over';
+      return; // the print under it comes back when the stroke ends
+    }
     const inkCover = this.coverOn() && this.viewport.classList.contains('inked');
     if (!a.clip && !inkCover) { c.drawImage(this.strokeC, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h); return; }
     // only the part of the stroke inside the starting shape shows
@@ -2907,6 +2925,14 @@ export class Painter {
       for (let i = 0, o = 0; i < mark.length; i++, o += 4) {
         const al = sd[o + 3];
         if (!al) continue;
+        if (a.rub) {
+          if (!d[o + 3]) continue;
+          const left = Math.round(d[o + 3] * (1 - al / 255));
+          if (left < 20) d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; else d[o + 3] = left;
+          if (al >= 40) mark[i] = 1;
+          any = true;
+          continue;
+        }
         const t = al / 255, ba = d[o + 3] / 255, oa = t + ba * (1 - t);
         // soft edge over what was there (still soft on bare paper, so a
         // fill put under it later shows no pale rim)
@@ -2915,11 +2941,12 @@ export class Painter {
         if (al >= 40) { mark[i] = 1; any = true; }
       }
       if (!any) return;
+      if (a.rub) this.mayShrink = true;
       this.cctx.putImageData(out, r.x, r.y);
       // the undo step first: it keeps the hand marks as they were before
       this.pushUndo({ ...r, before }, out, mark);
       const h = this.hand || (this.hand = new Uint8Array(W * this.H));
-      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (mark[y * r.w + x]) h[(r.y + y) * W + r.x + x] = 1;
+      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) if (mark[y * r.w + x]) h[(r.y + y) * W + r.x + x] = a.rub ? 0 : 1;
       this.paintChanged(r);
       this.cb.onChange?.();
       return;
@@ -3141,7 +3168,7 @@ export class Painter {
     // Already this color? Judge by the whole shape, not the exact pixel
     // tapped (a finger often lands on a printed number or a line).
     const cur = this.cctx.getImageData(reg.x, reg.y, reg.w, reg.h).data;
-    let total = 0, same = 0;
+    let total = 0, same = 0, bare = 0;
     const hand = this.keepsBrushed() ? this.hand : null;
     for (let i = 0; i < reg.mask.length; i++) {
       if (!reg.mask[i]) continue;
@@ -3150,8 +3177,11 @@ export class Painter {
       if (hand && !isSame && hand[(reg.y + Math.floor(i / reg.w)) * W + reg.x + (i % reg.w)]) continue; // fixed by hand
       total++;
       if (isSame) same++;
+      else if (cur[o + 3] < 128) bare++;
     }
-    const erase = total > 0 && same / total >= 0.8;
+    // (a spot rubbed out of a colored shape: the tap fills it in again)
+    const holes = bare > Math.max(12, total * 0.003);
+    const erase = total > 0 && same / total >= 0.8 && !holes;
     // Tapping a shape that's already this color clears it only when that's
     // turned on (kids tap twice by accident; Undo is there for real mistakes).
     if (erase && !this.settings.tapToClear) { this.cb.onAlreadyColored?.(); return false; }

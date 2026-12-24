@@ -52,6 +52,7 @@ const SIZE_MIN = 3, SIZE_MAX = 110; // the slider gives small sizes more room
 const sizeAt = (v) => SIZE_MIN * Math.pow(SIZE_MAX / SIZE_MIN, v);
 const sizeTo = (px) => Math.log(px / SIZE_MIN) / Math.log(SIZE_MAX / SIZE_MIN);
 const strengthAt = (v) => 0.1 + 0.9 * v;
+const penMode = (s) => s?.mode === 'brush' || s?.mode === 'erase'; // number pages
 const STEADY = { off: 0, some: 5, lots: 14 };
 const FEEL = { light: 0.6, normal: 1, firm: 1.6 };
 
@@ -416,6 +417,14 @@ export default function Editor({ bookId, page }) {
       {
         onChange: markDirty,
         onPick: (hex) => { pickRef.current?.(hex); showToast('Picked up that color.', 1500); },
+        onHoldSpot: (region) => {
+          const st = statusRef.current, pal = paletteRef.current, want = st?.sure?.[region] ? st.regionCode[region] : -1;
+          const c = pal[want]?.color;
+          if (!c || c.toLowerCase() === (painterRef.current?.color || '').toLowerCase()) return false;
+          setColor(c);
+          showToast(`Picked ${pal[want].code}.`, 1500);
+          return true;
+        },
         onHistory: setHist,
         // (shown once the pinch pauses: redoing the toolbars at every step of
         // it would make it stutter)
@@ -613,7 +622,7 @@ export default function Editor({ bookId, page }) {
         if (asIs) return; // nothing to read on an extra page
         runAnalysis();
         if (!seenHint()) {
-          showToast('Tap a shape to fill it, or switch to Brush to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
+          showToast('Tap a shape to fill it, or switch to Pen to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
           markHintSeen();
         } else if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
         else if (source === 'upgraded') showToast(`Updated the colors: this page's key has ${pal.length}.`);
@@ -858,8 +867,6 @@ export default function Editor({ bookId, page }) {
     applyFocus();
   }, [palette, applyFocus]);
 
-  // Brush sizes in screen points: the same under the finger at any zoom.
-  const BRUSH = { xs: 8, s: 16, m: 28, l: 48 };
   useEffect(() => {
     const p = painterRef.current;
     if (!p || !settings) return;
@@ -870,11 +877,13 @@ export default function Editor({ bookId, page }) {
       p.medium = MEDIA_TOOLS.includes(tool) ? tool : null;
       p.pattern = tool === 'pattern' ? settings.pattern || 'dots' : null;
     } else {
-      p.mode = settings.mode === 'brush' ? 'brush' : 'fill';
+      p.mode = penMode(settings) ? 'brush' : 'fill';
       p.medium = p.pattern = null;
     }
     const mine = p.free ? toolOf(settings, settings.tool) : null;
-    p.brushScreen = mine?.size || BRUSH[settings.brush] || BRUSH.s;
+    // (sizes are screen points: the same under the pencil at any zoom)
+    p.erasing = !p.free && settings.mode === 'erase';
+    p.brushScreen = mine?.size || (p.erasing ? settings.eraserSize : settings.penSize) || 11;
     p.strength = mine?.strength ?? 1;
     p.steady = STEADY[settings.steady] || 0;
     p.feel = FEEL[settings.feel] || 1;
@@ -1065,6 +1074,7 @@ export default function Editor({ bookId, page }) {
       return;
     }
     setColor(palette[i].color);
+    if (!free && settingsRef.current?.mode === 'erase') updateSettings({ mode: 'brush' }); // a color picked: done rubbing out
   };
 
   const setToolFeel = (id, patch) => {
@@ -1200,7 +1210,7 @@ export default function Editor({ bookId, page }) {
   const blank = blankOf(book, page);
   const p = painterRef.current;
   const tool = TOOLS.some((t) => t.id === settings?.tool) ? settings.tool : 'fill';
-  const brushy = free ? !['fill', 'pattern'].includes(tool) : settings?.mode === 'brush';
+  const brushy = free ? !['fill', 'pattern'].includes(tool) : penMode(settings);
   const saveLabel = { saved: 'Saved', saving: 'Saving…', unsaved: 'Edited', error: 'Save failed' }[saveState];
   const pctLabel = pct > 0 && pct < 0.01 ? '<1%' : `${Math.min(100, Math.floor(pct * 100))}%`;
   const done = pct >= DONE_AT;
@@ -1316,6 +1326,17 @@ export default function Editor({ bookId, page }) {
         </div>
       )}
 
+      {!free && penMode(settings) && !loading && !smooth && (() => {
+        const key = settings.mode === 'erase' ? 'eraserSize' : 'penSize';
+        return (
+          <div className="brush-dials">
+            <Dial key={key} label="Size" value={sizeTo(settings[key])} onChange={(v) => { if (p) p.brushScreen = sizeAt(v); }}
+              onDone={(v) => updateSettings({ [key]: Math.round(sizeAt(v) * 10) / 10 })}
+              preview={(v) => <i style={{ width: sizeAt(v), height: sizeAt(v), background: key === 'eraserSize' ? '#d8d8dc' : color }} />} />
+          </div>
+        );
+      })()}
+
       {free && tool === 'pattern' && settings && !loading && (
         <div className="pattern-pick" aria-label="Patterns">
           {PATTERNS.map((pt) => (
@@ -1346,20 +1367,17 @@ export default function Editor({ bookId, page }) {
         {settings && !free && (
           <div className="mode-box">
             <div className="mode-toggle" role="radiogroup" aria-label="Coloring mode">
-              <button className={settings.mode !== 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'fill' })} title="Tap a shape to fill it" aria-pressed={settings.mode !== 'brush'}>
-                <Icon.fill width={20} height={20} /><span>Fill</span>
-              </button>
-              <button className={settings.mode === 'brush' ? 'on' : ''} onClick={() => updateSettings({ mode: 'brush' })} title="Color freely by dragging, over any lines" aria-pressed={settings.mode === 'brush'}>
-                <Icon.brush width={20} height={20} /><span>Brush</span>
-              </button>
+              {[['fill', 'Fill', 'fill', 'Tap a shape to fill it'], ['brush', 'Pen', 'pen', 'Color by dragging'], ['erase', 'Eraser', 'eraser', 'Rub out color']].map(([id, label, icon, tip]) => {
+                const I = Icon[icon], on = (penMode(settings) ? settings.mode : 'fill') === id;
+                return <button key={id} className={on ? 'on' : ''} onClick={() => updateSettings({ mode: id })} title={tip} aria-label={label} aria-pressed={on}><I width={20} height={20} /><span>{label}</span></button>;
+              })}
             </div>
             {settings.mode === 'brush' && (
-              <div className="brush-sizes" aria-label="Brush size">
-                {['xs', 's', 'm', 'l'].map((k) => (
-                  <button key={k} className={(BRUSH[settings.brush] ? settings.brush : 's') === k ? 'on' : ''} onClick={() => updateSettings({ brush: k })} title={{ xs: 'Tiny brush', s: 'Small brush', m: 'Medium brush', l: 'Big brush' }[k]}>
-                    <span style={{ width: { xs: 4, s: 7, m: 11, l: 17 }[k], height: { xs: 4, s: 7, m: 11, l: 17 }[k] }} />
-                  </button>
-                ))}
+              <div className="pen-lines" role="group" aria-label="Where the pen colors">
+                {[[true, 'Free', 'Colors anywhere, over any lines'], [false, 'In lines', 'Stays inside the shape you start in']].map(([v, label, tip]) => {
+                  const on = (settings.brushLayer !== false) === v;
+                  return <button key={label} className={on ? 'on' : ''} title={tip} aria-pressed={on} onClick={() => updateSettings(v ? { brushLayer: true } : { brushLayer: false, brushClip: true })}>{label}</button>;
+                })}
               </div>
             )}
           </div>
@@ -1495,11 +1513,11 @@ export default function Editor({ bookId, page }) {
           <label>Line darkness <span>{settings.lineStrength.toFixed(1)}×</span>
             <input type="range" min="1" max="5" step="0.1" value={settings.lineStrength} onChange={(e) => updateSettings({ lineStrength: +e.target.value })} />
           </label>
-          {!free && <label className="check"><input type="checkbox" checked={settings.brushLayer !== false} onChange={(e) => updateSettings({ brushLayer: e.target.checked })} /> Brush colors freely over the lines, like a layer on top (fills go under it)</label>}
-          {(free || settings.brushLayer === false) && <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> Brush stays inside the shape you start in</label>}
+          {!free && <label className="check"><input type="checkbox" checked={settings.brushLayer !== false} onChange={(e) => updateSettings({ brushLayer: e.target.checked })} /> Pen colors freely over the lines, like a layer on top (fills go under it)</label>}
+          {(free || settings.brushLayer === false) && <label className="check"><input type="checkbox" checked={settings.brushClip !== false} onChange={(e) => updateSettings({ brushClip: e.target.checked })} /> {free ? 'Brush' : 'Pen'} stays inside the shape you start in</label>}
           {!free && <label className="check"><input type="checkbox" checked={settings.rightColorOnly !== false} onChange={(e) => updateSettings({ rightColorOnly: e.target.checked })} /> Check the color: a shape with a clear number asks before taking another number's color</label>}
           <label className="check"><input type="checkbox" checked={!!settings.tapToClear} onChange={(e) => updateSettings({ tapToClear: e.target.checked })} /> Tap a colored shape again to clear it (off: only Undo takes colors back)</label>
-          <label className="check"><input type="checkbox" checked={settings.keepBrushed !== false} onChange={(e) => updateSettings({ keepBrushed: e.target.checked })} /> Brushed colors stay put: a fill never covers what you colored with the brush (for fixing spots where the lines are wrong)</label>
+          <label className="check"><input type="checkbox" checked={settings.keepBrushed !== false} onChange={(e) => updateSettings({ keepBrushed: e.target.checked })} /> {free ? 'Brushed' : 'Pen'} colors stay put: a fill never covers what you colored with the {free ? 'brush' : 'pen'} (for fixing spots where the lines are wrong)</label>
           {!free && <label className="check"><input type="checkbox" checked={settings.fillTouching !== false} onChange={(e) => updateSettings({ fillTouching: e.target.checked })} /> Also fill touching shapes with the same number</label>}
           {!free && <label className="check"><input type="checkbox" checked={settings.fillNumbers !== false} onChange={(e) => updateSettings({ fillNumbers: e.target.checked })} /> Colors cover the numbers, like markers (outlines always stay)</label>}
           <label className="check"><input type="checkbox" checked={settings.markerTexture !== false} onChange={(e) => updateSettings({ markerTexture: e.target.checked })} /> Marker texture on the colors</label>
@@ -1536,7 +1554,8 @@ export default function Editor({ bookId, page }) {
             <button className="pill danger" onClick={startOver}><Icon.trash /> {pct >= DONE_AT || smooth ? 'Start over' : 'Clear page'}</button>
           </div>
           <p className="muted small">
-            Fill mode: tap a shape or its number (Undo takes a color back). Brush mode: drag to color{!free && settings.brushLayer !== false ? ', right over the lines and numbers.' : ". When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up."} Brushed colors stay put, so if a fill spills into the wrong number, brush the right color over that part and later fills leave it alone. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            Fill mode: tap a shape or its number (Undo takes a color back). {free ? 'Brush' : 'Pen'} mode: drag to color{!free && settings.brushLayer !== false ? ', right over the lines and numbers.' : ". When you lift your finger, shapes you've colored more than half of fill in neatly and bits over the lines are cleaned up."} {free ? 'Brushed' : 'Pen'} colors stay put, so if a fill spills into the wrong number, {free ? 'brush' : 'draw'} the right color over that part and later fills leave it alone. Two fingers move the page. Two-finger tap undoes, three-finger tap redoes.
+            {!free && ' Hold the pen still on a number to pick its color.'}
             {free ? 'Coloring book: tap the big color circle or More colors to pick any color; your latest colors stay in the bar.' : <>
             A ✓ on a swatch means every shape with that number is colored. The white swatch at the end is for spots the key leaves out.
             Palette: {paletteSource === 'detected' || paletteSource === 'upgraded' ? 'read from the page key' : paletteSource === 'saved' ? 'saved with this page' : 'starter colors'}.</>}

@@ -150,8 +150,9 @@ export const DEFAULT_SETTINGS = {
   fillNumbers: true,   // colors cover the lines and numbers under them, like markers (clean pages)
   markerTexture: true, // faint marker streaks and paper grain on the colors
   fillTouching: false, // a fill also colors touching shapes that have the same number
-  mode: 'fill',        // 'fill' = tap a shape, 'brush' = drag to color
-  brush: 's',          // brush size: xs, s, m, l (screen points, see Editor)
+  mode: 'fill',        // 'fill' = tap a shape, 'brush' = the pen: drag to color, 'erase' = the pen rubs out
+  penSize: 11,         // color by number: the pen's and eraser's width (screen points)
+  eraserSize: 28,
   quality: 2800,       // working resolution (long edge in px)
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
   brushClip: true,     // the brush only colors inside the shape a stroke starts in
@@ -181,6 +182,9 @@ export async function loadSettings() {
   }
   if (!s?.v || s.v < 3) merged.fillTouching = false; // v3: filling touching shapes is opt-in
   if (!s?.v || s.v < 4) { merged.gap = DEFAULT_SETTINGS.gap; merged.lineStrength = DEFAULT_SETTINGS.lineStrength; } // v4: pages are cleaned before coloring
+  if (s?.brush && !s.penSize) merged.penSize = { xs: 6, s: 11, m: 20, l: 34 }[s.brush] || DEFAULT_SETTINGS.penSize; // was four set sizes
+  delete merged.brush;
+  if (merged.mode === 'erase') merged.mode = 'brush';
   merged.v = DEFAULT_SETTINGS.v;
   delete merged.fingerPans;
   delete merged.penPrompted;
