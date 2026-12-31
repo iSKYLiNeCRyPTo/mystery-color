@@ -18,6 +18,7 @@ export default function Puzzle({ id }) {
   const [peek, setPeek] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [cheer, setCheer] = useState(false);
+  const [asking, setAsking] = useState(false); // "start over?"
   const [error, setError] = useState('');
   const save = useRef(null);
 
@@ -87,6 +88,8 @@ export default function Puzzle({ id }) {
   const redo = () => {
     const next = again(puzzle.current);
     setEdges(false);
+    setPeek(false);
+    setAsking(false);
     board.current.edgesOnly = false;
     board.current.start(next);
     save.current(next);
@@ -98,8 +101,9 @@ export default function Puzzle({ id }) {
         <button className="icon-btn" onClick={() => go('/puzzles')} aria-label="Back to the puzzles"><Icon.back /></button>
         {p?.kid && <span className="kid-chip pz-who">{p.kid}</span>}
         {p && <span className="pz-count">{p.placed.length} of {pieceCount(p)}</span>}
+        {!solved && p && p.placed.length + p.loose.length > 0 && <button className="pill pz-reset" aria-label="Reset" onClick={() => setAsking(true)}><Icon.refresh /> Reset</button>}
         <span className="spacer" />
-        {zoomed && <button className="pill" onClick={() => board.current?.fit()}><Icon.fit /> Whole puzzle</button>}
+        {zoomed && <button className="pill" onClick={() => board.current?.fit()}><Icon.fit /> Zoom out</button>}
         {!solved && p?.loose.length > 0 && <button className="pill" onClick={() => board.current?.tidy()}><Icon.tidy /> Tidy up</button>}
         {!solved && <button className={`pill${edges ? ' primary' : ''}`} aria-pressed={edges} onClick={toggleEdges}><Icon.edges /> Edges</button>}
         {!solved && <button className={`pill${peek ? ' primary' : ''}`} aria-pressed={peek} onClick={() => setPeek(!peek)}><Icon.eye /> Picture</button>}
@@ -125,6 +129,16 @@ export default function Puzzle({ id }) {
         )}
       </div>
       <canvas className="pz-hand" ref={hand} />
+      {asking && (
+        <div className="kid-ask pz-ask" role="dialog" aria-label="Start this puzzle over?" onClick={() => setAsking(false)}>
+          <b>Start this puzzle over?</b>
+          <span>All the pieces go back in the tray.</span>
+          <div className="kid-ask-row">
+            <button className="pill primary" onClick={() => setAsking(false)}>Keep my puzzle</button>
+            <button className="pill danger" onClick={redo}>Start over</button>
+          </div>
+        </div>
+      )}
       {cheer && <div className="cheer" aria-hidden style={{ '--k': kid }}>{Array.from({ length: 24 }, (_, i) => <i key={i} style={{ '--i': i }} />)}</div>}
     </div>
   );

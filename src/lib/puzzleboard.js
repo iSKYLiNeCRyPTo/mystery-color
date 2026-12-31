@@ -324,26 +324,25 @@ export class PuzzleBoard {
     const c = this.cut.pieces[d.id], { pw, ph } = this.cut, size = Math.min(pw, ph);
     const t = this.tray.getBoundingClientRect();
     const takeOut = () => { if (d.from === 'tray') this.order.splice(this.order.indexOf(d.id), 1); };
-    if (e.clientY >= t.top) {
-      // back into the tray, where it was let go
-      const list = this.shown().filter((id) => id !== d.id);
-      const at = Math.max(0, Math.round((e.clientX - t.left + this.tray.scrollLeft - 8 - this.slot / 2) / this.slot));
-      takeOut();
-      if (at < list.length) this.order.splice(this.order.indexOf(list[at]), 0, d.id); else this.order.push(d.id);
-      // (an inside piece can't show while only edges do)
-      this.changed();
-      return;
-    }
-    takeOut();
     const [ix, iy] = this.toPicture(d.cx, d.cy), l = { id: d.id, x: ix - c.x - pw / 2, y: iy - c.y - ph / 2 };
     // close enough to its place: it clicks in
     if (Math.hypot(l.x, l.y) < Math.min(size * 0.7, Math.max(size * 0.4, 16 / this.s))) {
+      takeOut();
       this.placed.add(d.id);
       drawPiece(this.dctx, this.img, c, this.cut);
       this.flash = d.id;
       clearTimeout(this.flashT);
       this.flashT = setTimeout(() => { this.flash = undefined; if (!this.gone) this.later('view'); }, 260);
+    } else if (d.cy > t.top - 12) {
+      // Back into the tray, where it was let go. It's where the piece is that
+      // counts, not the finger: a piece floats above the fingertip, so for the
+      // bottom row the finger is already over the tray.
+      const list = this.shown().filter((id) => id !== d.id);
+      const at = Math.max(0, Math.round((e.clientX - t.left + this.tray.scrollLeft - 8 - this.slot / 2) / this.slot));
+      takeOut();
+      if (at < list.length) this.order.splice(this.order.indexOf(list[at]), 0, d.id); else this.order.push(d.id);
     } else {
+      takeOut();
       this.keepOnTable(l);
       this.loose.push(l);
     }

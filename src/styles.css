@@ -626,5 +626,8 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .pz-over { position: absolute; inset: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; padding-bottom: var(--safe-b); }
 .pz-over b { font-size: 22px; margin-right: 8px; }
 .pz .pill { min-height: 44px; border-radius: 22px; }
+.pz-reset { margin-left: 8px; }
+.pz-ask .pill { min-height: 54px; padding: 0 24px; border-radius: 27px; font-size: 18px; }
+@media (max-width: 800px) { .pz .pz-reset { font-size: 0; gap: 0; padding: 0 12px; } }
 @media (max-width: 640px) { .pz .editor-top .pill { font-size: 0; gap: 0; padding: 0 12px; } .pz-who { display: none; } }
 @media (prefers-reduced-motion: reduce) { .pz-tray canvas { transition: none; } }
