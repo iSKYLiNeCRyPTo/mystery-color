@@ -23,7 +23,7 @@ export default function Puzzle({ id }) {
   const save = useRef(null);
 
   useEffect(() => {
-    let gone = false, timer = 0, dirty = false, chain = Promise.resolve(), pic = null, cheerT = 0;
+    let gone = false, last = Date.now(), timer = 0, dirty = false, chain = Promise.resolve(), pic = null, cheerT = 0;
     // saves land in the order they were made; one that fails is tried again
     const now = () => {
       clearTimeout(timer);
@@ -41,7 +41,7 @@ export default function Puzzle({ id }) {
     };
     const keep = (next) => { puzzle.current = next; setP(next); dirty = true; clearTimeout(timer); timer = setTimeout(now, 700); };
     save.current = keep;
-    const hidden = () => { if (document.visibilityState === 'hidden') now(); };
+    const hidden = () => { if (document.visibilityState === 'hidden') now(); else last = Date.now(); };
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', now);
     (async () => {
@@ -54,13 +54,18 @@ export default function Puzzle({ id }) {
         pic = URL.createObjectURL(blob);
         setUrl(pic);
         setKid(kidColor(st, rec.kid));
+        last = Date.now();
         puzzle.current = rec;
         setP(rec);
         board.current = new PuzzleBoard({ area: area.current, view: view.current, tray: tray.current, inner: inner.current, hand: hand.current }, img, rec, {
           onChange: (s) => {
-            const next = { ...puzzle.current, ...s };
+            const next = { ...puzzle.current, ...s }, t = Date.now();
+            // time played, for the shelf: long breaks don't count (nor puzzles begun before this was kept)
+            if (next.ms != null) next.ms += Math.min(t - last, 120000);
+            last = t;
             if (isSolved(next) && !isSolved(puzzle.current)) {
               next.solved = (next.solved || 0) + 1;
+              next.wins = [...(next.wins || []), { when: t, ms: next.ms ?? null }];
               setCheer(true);
               cheerT = setTimeout(() => setCheer(false), 3400);
             }
@@ -104,7 +109,7 @@ export default function Puzzle({ id }) {
         {!solved && p && p.placed.length + p.loose.length > 0 && <button className="pill pz-reset" aria-label="Reset" onClick={() => setAsking(true)}><Icon.refresh /> Reset</button>}
         <span className="spacer" />
         {zoomed && <button className="pill" onClick={() => board.current?.fit()}><Icon.fit /> Zoom out</button>}
-        {!solved && p?.loose.length > 0 && <button className="pill" onClick={() => board.current?.tidy()}><Icon.tidy /> Tidy up</button>}
+        {!solved && p?.loose.some((l) => p.loose.filter((m) => m.g === l.g).length === 1) && <button className="pill" onClick={() => board.current?.tidy()}><Icon.tidy /> Tidy up</button>}
         {!solved && <button className={`pill${edges ? ' primary' : ''}`} aria-pressed={edges} onClick={toggleEdges}><Icon.edges /> Edges</button>}
         {!solved && <button className={`pill${peek ? ' primary' : ''}`} aria-pressed={peek} onClick={() => setPeek(!peek)}><Icon.eye /> Picture</button>}
       </header>

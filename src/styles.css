@@ -631,3 +631,13 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 @media (max-width: 800px) { .pz .pz-reset { font-size: 0; gap: 0; padding: 0 12px; } }
 @media (max-width: 640px) { .pz .editor-top .pill { font-size: 0; gap: 0; padding: 0 12px; } .pz-who { display: none; } }
 @media (prefers-reduced-motion: reduce) { .pz-tray canvas { transition: none; } }
+.pz-tabs { margin-left: auto; }
+.pz-photo { border: 3px dashed #5a5a5e; border-radius: 14px; background: var(--panel); aspect-ratio: 3 / 4; padding: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+.pz-photo b { font-size: 17px; }
+.pz-photo small { color: var(--muted); }
+.pz-yes img { display: block; max-width: 80vw; max-height: 52vh; border-radius: 12px; }
+.pz-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 26px 22px; align-items: end; }
+.pz-won { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 0; border: 0; background: none; }
+.pz-won small { color: var(--muted); font-size: 14px; }
+.pz-frame { display: block; max-width: 100%; margin-bottom: 8px; padding: 9px; background: #fffdf7; border: 9px solid var(--kid); border-radius: 5px; box-shadow: 0 7px 16px rgba(0, 0, 0, .5); }
+.pz-frame img { display: block; max-width: 100%; max-height: 210px; }

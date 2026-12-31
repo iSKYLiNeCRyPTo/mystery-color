@@ -3,14 +3,15 @@
 // starting it over) never changes a puzzle that's under way.
 //
 // Kept in the 'settings' store, beside the app's settings:
-//   `puzzle:${id}`      { id, picKey, kid, name, w, h, cols, rows, seed, tray, loose, placed, solved, updatedAt }
+//   `puzzle:${id}`      { id, picKey, kid, name, w, h, cols, rows, seed, tray, loose, placed, solved, ms, wins, updatedAt }
+//                       (ms: time played this go; wins: [{ when, ms }] each time it was solved)
 //   `puzzle-art:${id}`  the picture (JPEG)
 // (A store of its own would need a new database version, and an older version
 // of the app can't open a newer database: going back would lock everyone out.)
 
-import { dbAll, dbDel, dbGet, dbKeys, dbPut, freeUpSpace } from './db.js';
+import { dbAll, dbDel, dbGet, dbKeys, dbPut, freeUpSpace, newId } from './db.js';
 import { listBooks, splitKey } from './pages.js';
-import { canvasToBlob } from './imageproc.js';
+import { canvasToBlob, fileToCanvas } from './imageproc.js';
 import { gridFor, pickCount, random } from './jigsaw.js';
 import { removeLines } from './unline.js';
 
@@ -86,7 +87,7 @@ async function pictureOf(pic) {
 function dealt(cols, rows, seed) {
   const rnd = random(seed ^ 0x5bd1e995), tray = Array.from({ length: cols * rows }, (_, i) => i);
   for (let i = tray.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [tray[i], tray[j]] = [tray[j], tray[i]]; }
-  return { tray, loose: [], placed: [] };
+  return { tray, loose: [], placed: [], ms: 0 };
 }
 
 /** Cut a picture into a new puzzle for this kid (100, 200 or 300 pieces, by the picture). Returns its id. */
@@ -114,6 +115,19 @@ export function again(p) {
   const seed = Math.floor(Math.random() * 2 ** 31);
   return { ...p, seed, ...dealt(p.cols, p.rows, seed) };
 }
+
+const PHOTO = 'photo:';
+export const isPhoto = (p) => p.picKey.startsWith(PHOTO);
+
+/** A photo from the iPad, as a picture to puzzle. */
+export async function photoPicture(file) {
+  const c = await fileToCanvas(file, 1700);
+  try { return { key: PHOTO + newId(), name: 'Photo', pic: await canvasToBlob(c, 'image/jpeg', 0.92), when: Date.now(), artist: null, framed: false, lines: false }; }
+  finally { c.width = c.height = 0; }
+}
+
+/** Photo puzzles a kid can still make: one for each picture they've finished. */
+export const photosLeft = (pics, puzzles, kid) => Math.max(0, pics.filter((g) => !kid || g.artist === kid).length - puzzles.filter((p) => isPhoto(p) && (p.kid || null) === (kid || null)).length);
 
 export const pieceCount = (p) => p.cols * p.rows;
 export const isSolved = (p) => p.placed.length === pieceCount(p);

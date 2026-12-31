@@ -1,6 +1,10 @@
 // The puzzle table: the board, the tray of pieces under it and the piece in
 // hand. Nothing is drawn unless something changed, and a piece being dragged
 // is moved by the browser alone, so it's easy on the battery.
+//
+// Pieces on the table: { id, x, y, g }, x and y how far it lies from its place
+// in the picture, g its group. Pieces that fit together lie equally far from
+// their places, so joined pieces simply share x, y and g.
 
 import { cutPieces, drawPiece } from './jigsaw.js';
 
@@ -49,7 +53,7 @@ export class PuzzleBoard {
     this.p = p;
     this.cut = cutPieces(p);
     this.order = [...p.tray];
-    this.loose = p.loose.map((l) => ({ ...l }));
+    this.loose = p.loose.map((l) => ({ ...l, g: l.g ?? l.id }));
     this.placed = new Set(p.placed);
     // the pieces in place, drawn once at the picture's own size
     this.done = this.done || document.createElement('canvas');
@@ -100,17 +104,26 @@ export class PuzzleBoard {
     this.tx = (this.vw - w * this.s) / 2;
     this.ty = (this.vh - h * this.s) / 2;
     // the tablet was turned: pieces lying outside the table come back onto it
-    for (const l of this.loose) this.keepOnTable(l);
+    for (const g of this.groups()) this.keepOnTable(g);
     this.cb.onZoom?.(false);
     this.later('view');
   }
 
-  /** Keep a loose piece within what the whole-board view shows. */
-  keepOnTable(l) {
-    const c = this.cut.pieces[l.id], { pw, ph } = this.cut, s = this.fitS;
+  /** The loose pieces by group, lowest first. */
+  groups() {
+    const m = new Map();
+    for (const l of this.loose) { if (m.has(l.g)) m.get(l.g).push(l); else m.set(l.g, [l]); }
+    return [...m.values()];
+  }
+
+  /** Keep pieces that move as one within what the whole-board view shows. */
+  keepOnTable(ls) {
+    const { pw, ph } = this.cut, s = this.fitS, c = ls.map((l) => this.cut.pieces[l.id]), [{ x, y }] = ls;
     const ox = (this.vw / s - this.p.w) / 2, oy = (this.vh / s - this.p.h) / 2; // room around the board
-    l.x = Math.max(-ox, Math.min(this.p.w + ox - pw, c.x + l.x)) - c.x;
-    l.y = Math.max(-oy, Math.min(this.p.h + oy - ph, c.y + l.y)) - c.y;
+    const xs = c.map((q) => q.x), ys = c.map((q) => q.y);
+    const nx = Math.max(-ox - Math.min(...xs), Math.min(this.p.w + ox - pw - Math.max(...xs), x));
+    const ny = Math.max(-oy - Math.min(...ys), Math.min(this.p.h + oy - ph - Math.max(...ys), y));
+    for (const l of ls) { l.x = nx; l.y = ny; }
   }
 
   zoomAt(cx, cy, f) {
@@ -153,21 +166,20 @@ export class PuzzleBoard {
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(this.done, 0, 0);
     const px = 1 / s;
-    for (const l of this.loose) {
-      const c = this.cut.pieces[l.id];
+    for (const ls of this.groups()) {
       ctx.save();
-      ctx.translate(l.x, l.y);
+      ctx.translate(ls[0].x + 1.5 * px, ls[0].y + 2.5 * px);
       ctx.fillStyle = 'rgba(0,0,0,.35)';
-      ctx.translate(1.5 * px, 2.5 * px);
-      ctx.fill(c.path);
+      for (const l of ls) ctx.fill(this.cut.pieces[l.id].path);
       ctx.translate(-1.5 * px, -2.5 * px);
-      drawPiece(ctx, this.img, c, this.cut, px);
+      for (const l of ls) drawPiece(ctx, this.img, this.cut.pieces[l.id], this.cut, px);
       ctx.restore();
     }
-    if (this.flash !== undefined) {
+    if (this.flash) {
       ctx.lineWidth = 3 * px;
       ctx.strokeStyle = '#fff';
-      ctx.stroke(this.cut.pieces[this.flash].path);
+      ctx.translate(this.flash.x, this.flash.y);
+      for (const id of this.flash.ids) ctx.stroke(this.cut.pieces[id].path);
     }
   }
 
@@ -201,16 +213,15 @@ export class PuzzleBoard {
   }
 
   /** Piece id alone on a canvas `size` points wide (its cell in the middle). */
-  paintPiece(c, id, size, scale = 0) {
+  paintPiece(c, id, size) {
     const { pw, ph, pad } = this.cut, q = this.cut.pieces[id], dpr = this.dpr || 1;
-    const s = scale || size / (Math.max(pw, ph) + 2 * pad), box = scale ? (Math.max(pw, ph) + 2 * pad) * s : size;
+    const s = size / (Math.max(pw, ph) + 2 * pad), box = size;
     c.width = c.height = Math.ceil(box * dpr);
     c.style.width = c.style.height = `${box}px`;
     const x = c.getContext('2d');
     x.setTransform(s * dpr, 0, 0, s * dpr, (box / 2 - (q.x + pw / 2) * s) * dpr, (box / 2 - (q.y + ph / 2) * s) * dpr);
     x.imageSmoothingQuality = 'high';
     drawPiece(x, this.img, q, this.cut, 1 / s);
-    return box;
   }
 
   trayDown(e) {
@@ -250,8 +261,9 @@ export class PuzzleBoard {
       this.ctx.setTransform(1, 0, 0, 1, 0, 0);
       const i = this.looseAt(e.clientX, e.clientY);
       if (i >= 0) {
-        const [l] = this.loose.splice(i, 1);
-        this.drag = { id: l.id, pointer: e.pointerId, from: 'table', back: l, type: e.pointerType, on: false };
+        const { id, g } = this.loose[i], back = this.loose.filter((l) => l.g === g);
+        this.loose = this.loose.filter((l) => l.g !== g);
+        this.drag = { id, pointer: e.pointerId, from: 'table', back, type: e.pointerType, on: false };
         this.pickUp(e);
         this.later('view');
         return;
@@ -263,7 +275,8 @@ export class PuzzleBoard {
   pickUp(e) {
     const d = this.drag;
     d.on = true;
-    d.half = this.paintPiece(this.hand, d.id, 0, this.s) / 2;
+    d.half = ((Math.max(this.cut.pw, this.cut.ph) + 2 * this.cut.pad) * this.s) / 2;
+    [d.ox, d.oy] = this.paintHand(d.back ? d.back.map((l) => l.id) : [d.id], d.id);
     // with a finger the piece floats just above it, so it can be seen
     d.lift = d.type === 'touch' ? Math.min(d.half, 40) + 24 : 0;
     this.hand.style.display = 'block';
@@ -271,11 +284,28 @@ export class PuzzleBoard {
     if (d.from === 'tray') this.layTray();
   }
 
+  /** The pieces in hand, at the board's size. Returns where piece `held`'s middle is on it. */
+  paintHand(ids, held) {
+    const { pw, ph, pad } = this.cut, s = this.s, c = ids.map((id) => this.cut.pieces[id]), h = this.cut.pieces[held];
+    const x0 = Math.min(...c.map((q) => q.x)) - pad, y0 = Math.min(...c.map((q) => q.y)) - pad;
+    const w = (Math.max(...c.map((q) => q.x)) + pw + pad - x0) * s, t = (Math.max(...c.map((q) => q.y)) + ph + pad - y0) * s;
+    const k = Math.min(this.dpr, Math.sqrt(4e6 / (w * t))); // (a big group zoomed in would be a huge picture)
+    this.hand.width = Math.ceil(w * k);
+    this.hand.height = Math.ceil(t * k);
+    this.hand.style.width = `${w}px`;
+    this.hand.style.height = `${t}px`;
+    const x = this.hand.getContext('2d');
+    x.setTransform(s * k, 0, 0, s * k, -x0 * s * k, -y0 * s * k);
+    x.imageSmoothingQuality = 'high';
+    for (const q of c) drawPiece(x, this.img, q, this.cut, 1 / s);
+    return [(h.x + pw / 2 - x0) * s, (h.y + ph / 2 - y0) * s];
+  }
+
   carry(e) {
     const d = this.drag;
     d.cx = e.clientX;
     d.cy = e.clientY - d.lift;
-    this.hand.style.transform = `translate(${d.cx - d.half}px, ${d.cy - d.half}px)`;
+    this.hand.style.transform = `translate(${d.cx - d.ox}px, ${d.cy - d.oy}px)`;
   }
 
   move(e) {
@@ -314,7 +344,7 @@ export class PuzzleBoard {
     if (!d.on) return;
     this.hand.style.display = 'none';
     if (cancelled) {
-      if (d.back) this.loose.push(d.back);
+      if (d.back) this.loose.push(...d.back);
     } else this.drop(d, e);
     this.later('view');
     this.later('tray');
@@ -324,35 +354,82 @@ export class PuzzleBoard {
     const c = this.cut.pieces[d.id], { pw, ph } = this.cut, size = Math.min(pw, ph);
     const t = this.tray.getBoundingClientRect();
     const takeOut = () => { if (d.from === 'tray') this.order.splice(this.order.indexOf(d.id), 1); };
-    const [ix, iy] = this.toPicture(d.cx, d.cy), l = { id: d.id, x: ix - c.x - pw / 2, y: iy - c.y - ph / 2 };
+    const [ix, iy] = this.toPicture(d.cx, d.cy), x = ix - c.x - pw / 2, y = iy - c.y - ph / 2;
+    const reach = Math.min(size * 0.7, Math.max(size * 0.4, 16 / this.s));
+    let ls = (d.back || [{ id: d.id, g: d.id }]).map((l) => ({ ...l, x, y }));
     // close enough to its place: it clicks in
-    if (Math.hypot(l.x, l.y) < Math.min(size * 0.7, Math.max(size * 0.4, 16 / this.s))) {
+    if (Math.hypot(x, y) < reach) {
       takeOut();
-      this.placed.add(d.id);
-      drawPiece(this.dctx, this.img, c, this.cut);
-      this.flash = d.id;
-      clearTimeout(this.flashT);
-      this.flashT = setTimeout(() => { this.flash = undefined; if (!this.gone) this.later('view'); }, 260);
-    } else if (d.cy > t.top - 12) {
+      this.place(ls);
+      this.changed();
+      return;
+    }
+    // beside a loose piece it fits: they join, the ones on the table stay put
+    const near = this.fits(ls, reach);
+    if (near) {
+      takeOut();
+      const joined = ls.map((l) => l.id);
+      ls = ls.map((l) => ({ ...l, x: near.x, y: near.y }));
+      for (let n = near; n; n = this.fits(ls, reach)) {
+        const more = this.loose.filter((l) => l.g === n.g).map((l) => ({ ...l, x: near.x, y: near.y }));
+        this.loose = this.loose.filter((l) => l.g !== n.g);
+        ls.push(...more);
+      }
+      const g = Math.min(...ls.map((l) => l.id));
+      for (const l of ls) l.g = g;
+      this.keepOnTable(ls);
+      if (ls.length + this.placed.size === this.cut.pieces.length && !this.placed.size) this.place(ls); // the whole picture, put together beside the board
+      else { this.loose.push(...ls); this.light(joined, ls[0].x, ls[0].y); }
+      this.changed();
+      return;
+    }
+    if (ls.length === 1 && d.cy > t.top - 12) {
       // Back into the tray, where it was let go. It's where the piece is that
       // counts, not the finger: a piece floats above the fingertip, so for the
-      // bottom row the finger is already over the tray.
+      // bottom row the finger is already over the tray. (Joined pieces stay out.)
       const list = this.shown().filter((id) => id !== d.id);
       const at = Math.max(0, Math.round((e.clientX - t.left + this.tray.scrollLeft - 8 - this.slot / 2) / this.slot));
       takeOut();
       if (at < list.length) this.order.splice(this.order.indexOf(list[at]), 0, d.id); else this.order.push(d.id);
     } else {
       takeOut();
-      this.keepOnTable(l);
-      this.loose.push(l);
+      this.keepOnTable(ls);
+      this.loose.push(...ls);
     }
     this.changed();
   }
 
-  /** Loose pieces go back in the tray. */
+  /** A loose piece that one of ls belongs right beside, and lies there. */
+  fits(ls, reach) {
+    const at = new Map(this.loose.map((l) => [l.id, l])), { cols } = this.p;
+    let best = null, bd = reach;
+    for (const l of ls) {
+      const { col } = this.cut.pieces[l.id];
+      for (const n of [at.get(l.id - cols), at.get(l.id + cols), col > 0 && at.get(l.id - 1), col < cols - 1 && at.get(l.id + 1)]) {
+        const far = n ? Math.hypot(n.x - l.x, n.y - l.y) : Infinity;
+        if (far < bd) { bd = far; best = n; }
+      }
+    }
+    return best;
+  }
+
+  place(ls) {
+    for (const { id } of ls) { this.placed.add(id); drawPiece(this.dctx, this.img, this.cut.pieces[id], this.cut); }
+    this.light(ls.map((l) => l.id), 0, 0);
+  }
+
+  /** A white edge for a moment: it fits. */
+  light(ids, x, y) {
+    this.flash = { ids, x, y };
+    clearTimeout(this.flashT);
+    this.flashT = setTimeout(() => { this.flash = null; if (!this.gone) this.later('view'); }, 260);
+  }
+
+  /** Single loose pieces go back in the tray (joined ones stay together). */
   tidy() {
-    this.order.unshift(...this.loose.map((l) => l.id));
-    this.loose = [];
+    const one = this.groups().filter((ls) => ls.length === 1).map(([l]) => l.id);
+    this.order.unshift(...one);
+    this.loose = this.loose.filter((l) => !one.includes(l.id));
     this.tray.scrollLeft = 0;
     this.later('view');
     this.later('tray');
