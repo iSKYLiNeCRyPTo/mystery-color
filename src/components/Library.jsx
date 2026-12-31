@@ -58,7 +58,7 @@ function Storage({ onFreed }) {
   );
 }
 
-export default function Library() {
+export default function Library({ onHome }) {
   const [books, setBooks] = useState(null);
   const [status, setStatus] = useState(null);
   const [error, setError] = useState(null);
@@ -319,6 +319,7 @@ export default function Library() {
   return (
     <div className="screen library has-nav">
       <header className="topbar home-top">
+        <button className="icon-btn" onClick={onHome} aria-label="Color or puzzles"><Icon.back /></button>
         <div className="brand"><span className="logo" aria-hidden>◆</span> Mystery Color</div>
       </header>
 

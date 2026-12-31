@@ -1,6 +1,10 @@
 const base = { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
 
 export const Icon = {
+  puzzle: (p) => <svg {...base} {...p}><path d="M4 8h4.2a2.4 2.4 0 114.6 0H17v4.2a2.4 2.4 0 110 4.6V21H4v-4.4a2.4 2.4 0 100-4.4z" /></svg>,
+  edges: (p) => <svg {...base} {...p}><rect x="3" y="3" width="18" height="18" rx="2" /><rect x="8" y="8" width="8" height="8" rx="1" strokeDasharray="2 2.6" /></svg>,
+  eye: (p) => <svg {...base} {...p}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>,
+  tidy: (p) => <svg {...base} {...p}><path d="M3 14v5a2 2 0 002 2h14a2 2 0 002-2v-5" /><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5" /></svg>,
   back: (p) => <svg {...base} {...p}><path d="M15 18l-6-6 6-6" /></svg>,
   next: (p) => <svg {...base} {...p}><path d="M9 18l6-6-6-6" /></svg>,
   undo: (p) => <svg {...base} {...p}><path d="M9 14L4 9l5-5" /><path d="M4 9h10a6 6 0 010 12h-3" /></svg>,
