@@ -2,7 +2,7 @@
 // Everything here is worked out from (w, h, cols, rows, seed), so a saved
 // puzzle only has to remember those.
 
-const COUNTS = [100, 200, 300];
+export const COUNTS = [100, 200, 300];
 
 /** Repeatable random numbers 0..1. */
 export function random(seed) {

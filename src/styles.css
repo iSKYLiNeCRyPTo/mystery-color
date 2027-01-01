@@ -641,3 +641,7 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .pz-won small { color: var(--muted); font-size: 14px; }
 .pz-frame { display: block; max-width: 100%; margin-bottom: 8px; padding: 9px; background: #fffdf7; border: 9px solid var(--kid); border-radius: 5px; box-shadow: 0 7px 16px rgba(0, 0, 0, .5); }
 .pz-frame img { display: block; max-width: 100%; max-height: 210px; }
+.pz-size { min-width: 150px; gap: 14px; }
+.pz-dots { display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 3px; width: 64px; height: 64px; }
+.pz-dots i { border-radius: 3px; background: var(--kid); }
+@media (max-width: 560px) { .pz-ask .kid-ask-row { gap: 12px; } .pz-size { min-width: 92px; padding: 16px 12px; } .pz-ask { padding: 0 12px; text-align: center; } }

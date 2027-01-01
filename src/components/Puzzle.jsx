@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import SizePick from './SizePick.jsx';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
 import { kidColor, loadSettings } from '../lib/db.js';
@@ -65,7 +66,7 @@ export default function Puzzle({ id }) {
             last = t;
             if (isSolved(next) && !isSolved(puzzle.current)) {
               next.solved = (next.solved || 0) + 1;
-              next.wins = [...(next.wins || []), { when: t, ms: next.ms ?? null }];
+              next.wins = [...(next.wins || []), { when: t, ms: next.ms ?? null, pieces: pieceCount(next) }];
               setCheer(true);
               cheerT = setTimeout(() => setCheer(false), 3400);
             }
@@ -90,8 +91,8 @@ export default function Puzzle({ id }) {
 
   const solved = p && isSolved(p);
   const toggleEdges = () => { setEdges(!edges); board.current?.setEdgesOnly(!edges); };
-  const redo = () => {
-    const next = again(puzzle.current);
+  const redo = (size) => {
+    const next = again(puzzle.current, size);
     setEdges(false);
     setPeek(false);
     setAsking(false);
@@ -128,20 +129,18 @@ export default function Puzzle({ id }) {
         )}
         {solved && (
           <div className="pz-over"><b>You did it!</b>
-            <button className="pill" onClick={redo}><Icon.refresh /> Do it again</button>
+            <button className="pill" onClick={() => setAsking(true)}><Icon.refresh /> Do it again</button>
             <button className="pill primary" onClick={() => go('/puzzles')}><Icon.puzzle /> Pick another</button>
           </div>
         )}
       </div>
       <canvas className="pz-hand" ref={hand} />
       {asking && (
-        <div className="kid-ask pz-ask" role="dialog" aria-label="Start this puzzle over?" onClick={() => setAsking(false)}>
-          <b>Start this puzzle over?</b>
-          <span>All the pieces go back in the tray.</span>
-          <div className="kid-ask-row">
-            <button className="pill primary" onClick={() => setAsking(false)}>Keep my puzzle</button>
-            <button className="pill danger" onClick={redo}>Start over</button>
-          </div>
+        <div className="kid-ask pz-ask" role="dialog" aria-label="How many pieces?" onClick={() => setAsking(false)}>
+          <b>{solved ? 'How many pieces?' : 'Start this puzzle over?'}</b>
+          {!solved && <span>All the pieces go back in the tray. Pick how many to start over with.</span>}
+          <SizePick onPick={redo} />
+          <button className={`pill${solved ? '' : ' primary'}`} onClick={() => setAsking(false)}>{solved ? 'Back' : 'Keep my puzzle'}</button>
         </div>
       )}
       {cheer && <div className="cheer" aria-hidden style={{ '--k': kid }}>{Array.from({ length: 24 }, (_, i) => <i key={i} style={{ '--i': i }} />)}</div>}

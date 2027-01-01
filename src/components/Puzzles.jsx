@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import SizePick from './SizePick.jsx';
 import { Icon } from './Icons.jsx';
 import { DoneChips } from './Library.jsx';
 import { go } from '../lib/router.js';
@@ -27,6 +28,7 @@ let lastTab = 'play'; // coming back from a puzzle opens the same side
 export default function Puzzles({ onHome, onColor }) {
   const [data, setData] = useState(null); // { pics, puzzles, settings, art }
   const [asking, setAsking] = useState(null); // the picture waiting for "who's puzzling?"
+  const [sizing, setSizing] = useState(null); // { pic, kid }: waiting for how many pieces
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [tab, setTabState] = useState(lastTab);
@@ -56,15 +58,21 @@ export default function Puzzles({ onHome, onColor }) {
   const kids = data?.settings.artists || [];
   const solvedBy = (key) => (data?.puzzles || []).filter((p) => p.picKey === key && p.solved > 0).map((p) => p.kid || '');
 
-  const play = async (pic, kid) => {
+  const play = (pic, kid) => {
     const old = byId.get(puzzleId(pic.key, kid));
     if (old) { openPuzzle(old.id); return; }
     setAsking(null);
+    setPhoto(null);
+    setSizing({ pic, kid });
+  };
+  const cut = async (size) => {
+    const { pic, kid } = sizing;
+    setSizing(null);
     setBusy(true);
     setError('');
     try {
       await new Promise((r) => setTimeout(r, 40)); // "Cutting" shows first
-      const id = await newPuzzle(pic, kid);
+      const id = await newPuzzle(pic, kid, size);
       if (alive.current) openPuzzle(id);
     } catch (e) {
       console.error(e);
@@ -135,7 +143,7 @@ export default function Puzzles({ onHome, onColor }) {
               {mine.map(({ p, win }) => (
                 <button key={p.id} className="pz-won" onClick={() => openPuzzle(p.id)} aria-label={`Finished puzzle of ${p.name}`}>
                   <span className="pz-frame"><Pic blob={data.art.get(p.id)} alt="" /></span>
-                  <b>{pieceCount(p)} pieces</b>
+                  <b>{win?.pieces || pieceCount(p)} pieces</b>
                   {win?.ms > 0 && <small>{mins(win.ms)}</small>}
                 </button>
               ))}
@@ -205,6 +213,13 @@ export default function Puzzles({ onHome, onColor }) {
             <button className="pill" onClick={() => pickPhoto(photo.kid)}>Pick another</button>
             <button className="pill primary" onClick={() => play(photo.pic, photo.kid)}>Yes!</button>
           </div>
+        </div>
+      )}
+      {sizing && (
+        <div className="kid-ask pz-ask" role="dialog" aria-label="How many pieces?" style={{ '--kid': kidColor(data.settings, sizing.kid) }} onClick={() => setSizing(null)}>
+          <b>How many pieces?</b>
+          <SizePick onPick={cut} onAuto={() => cut(null)} />
+          <button className="pill" onClick={() => setSizing(null)}>Back</button>
         </div>
       )}
       {busy && <div className="kid-ask pz-ask"><span className="spinner" /><b>Cutting the pieces…</b></div>}

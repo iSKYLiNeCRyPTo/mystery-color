@@ -4,7 +4,7 @@
 //
 // Kept in the 'settings' store, beside the app's settings:
 //   `puzzle:${id}`      { id, picKey, kid, name, w, h, cols, rows, seed, tray, loose, placed, solved, ms, wins, updatedAt }
-//                       (ms: time played this go; wins: [{ when, ms }] each time it was solved)
+//                       (ms: time played this go; wins: [{ when, ms, pieces }] each time it was solved)
 //   `puzzle-art:${id}`  the picture (JPEG)
 // (A store of its own would need a new database version, and an older version
 // of the app can't open a newer database: going back would lock everyone out.)
@@ -90,8 +90,8 @@ function dealt(cols, rows, seed) {
   return { tray, loose: [], placed: [], ms: 0 };
 }
 
-/** Cut a picture into a new puzzle for this kid (100, 200 or 300 pieces, by the picture). Returns its id. */
-export async function newPuzzle(pic, kid, solved = 0) {
+/** Cut a picture into a new puzzle for this kid. size: about how many pieces (null: by the picture). Returns its id. */
+export async function newPuzzle(pic, kid, size = null) {
   const c = await pictureOf(pic), w = c.width, h = c.height;
   const k = 420 / Math.max(w, h), small = document.createElement('canvas');
   small.width = Math.round(w * k);
@@ -99,21 +99,21 @@ export async function newPuzzle(pic, kid, solved = 0) {
   const sx = small.getContext('2d', { willReadFrequently: true });
   sx.imageSmoothingQuality = 'high';
   sx.drawImage(c, 0, 0, small.width, small.height);
-  const count = pickCount(sx.getImageData(0, 0, small.width, small.height).data, small.width, small.height);
+  const count = size || pickCount(sx.getImageData(0, 0, small.width, small.height).data, small.width, small.height);
   const art = await canvasToBlob(c, 'image/jpeg', 0.92);
   c.width = c.height = small.width = small.height = 0;
   const { cols, rows } = gridFor(w, h, count), seed = Math.floor(Math.random() * 2 ** 31), id = puzzleId(pic.key, kid);
   await put(ART + id, art);
   try {
-    await savePuzzle({ id, picKey: pic.key, kid: kid || null, name: pic.name, artist: pic.artist, w, h, cols, rows, seed, ...dealt(cols, rows, seed), solved });
+    await savePuzzle({ id, picKey: pic.key, kid: kid || null, name: pic.name, artist: pic.artist, w, h, cols, rows, seed, ...dealt(cols, rows, seed), solved: 0 });
   } catch (e) { await dbDel('settings', ART + id).catch(() => {}); throw e; }
   return id;
 }
 
-/** The same picture, cut again. */
-export function again(p) {
-  const seed = Math.floor(Math.random() * 2 ** 31);
-  return { ...p, seed, ...dealt(p.cols, p.rows, seed) };
+/** The same picture, cut again into about `size` pieces. */
+export function again(p, size) {
+  const seed = Math.floor(Math.random() * 2 ** 31), { cols, rows } = gridFor(p.w, p.h, size);
+  return { ...p, cols, rows, seed, ...dealt(cols, rows, seed) };
 }
 
 const PHOTO = 'photo:';
