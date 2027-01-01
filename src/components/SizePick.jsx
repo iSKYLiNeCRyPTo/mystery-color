@@ -1,13 +1,13 @@
-import { COUNTS } from '../lib/jigsaw.js';
+import { SIZES } from '../lib/jigsaw.js';
 
-/** 100, 200 or 300 pieces. onAuto: also offer to let the app choose by the picture. */
+/** How many pieces. onAuto: also offer to let the app choose by the picture. */
 export default function SizePick({ onPick, onAuto }) {
   return (
     <>
-      <div className="kid-ask-row">
-        {COUNTS.map((n) => (
+      <div className="pz-sizes">
+        {SIZES.map((n, k) => (
           <button key={n} className="kid-btn pz-size" onClick={(e) => { e.stopPropagation(); onPick(n); }} aria-label={`${n} pieces`}>
-            <span className="pz-dots" aria-hidden style={{ '--n': 2 + n / 100 }}>{Array.from({ length: (2 + n / 100) ** 2 }, (_, i) => <i key={i} />)}</span>
+            <span className="pz-dots" aria-hidden style={{ '--n': k + 2 }}>{Array.from({ length: (k + 2) ** 2 }, (_, i) => <i key={i} />)}</span>
             <span className="kid-name">{n}</span>
           </button>
         ))}

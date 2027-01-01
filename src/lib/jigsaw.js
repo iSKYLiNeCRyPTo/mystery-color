@@ -2,7 +2,8 @@
 // Everything here is worked out from (w, h, cols, rows, seed), so a saved
 // puzzle only has to remember those.
 
-export const COUNTS = [100, 200, 300];
+export const SIZES = [24, 48, 100, 200, 300, 500]; // to choose from
+const COUNTS = [100, 200, 300]; // what the app itself picks from
 
 /** Repeatable random numbers 0..1. */
 export function random(seed) {
