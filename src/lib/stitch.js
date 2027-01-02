@@ -134,7 +134,7 @@ export class Stitches {
     }
     if (!fresh.length) return;
     const now = performance.now(), away = (cell) => { const [x, y] = this.middle(cell); return Math.hypot(x - from.x, y - from.y) / this.size; };
-    const far = Math.max(1, ...fresh.slice(0, 5000).map(away)), pace = Math.min(70, 1400 / far);
+    const far = fresh.reduce((m, c) => Math.max(m, away(c)), 1), pace = Math.min(70, 1400 / far);
     for (const cell of fresh) this.going.set(cell, now + away(cell) * pace * (fresh.length > 1 ? 1 : 0));
   }
 

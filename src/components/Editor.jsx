@@ -188,6 +188,8 @@ export default function Editor({ bookId, page }) {
       const pal = paletteRef.current;
       const prev = statusRef.current;
       const st = codeStatus(p.analysis, data, pal, p.hand);
+      // (the app printed these numbers itself: there's nothing to be unsure of)
+      if (madeRef.current && st.sure) for (let r = 0; r < st.sure.length; r++) st.sure[r] = st.regionCode[r] >= 0 ? 1 : 0;
       statusRef.current = st;
       applyFocus();
       const remaining = {};
@@ -443,7 +445,7 @@ export default function Editor({ bookId, page }) {
           const i = pal.findIndex((x) => x.color.toLowerCase() === colorRef2.current.toLowerCase());
           showToast('Only tiny bits crossed a line, so they were cleaned up. Color more of a shape to fill it.', 2600);
         },
-        onSpread: (n) => showToast(`Also filled ${n} touching shape${n === 1 ? '' : 's'} with the same number.`, 2200),
+        onSpread: (n) => showToast(painterRef.current?.stitch ? `Sewed ${n + 1} touching squares with the same number.` : `Also filled ${n} touching shape${n === 1 ? '' : 's'} with the same number.`, 2200),
         // (coloring books have big shapes on purpose: no warning there)
         onAlreadyColored: () => showToast('Already colored! Tap Undo to take a color back.', 1800),
         allowFill: (region, tap) => {
@@ -451,6 +453,14 @@ export default function Editor({ bookId, page }) {
           // number's color: say which number it is. A second tap on it right
           // away fills it anyway (the reader can be wrong).
           const s = settingsRef.current, st = statusRef.current, pal = paletteRef.current;
+          if (painterRef.current?.stitch) {
+            // cross stitch: only the color of the square's own number goes in
+            const own = pal[st?.regionCode[region] ?? -1];
+            if (!own) return false;
+            if (own.color.toLowerCase() === (painterRef.current.color || '').toLowerCase()) return true;
+            showToast(`That one is ${own.code}. Pick ${own.code} to sew it.`, 2200);
+            return false;
+          }
           if (!s || s.rightColorOnly === false || isFreeBook(bookRef.current) || !st || !st.sure?.[region]) return true;
           const want = st.regionCode[region];
           const using = (painterRef.current?.color || colorRef2.current || '').toLowerCase();
@@ -458,7 +468,7 @@ export default function Editor({ bookId, page }) {
           if (want < 0 || want >= pal.length || cur < 0 || cur === want || pal[want].color.toLowerCase() === using) return true;
           // only once the reading has learned this number from shapes already
           // colored with it (a first read can mix up look-alikes like 5 and 6)
-          if ((st.learned?.get(want) || 0) < 3) return true;
+          if (!madeRef.current && (st.learned?.get(want) || 0) < 3) return true;
           const last = wrongTapRef.current;
           if (last && last.region === region && Date.now() - last.t < 4000) { wrongTapRef.current = null; return true; }
           wrongTapRef.current = { region, t: Date.now() };
@@ -910,6 +920,7 @@ export default function Editor({ bookId, page }) {
     const token = ++analysisToken.current;
     p.analysis = null;
     p.tiles = null;
+    p.cells = null;
     statusRef.current = null;
     setCodeInfo(null);
     setReading(true);
@@ -921,6 +932,7 @@ export default function Editor({ bookId, page }) {
         // nothing to read: the app drew this page itself
         const known = madeAnalysis(p, madeRef.current), m = madeRef.current, k = p.W / m.trace.W;
         p.tiles = m.tile ? { r: m.tile.r * k, spots: m.spots.map((s) => ({ x: s.x * k, y: s.y * k })) } : null;
+        if (m.trace.tiny) p.setCells(m.spots.map((s) => ({ x: s.x * k, y: s.y * k })), Math.sqrt(m.trace.tiny / 0.15) * k, known.region);
         p.batchLines(true);
         p.useAnalysis(known);
         if (p.sealSeams()) p.updateLines();

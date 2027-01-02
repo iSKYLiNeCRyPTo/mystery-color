@@ -323,6 +323,7 @@ export class Painter {
 
     for (const cv of [this.colorCanvas, this.lineCanvas]) { cv.width = W; cv.height = H; }
     this.setStitches(null);
+    this.cells = null;
     this.smoothCanvas.width = 1;
     this.smoothCanvas.height = 1;
     this.setFinishInk(null);
@@ -2433,7 +2434,7 @@ export class Painter {
     for (let i = 1; i <= n; i++) {
       const c = s.at(a.x + ((x - a.x) * i) / n, a.y + ((y - a.y) * i) / n);
       if (c < 0 || a.cells.has(c) || s.code[c] < 0) continue;
-      if (a.rub ? !s.sewn[c] : s.sewn[c] === color || (s.want >= 0 && s.code[c] !== s.want)) continue;
+      if (a.rub ? !s.sewn[c] : s.sewn[c] === color || s.code[c] !== s.want) continue;
       a.cells.add(c);
       s.sew(c, a.rub ? null : a.rgb);
       any = true;
@@ -3750,6 +3751,40 @@ export class Painter {
     a.raf = requestAnimationFrame(step);
   }
 
+  /** A page of little squares, dots or cells: where each is (spots), how far apart, and the shape it is. */
+  setCells(spots, pitch, region) {
+    const at = new Map(), of = new Map(), W = this.W, H = this.H;
+    const key = (x, y) => Math.floor(y / pitch) * 8192 + Math.floor(x / pitch);
+    for (const s of spots) {
+      const r = region[Math.min(H - 1, Math.round(s.y)) * W + Math.min(W - 1, Math.round(s.x))];
+      if (!r) continue;
+      const c = { x: s.x, y: s.y, r }, k = key(s.x, s.y);
+      if (at.has(k)) at.get(k).push(c); else at.set(k, [c]);
+      of.set(r, c);
+    }
+    this.cells = { pitch, at, of };
+  }
+
+  /** The cells still to color in the patch of one number around cell r0 (not r0 itself). */
+  patchOf(r0, ci, st) {
+    const { pitch, at, of } = this.cells, seen = new Set([r0]), queue = [r0], out = [], far = (pitch * 1.15) ** 2;
+    for (let i = 0; i < queue.length; i++) {
+      const c = of.get(queue[i]);
+      if (!c) continue;
+      const cx = Math.floor(c.x / pitch), cy = Math.floor(c.y / pitch);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        for (const n of at.get((cy + dy) * 8192 + cx + dx) || []) {
+          if (seen.has(n.r) || (n.x - c.x) ** 2 + (n.y - c.y) ** 2 > far) continue;
+          seen.add(n.r);
+          if (st.regionCode[n.r] !== ci) continue;
+          queue.push(n.r);
+          if (!st.filled[n.r]) out.push(n.r);
+        }
+      }
+    }
+    return out;
+  }
+
   /** Finish a spreading fill now (before anything reads or changes the paint). */
   settle() {
     const a = this.anim;
@@ -3850,6 +3885,7 @@ export class Painter {
     const W = this.W;
     const r0 = an.region[Math.round(y) * W + Math.round(x)];
     if (!r0 || st.regionCode[r0] !== ci) return [];
+    if (this.cells) return this.patchOf(r0, ci, st);
     const reach = this.gap() * 2 + 6;
     const seen = new Set([r0]), queue = [r0], out = [];
     while (queue.length && out.length < 60) {
@@ -3872,6 +3908,7 @@ export class Painter {
    * Without them a filled shape keeps white specks where its numbers were.
    */
   numberHoles(ids) {
+    if (this.cells) return []; // (little squares, dots or cells have none)
     const an = this.analysis;
     if (!an || !an.regions || !an.glyphs?.length || !ids.length) return [];
     const set = new Set(ids), out = [];
