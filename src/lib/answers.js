@@ -301,15 +301,21 @@ export async function answerCanvas(book, n, edge = 0) {
 
 
 const mineKey = (bookId, n) => `${bookId}:answer:${n}`;
+// pages made from a picture also keep the page as it looks all colored in
+const coloredKey = (bookId, n) => `${bookId}:colored:${n}`;
 
 /**
- * The answer picture for page n as { src: image URL, mine } or null. An
+ * The answer picture for page n as { src: image URL, mine, colored: image URL
+ * of the page all colored in, if there is one } or null. An
  * answer you added yourself (mine) comes first; otherwise a PDF book's own
  * answer pages are used.
  */
 export async function answerUrl(book, n) {
   const own = await dbGet('files', mineKey(book.id, n)).catch(() => null);
-  if (own) return { src: URL.createObjectURL(own), mine: true };
+  if (own) {
+    const colored = await dbGet('files', coloredKey(book.id, n)).catch(() => null);
+    return { src: URL.createObjectURL(own), mine: true, colored: colored ? URL.createObjectURL(colored) : null };
+  }
   if (book.kind !== 'pdf') return null;
   const c = await answerCanvas(book, n);
   if (!c) return null;
@@ -356,6 +362,11 @@ export async function answerChoices(file) {
 export async function saveAnswer(bookId, n, canvas) {
   const blob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
   await dbPut('files', mineKey(bookId, n), blob);
+}
+
+/** Keep how page n looks all colored in, beside its answer. */
+export async function saveColored(bookId, n, canvas) {
+  await dbPut('files', coloredKey(bookId, n), await canvasToBlob(canvas, 'image/jpeg', 0.9));
 }
 
 /** Forget the answer you added for page n. */

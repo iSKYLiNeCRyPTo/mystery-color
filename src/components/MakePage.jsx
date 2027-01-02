@@ -120,8 +120,9 @@ export default function MakePage({ bookId }) {
     w.postMessage({ id, picture, options });
   }, []);
 
-  const toColors = () => {
-    const cut = cutOf(src, shape, view), k = WORK_EDGE / Math.max(cut.w, cut.h);
+  /** The picture as framed, its long edge at most `edge`. grow: bring a small one up to it. */
+  const framedAt = (edge, grow) => {
+    const cut = cutOf(src, shape, view), k = grow ? edge / Math.max(cut.w, cut.h) : Math.min(1, edge / Math.max(cut.w, cut.h));
     const c = document.createElement('canvas');
     c.width = Math.round(cut.w * k); c.height = Math.round(cut.h * k);
     const x = c.getContext('2d', { willReadFrequently: true });
@@ -129,6 +130,11 @@ export default function MakePage({ bookId }) {
     x.fillStyle = '#fff';
     x.fillRect(0, 0, c.width, c.height);
     x.drawImage(src, cut.x, cut.y, cut.w, cut.h, 0, 0, c.width, c.height);
+    return c;
+  };
+
+  const toColors = () => {
+    const c = framedAt(WORK_EDGE, true), x = c.getContext('2d', { willReadFrequently: true });
     piece.current = c;
     setPage(null);
     setMine({});
@@ -175,9 +181,10 @@ export default function MakePage({ bookId }) {
     setBusy('Making the page…');
     setError('');
     try {
-      const p = saveMade(page, colors, bookId);
+      const photo = framedAt(1600), p = saveMade(page, colors, bookId, photo);
       trackSave(p.catch(() => {}));
       const at = await p;
+      photo.width = photo.height = 0;
       go(`/book/${at.bookId}/page/${at.n}`);
     } catch (e) {
       console.error(e);

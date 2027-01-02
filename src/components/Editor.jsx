@@ -124,6 +124,7 @@ export default function Editor({ bookId, page }) {
   const [settings, setSettings] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [answer, setAnswer] = useState(null); // { src } of the book's answer picture for this page, or { none: true }
+  const [answerLook, setAnswerLook] = useState('photo'); // a page made from a picture: its photo, or the page 'colored' in
   const [answerPick, setAnswerPick] = useState(null); // { canvases, urls } while choosing which picture is this page's
   const [answerBusy, setAnswerBusy] = useState(false);
   const [answerW, setAnswerW] = useState(null); // width (px) of the answer picture beside the page
@@ -652,7 +653,7 @@ export default function Editor({ bookId, page }) {
       try {
         url = await answerUrl(book, page);
         if (!cancelled) setAnswer(url || { none: true });
-        else if (url) URL.revokeObjectURL(url.src);
+        else if (url) { URL.revokeObjectURL(url.src); if (url.colored) URL.revokeObjectURL(url.colored); }
       } catch (e) {
         console.warn('No answer picture', e);
         if (!cancelled) setAnswer({ none: true });
@@ -660,7 +661,8 @@ export default function Editor({ bookId, page }) {
     })();
     return () => { cancelled = true; };
   }, [wantAnswer, answer, loading, book, page]);
-  useEffect(() => () => { if (answer?.src) URL.revokeObjectURL(answer.src); }, [answer]);
+  useEffect(() => () => { if (answer?.src) URL.revokeObjectURL(answer.src); if (answer?.colored) URL.revokeObjectURL(answer.colored); }, [answer]);
+  const answerSrc = answerLook === 'colored' && answer?.colored ? answer.colored : answer?.src;
   // which of the book's answer pictures is shown, for stepping to the next one
   const [answerAt, setAnswerAt] = useState(null);
   useEffect(() => {
@@ -1269,7 +1271,7 @@ export default function Editor({ bookId, page }) {
         {settings?.showAnswer && answer?.src && !loading && (
           <div className="answer-pip" ref={pipRef} style={{ width: pipWidth }} title="Pinch to make it bigger or smaller"
             onPointerDown={onPipDown} onPointerMove={onPipMove} onPointerUp={onPipUp} onPointerCancel={onPipUp}>
-            <img src={answer.src} alt="The finished picture, from the answers in the back of the book" />
+            <img src={answerSrc} alt="The finished picture, from the answers in the back of the book" />
             <button className="icon-btn sm answer-close" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); updateSettings({ showAnswer: false }); }} aria-label="Hide the answer"><Icon.close /></button>
           </div>
         )}
@@ -1463,7 +1465,10 @@ export default function Editor({ bookId, page }) {
                 </>
               ) : answer?.src ? (
                 <>
-                  <img src={answer.src} alt="The finished picture for this page" />
+                  <img src={answerSrc} alt="The finished picture for this page" />
+                  {answer.colored && (
+                    <div className="seg">{[['photo', 'Photo'], ['colored', 'Colored in']].map(([k, l]) => <button key={k} className={answerLook === k ? 'on' : ''} aria-pressed={answerLook === k} onClick={() => setAnswerLook(k)}>{l}</button>)}</div>
+                  )}
                   {book.kind === 'pdf' && !answer.mine && answerAt && (
                     <div className="settings-row answer-step">
                       <small className="muted">Not this page's picture?</small>

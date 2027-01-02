@@ -5,7 +5,7 @@
 import { dbGet, dbPut } from './db.js';
 import { pack, unpack } from './pack.js';
 import { createPhotoBook, addPhotoPage, listBooks } from './pages.js';
-import { saveAnswer } from './answers.js';
+import { saveAnswer, saveColored } from './answers.js';
 import { numberHeight, toLab } from './makepage.js';
 
 const madeKey = (bookId, n) => `${bookId}:made:${n}`;
@@ -70,8 +70,12 @@ export function drawPage(page, long = 0) {
   return c;
 }
 
-/** Put a made page in a book (the shelf's own book of made pages when none is given). Returns { bookId, n }. */
-export async function saveMade(page, colors, bookId = null) {
+/**
+ * Put a made page in a book (the shelf's own book of made pages when none is
+ * given). photo: a canvas of the picture it was made from, kept as the page's
+ * answer. Returns { bookId, n }.
+ */
+export async function saveMade(page, colors, bookId, photo) {
   let id = bookId;
   if (!id) id = (await listBooks()).find((b) => b.made)?.id;
   if (!id) {
@@ -99,7 +103,8 @@ export async function saveMade(page, colors, bookId = null) {
   sheet.width = sheet.height = 0;
   if (got !== n) throw new Error('Another page was added at the same time. Try again.');
   const done = drawColored(page, colors);
-  await saveAnswer(id, n, done).catch((e) => console.warn('No answer picture kept', e));
+  await saveAnswer(id, n, photo).catch((e) => console.warn('No answer picture kept', e));
+  await saveColored(id, n, done).catch((e) => console.warn('No colored-in picture kept', e));
   done.width = done.height = 0;
   return { bookId: id, n };
 }
