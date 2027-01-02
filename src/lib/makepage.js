@@ -3,15 +3,19 @@
 // the outlines as smooth curves. No DOM here: it runs in a worker.
 
 export const PAGE_EDGE = 2400; // long edge of the finished page
+const FINE_PAGE = 2800;        // ...of one with very small shapes or squares
 export const WORK_EDGE = 800;  // the picture is worked on at this size
+export const FINE_EDGE = 1200; // ...or at this one, where small things matter
 export const DETAIL = {
   // r: smallest room for a number (page pixels); soft: how much shading is ironed out
   low: { r: 34, soft: 15, rounds: 4, vote: 4 },
   medium: { r: 22, soft: 11, rounds: 3, vote: 3 },
   high: { r: 14, soft: 8, rounds: 2, vote: 2 },
+  max: { r: 8, soft: 5, rounds: 1, vote: 1 }, // (on the finer copy of the picture)
 };
-export const SQUARES = [20, 30, 40, 50, 70, 100]; // pixel and dot pages: how many along the long side
+export const SQUARES = [20, 30, 40, 50, 70, 100, 150, 200]; // pixel and dot pages: how many along the long side
 const LOOK_ALIKE = 9; // colors closer than this can't be told apart on the bar
+const GRID_ALIKE = 6; // (squares show shading with close colors, and carry numbers)
 
 // ---------------------------------------------------------------- color
 
@@ -56,7 +60,7 @@ function soften(lab, w, h, soft, rounds) {
 }
 
 /** The k colors that describe the picture best, all clearly different. Returns Lab centers. */
-function pickColors(lab, k) {
+function pickColors(lab, k, alike = LOOK_ALIKE, weight = null) {
   // the picture's colors, counted in small boxes; small vivid spots weigh
   // more than their size (eyes, a flower), or big skies would take them all
   const bins = new Map();
@@ -64,7 +68,8 @@ function pickColors(lab, k) {
     const key = ((lab[i] / 3) | 0) * 1e6 + (((lab[i + 1] + 130) / 4) | 0) * 1e3 + (((lab[i + 2] + 130) / 4) | 0);
     let b = bins.get(key);
     if (!b) bins.set(key, (b = [0, 0, 0, 0]));
-    b[0] += lab[i]; b[1] += lab[i + 1]; b[2] += lab[i + 2]; b[3]++;
+    const t = weight ? weight[i / 3] : 1;
+    b[0] += lab[i] * t; b[1] += lab[i + 1] * t; b[2] += lab[i + 2] * t; b[3] += t;
   }
   const total = lab.length / 3, pts = [];
   for (const b of bins.values()) if (b[3] > total * 2e-5) pts.push([b[0] / b[3], b[1] / b[3], b[2] / b[3], b[3] ** 0.7]);
@@ -99,7 +104,7 @@ function pickColors(lab, k) {
     for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
       const d = d2(cs[i], cs[j]), v = d * ((ws[i] * ws[j]) / (ws[i] + ws[j]));
       if (!best || v < best[2]) best = [i, j, v];
-      if (d < LOOK_ALIKE ** 2 && (!like || d < like[2])) like = [i, j, d];
+      if (d < alike ** 2 && (!like || d < like[2])) like = [i, j, d];
     }
     const m = like || (cs.length > k ? best : null);
     if (!m || cs.length < 3) break;
@@ -318,23 +323,121 @@ function thin(p, tol) {
 /** Thinner lines around small squares (size in page pixels), so the colors aren't lost between them. */
 const lineFor = (size) => Math.max(2, Math.min(3, size * 0.055));
 
-/** L (w x h) as squares, `cells` along the long side: each takes the color most of it has. */
-function squares(L, w, h, k, cells) {
-  const long = Math.max(w, h), cols = Math.max(1, Math.round((w / long) * cells)), rows = Math.max(1, Math.round((h / long) * cells));
-  const grid = new Uint8Array(cols * rows), n = new Float64Array(k);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    n.fill(0);
-    const x0 = (c * w) / cols, x1 = ((c + 1) * w) / cols, y0 = (r * h) / rows, y1 = ((r + 1) * h) / rows;
-    for (let y = Math.floor(y0); y < y1; y++) for (let x = Math.floor(x0); x < x1; x++) {
-      // the middle of the square counts for more: thin things stay in one row
-      const far = Math.max(Math.abs((x + 0.5 - x0) / (x1 - x0) - 0.5), Math.abs((y + 0.5 - y0) / (y1 - y0) - 0.5));
-      n[L[y * w + x]] += 1.6 - far;
+/** Averages of src (ch values a pixel, w x h) over (2r+1)-wide boxes, twice: a soft blur. */
+function blur(src, w, h, ch, r) {
+  let a = src;
+  for (let pass = 0; pass < 2; pass++) for (const across of [true, false]) {
+    const b = new Float32Array(a.length), len = across ? w : h, lines = across ? h : w, step = (across ? 1 : w) * ch, skip = (across ? w : 1) * ch;
+    for (let l = 0; l < lines; l++) for (let q = 0; q < ch; q++) {
+      const o = l * skip + q;
+      let s = 0, n = 0;
+      for (let i = 0; i < Math.min(r, len); i++) { s += a[o + i * step]; n++; }
+      for (let i = 0; i < len; i++) {
+        if (i + r < len) { s += a[o + (i + r) * step]; n++; }
+        if (i - r - 1 >= 0) { s -= a[o + (i - r - 1) * step]; n--; }
+        b[o + i * step] = s / n;
+      }
     }
-    let b = 0;
-    for (let c2 = 1; c2 < k; c2++) if (n[c2] > n[b]) b = c2;
-    grid[r * cols + c] = b;
+    a = b;
   }
-  return { grid, cols, rows };
+  return a;
+}
+
+/** A dim or washed-out picture (rgba) with its light and dark pulled apart; a good one comes back as it is. */
+function evenOut(data) {
+  const count = new Uint32Array(256), n = data.length / 4;
+  for (let p = 0; p < data.length; p += 4) count[(data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114) | 0]++;
+  const at = (share) => { let s = 0, v = 0; while (v < 255 && (s += count[v]) < n * share) v++; return v; };
+  const lo = at(0.01), hi = at(0.99), gain = Math.min(2.8, 195 / Math.max(1, hi - lo));
+  if (gain <= 1.08) return data;
+  const out = new Uint8ClampedArray(data), base = Math.min(lo, 22);
+  for (let p = 0; p < data.length; p += 4) for (let q = 0; q < 3; q++) out[p + q] = (data[p + q] - lo) * gain + base;
+  return out;
+}
+
+/** The lowest and highest of src within r pixels (on a coarse grid: close enough, and quick). */
+function range(src, w, h, r) {
+  const g = Math.max(1, r >> 1), cw = Math.ceil(w / g), ch = Math.ceil(h / g), lo = new Float32Array(cw * ch).fill(Infinity), hi = new Float32Array(cw * ch).fill(-Infinity);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const j = ((y / g) | 0) * cw + ((x / g) | 0), v = src[y * w + x]; if (v < lo[j]) lo[j] = v; if (v > hi[j]) hi[j] = v; }
+  const L2 = new Float32Array(lo.length), H2 = new Float32Array(lo.length);
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+    let a = Infinity, b = -Infinity;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cw || Y >= ch) continue; const j = Y * cw + X; if (lo[j] < a) a = lo[j]; if (hi[j] > b) b = hi[j]; }
+    L2[y * cw + x] = a; H2[y * cw + x] = b;
+  }
+  return (x, y) => { const j = ((y / g) | 0) * cw + ((x / g) | 0); return [L2[j], H2[j]]; };
+}
+
+/**
+ * A photo ready to become squares `size` pixels wide: light and dark that
+ * differ from what's around them (eyes in dark fur, a nose on a pale face)
+ * are brought out, and grain smaller than a square is calmed. Never lighter
+ * than the lightest thing close by, or a pale glow would ring dark shapes.
+ * Returns { lab, weight }: weight says how much each pixel matters when the
+ * colors are picked, more where there's something to see.
+ */
+function bringOut(lab, w, h, size) {
+  const n = w * h, calm = blur(lab, w, h, 3, Math.max(1, Math.round(size / 8)));
+  const around = blur(calm, w, h, 3, Math.max(6, Math.round(size * 2.5))), out = new Float32Array(lab.length), weight = new Float32Array(n);
+  const light = new Float32Array(n);
+  for (let i = 0; i < n; i++) light[i] = calm[i * 3];
+  const limits = range(light, w, h, Math.max(4, Math.round(size * 1.5)));
+  for (let i = 0, p = 0; i < n; i++, p += 3) {
+    const d = calm[p] - around[p], [lo, hi] = limits(i % w, (i / w) | 0);
+    out[p] = Math.max(0, lo - 10, Math.min(100, hi, calm[p] + 0.85 * d));
+    for (let q = 1; q < 3; q++) out[p + q] = calm[p + q] + 0.15 * (calm[p + q] - around[p + q]);
+    weight[i] = 1 + Math.min(4, Math.sqrt(d * d + (calm[p + 1] - around[p + 1]) ** 2 + (calm[p + 2] - around[p + 2]) ** 2) / 6);
+  }
+  return { lab: out, weight };
+}
+
+/**
+ * The color of each cell. of: each pixel's cell (or -1), near(i): the cells
+ * around cell i. Not simply the color most of it has, which loses whatever is
+ * smaller than a cell: among the colors that cover a fair part of it, the one
+ * closest to its average pushed away from its neighbours' average.
+ */
+function cellColors(lab, L, cs, of, count, near) {
+  const k = cs.length, n = new Uint32Array(count * k), sum = new Float64Array(count * 4), grid = new Uint8Array(count);
+  for (let i = 0, p = 0; i < L.length; i++, p += 3) {
+    const c = of[i];
+    if (c < 0) continue;
+    n[c * k + L[i]]++;
+    for (let q = 0; q < 3; q++) sum[c * 4 + q] += lab[p + q];
+    sum[c * 4 + 3]++;
+  }
+  const mean = (c, q) => sum[c * 4 + q] / (sum[c * 4 + 3] || 1);
+  for (let c = 0; c < count; c++) {
+    const ns = near(c), want = [0, 1, 2].map((q) => {
+      const m = mean(c, q);
+      let s = 0, lo = m, hi = m;
+      for (const j of ns) { const v = mean(j, q); s += v; if (v < lo) lo = v; if (v > hi) hi = v; }
+      return ns.length ? Math.max(lo - 9, Math.min(hi, m + (m - s / ns.length))) : m;
+    });
+    let best = 0, bd = Infinity;
+    for (let j = 0; j < k; j++) {
+      const share = n[c * k + j] / (sum[c * 4 + 3] || 1);
+      if (share < 0.18) continue;
+      const d = Math.sqrt(d2(cs[j], want)) - 14 * share; // (between two that fit, the one there's more of)
+      if (d < bd) { bd = d; best = j; }
+    }
+    if (bd === Infinity) for (let j = 1; j < k; j++) if (n[c * k + j] > n[c * k + best]) best = j;
+    grid[c] = best;
+  }
+  return grid;
+}
+
+/** The squares over a picture w x h, `cells` along the long side: { cols, rows, of (per pixel), near }. */
+function squares(w, h, cells) {
+  const long = Math.max(w, h), cols = Math.max(1, Math.round((w / long) * cells)), rows = Math.max(1, Math.round((h / long) * cells));
+  const of = new Int32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) of[y * w + x] = Math.min(rows - 1, (((y + 0.5) * rows) / h) | 0) * cols + Math.min(cols - 1, (((x + 0.5) * cols) / w) | 0);
+  const near = (i) => {
+    const c = i % cols, r = (i / cols) | 0, out = [];
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) if (x !== c || y !== r) out.push(y * cols + x);
+    return out;
+  };
+  return { cols, rows, of, near, n: cols * rows };
 }
 
 /** The lines between squares, and around them: none inside white parts. size: a square in page pixels. */
@@ -383,33 +486,39 @@ function honeycomb(w, h, cells) {
   const a = Math.max(w, h) / cells, s = a / Math.sqrt(3), pitch = 1.5 * s;
   const cols = Math.max(1, Math.round(w / a - 0.5)), rows = Math.max(1, Math.round((h - 2 * s) / pitch) + 1);
   const x = (i) => ((i % cols) + 0.5 + (((i / cols) | 0) % 2) / 2) * a, y = (i) => s + ((i / cols) | 0) * pitch;
+  const W = (cols + 0.5) * a, H = (rows - 1) * pitch + 2 * s;
+  // every other row stops half a cell short of a side: its last cell there is
+  // longer and reaches the side. The slivers along the top and bottom go to
+  // the cell beside them.
   const at = (px, py) => {
+    if (px < 0 || py < 0 || px > W || py > H) return -1;
     const r0 = Math.round((py - s) / pitch);
     for (let r = Math.max(0, r0 - 1); r <= Math.min(rows - 1, r0 + 1); r++) {
       const c = Math.floor(px / a - (r % 2) / 2);
-      if (c < 0 || c >= cols) continue;
-      const i = r * cols + c, dx = Math.abs(px - x(i)), dy = Math.abs(py - y(i));
+      const i = r * cols + Math.min(cols - 1, Math.max(0, c)), dx = Math.abs(px - (c + 0.5 + (r % 2) / 2) * a), dy = Math.abs(py - y(i));
       if (dx <= a / 2 && dy <= s && dx + dy * Math.sqrt(3) <= a) return i;
     }
-    return -1;
+    const r = py < H / 2 ? 0 : rows - 1;
+    return r * cols + Math.min(cols - 1, Math.max(0, Math.floor(px / a - (r % 2) / 2)));
   };
-  return { a, s, n: cols * rows, x, y, at, W: (cols + 0.5) * a, H: (rows - 1) * pitch + 2 * s };
+  return { a, s, n: cols * rows, cols, rows, x, y, at, W, H };
 }
 
-/** The color most of each cell has: { grid (per cell), of (per pixel: its cell, or -1) }. */
-function combColors(L, w, h, k, comb) {
-  const of = new Int32Array(w * h), n = new Uint32Array(comb.n * k), grid = new Uint8Array(comb.n);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = of[y * w + x] = comb.at(((x + 0.5) * comb.W) / w, ((y + 0.5) * comb.H) / h);
-    if (i >= 0) n[i * k + L[y * w + x]]++;
-  }
-  for (let i = 0; i < comb.n; i++) { let b = 0; for (let c = 1; c < k; c++) if (n[i * k + c] > n[i * k + b]) b = c; grid[i] = b; }
-  return { grid, of };
+/** Each pixel's cell of a honeycomb over a picture w x h (-1: none), and the cells around a cell. */
+function combOver(comb, w, h) {
+  const of = new Int32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) of[y * w + x] = comb.at(((x + 0.5) * comb.W) / w, ((y + 0.5) * comb.H) / h);
+  const near = (i) => {
+    const out = [];
+    for (let k = 0; k < 6; k++) { const j = comb.at(comb.x(i) + comb.a * Math.cos((k * Math.PI) / 3), comb.y(i) + comb.a * Math.sin((k * Math.PI) / 3)); if (j >= 0 && j !== i) out.push(j); }
+    return out;
+  };
+  return { of, near, n: comb.n };
 }
 
 /** The finished page of a honeycomb whose cells have these colors (255: stays white). */
-function combPage(comb, grid, palette, lost) {
-  const k = PAGE_EDGE / Math.max(comb.W, comb.H), f = WORK_EDGE / Math.max(comb.W, comb.H);
+function combPage(comb, grid, palette, lost, edge) {
+  const k = edge / Math.max(comb.W, comb.H), f = WORK_EDGE / Math.max(comb.W, comb.H);
   const w = Math.round(comb.W * f), h = Math.round(comb.H * f), labels = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = comb.at((x + 0.5) / f, (y + 0.5) / f); labels[y * w + x] = i < 0 ? 255 : grid[i]; }
   const a = comb.a * k, s = comb.s * k, width = lineFor(a), spots = [], coords = [], starts = [0], drawn = new Set();
@@ -419,8 +528,21 @@ function combPage(comb, grid, palette, lost) {
     if (grid[i] === 255) continue;
     const cx = comb.x(i) * k, cy = comb.y(i) * k;
     spots.push({ x: cx, y: cy, r: a * 0.4, i: grid[i] });
+    // the side this cell is longer on, if any: 1 right, -1 left
+    const row = (i / comb.cols) | 0, col = i % comb.cols;
+    const side = row % 2 ? (col === 0 ? -1 : 0) : col === comb.cols - 1 ? 1 : 0;
+    const long = side && [[[side * a, -s], [side * a, s]]];
+    if (side && row === 0) long.push([[0, -s], [side * a, -s]]);
+    if (side && row === comb.rows - 1) long.push([[0, s], [side * a, s]]);
+    if (side) for (const line of long) {
+      for (const v of line) coords.push(Math.min(W - half, Math.max(half, cx + v[0])), Math.min(H - half, Math.max(half, cy + v[1])));
+      starts.push(coords.length / 2);
+    }
     pts.forEach((p, e) => {
-      const q = pts[(e + 1) % 6], key = `${Math.round(cx + (p[0] + q[0]) / 2)},${Math.round(cy + (p[1] + q[1]) / 2)}`;
+      const q = pts[(e + 1) % 6];
+      const mid = p[1] + q[1];
+      if (side && (p[0] + q[0]) * side > 0 && (Math.abs(mid) < s / 2 || (row === 0 && mid < 0) || (row === comb.rows - 1 && mid > 0))) return;
+      const key = `${Math.round(cx + (p[0] + q[0]) / 2)},${Math.round(cy + (p[1] + q[1]) / 2)}`;
       // an edge between two cells once (rounding can put its middle a pixel off)
       const [mx, my] = key.split(',').map(Number);
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (drawn.has(`${mx + dx},${my + dy}`)) return;
@@ -429,16 +551,28 @@ function combPage(comb, grid, palette, lost) {
       starts.push(coords.length / 2);
     });
   }
-  const trace = { v: 0, W, H, width, coords: Float32Array.from(coords), starts: Uint32Array.from(starts), keep: new Uint32Array(0), stats: {} };
-  return { w, h, scale: PAGE_EDGE / Math.max(w, h), labels, palette, lost, trace, spots, tile: { kind: 'hex', r: a / 2 }, shapes: spots.length };
+  const trace = { v: 0, tiny: a * a * 0.15, W, H, width, coords: Float32Array.from(coords), starts: Uint32Array.from(starts), keep: new Uint32Array(0), stats: {} };
+  return { w, h, scale: edge / Math.max(w, h), labels, palette, lost, trace, spots, tile: { kind: 'hex', r: a / 2 }, shapes: spots.length };
 }
 
 // ---------------------------------------------------------------- all together
 
+/** A picture's pixels (rgba) as Lab. */
+function labOf(data) {
+  const lab = new Float32Array((data.length / 4) * 3);
+  for (let p = 0, q = 0; p < data.length; p += 4, q += 3) {
+    const a = data[p + 3] / 255, mix = (v) => Math.round(255 + (v - 255) * a); // see-through = paper
+    const t = toLab(mix(data[p]), mix(data[p + 1]), mix(data[p + 2]));
+    lab[q] = t[0]; lab[q + 1] = t[1]; lab[q + 2] = t[2];
+  }
+  return lab;
+}
+
 /**
- * A maker for one picture (rgba: its pixels at working size). make(options):
+ * A maker for one picture (rgba: its pixels at working size; fine: the same at
+ * the finer size). make(options):
  *   n: how many colors, or colors: ['#rrggbb', ...] to use exactly those
- *   detail: 'low' | 'medium' | 'high'
+ *   detail: 'low' | 'medium' | 'high' | 'max'
  *   cells: a pixel page instead, with this many squares along its long side
  *   kind: what the squares are instead: 'dot' or 'hex' (a honeycomb). The page's
  *     tile: { kind, r } says so, r being half a dot's or cell's width
@@ -446,27 +580,27 @@ function combPage(comb, grid, palette, lost) {
  * white), palette: ['#..'], lost (asked-for colors that ended up unused),
  * trace, spots: [{ x, y, r, i }] (page pixels), shapes }.
  */
-export function pageMaker({ data, w, h }) {
-  const lab = new Float32Array(w * h * 3);
-  for (let i = 0, p = 0, q = 0; i < w * h; i++, p += 4, q += 3) {
-    const a = data[p + 3] / 255, mix = (v) => Math.round(255 + (v - 255) * a); // see-through = paper
-    const t = toLab(mix(data[p]), mix(data[p + 1]), mix(data[p + 2]));
-    lab[q] = t[0]; lab[q + 1] = t[1]; lab[q + 2] = t[2];
-  }
-  const softened = {};
-  const scale = PAGE_EDGE / Math.max(w, h);
+export function pageMaker({ data, w, h, fine }) {
+  const base = { data, w, h, lab: null }, close = fine ? { ...fine, lab: null } : base;
+  let even = null; // for pages of squares, dots or cells: { data, lab }
+  const softened = {}, lifted = {};
   return ({ n = 16, detail = 'medium', colors = null, cells = 0, kind = 'square' }) => {
-    const D = DETAIL[detail] || DETAIL.medium;
-    const flat = softened[detail] || (softened[detail] = soften(lab, w, h, D.soft, D.rounds));
-    const cs = colors ? colors.map((c) => toLab(...rgbOf(c))) : pickColors(flat, n);
+    const D = DETAIL[detail] || DETAIL.medium, max = !cells && detail === 'max';
+    const from = cells || max ? close : base, { w, h } = from, lab = from.lab || (from.lab = labOf(from.data));
+    const edge = max || cells > 100 ? FINE_PAGE : PAGE_EDGE, scale = edge / Math.max(w, h);
+    if (cells && !even) { const d = evenOut(from.data); even = { data: d, lab: d === from.data ? lab : labOf(d) }; }
+    const data = cells ? even.data : from.data;
+    const look = cells ? lifted[cells] || (lifted[cells] = bringOut(even.lab, w, h, Math.max(w, h) / cells)) : null;
+    const flat = look ? look.lab : softened[detail] || (softened[detail] = soften(lab, w, h, D.soft, D.rounds));
+    const cs = colors ? colors.map((c) => toLab(...rgbOf(c))) : look ? pickColors(flat, n, GRID_ALIKE, look.weight) : pickColors(flat, n, max ? GRID_ALIKE : LOOK_ALIKE);
     let L = nearestColors(flat, cs);
     const comb = cells && kind === 'hex' ? honeycomb(w, h, cells) : null, dots = kind === 'dot';
-    const px = cells ? (comb ? combColors(L, w, h, cs.length, comb) : squares(L, w, h, cs.length, cells)) : null;
+    const px = cells ? (comb ? combOver(comb, w, h) : squares(w, h, cells)) : null;
+    if (px) px.grid = cellColors(flat, L, cs, px.of, px.n, px.near);
     const own = px ? L.slice() : null; // what each pixel is by itself
     if (px) {
       // (back onto the picture, so the colors are averaged from it below)
-      if (comb) { for (let i = 0; i < L.length; i++) if (px.of[i] >= 0) L[i] = px.grid[px.of[i]]; }
-      else for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) L[y * w + x] = px.grid[Math.min(px.rows - 1, ((y * px.rows) / h) | 0) * px.cols + Math.min(px.cols - 1, ((x * px.cols) / w) | 0)];
+      for (let i = 0; i < L.length; i++) if (px.of[i] >= 0) L[i] = px.grid[px.of[i]];
     } else {
       for (let k = 0; k < 2; k++) L = vote(L, w, h, D.vote, cs.length);
       joinSmall(L, w, h, cs, D.r / scale);
@@ -479,34 +613,43 @@ export function pageMaker({ data, w, h }) {
     let used = cs.map((c, i) => ({ i, lab: c, n: sum[i][3], hex: colors ? colors[i] : hexOf(sum[i][0] / (sum[i][3] || 1), sum[i][1] / (sum[i][3] || 1), sum[i][2] / (sum[i][3] || 1)) }));
     const lost = colors ? used.filter((u) => !u.n).map((u) => u.hex) : [];
     // paper-white shapes stay white: nothing to color, no number
+    if (look && !colors) for (const u of used) if (u.n) u.lab = toLab(...rgbOf(u.hex)); // (as it really is, not brought out)
     const white = (u) => u.lab[0] > 95.5 && Math.hypot(u.lab[1], u.lab[2]) < 5;
     const map = new Uint8Array(256).fill(255);
     used = used.filter((u) => u.n && !white(u));
     if (!colors) used.sort((a, b) => b.lab[0] - a.lab[0]); // light to dark
     used.forEach((u, k) => { map[u.i] = k; });
-    if (comb) return combPage(comb, px.grid.map((v) => map[v]), used.map((u) => u.hex), lost);
+    if (comb) return combPage(comb, px.grid.map((v) => map[v]), used.map((u) => u.hex), lost, edge);
     if (px) {
       // whole pixels per square, so every square is the same size
       const { cols, rows } = px, grid = px.grid.map((v) => map[v]), S = Math.max(1, Math.floor(WORK_EDGE / Math.max(cols, rows)));
-      const pw = cols * S, ph = rows * S, k = PAGE_EDGE / Math.max(pw, ph), size = S * k, line = lineFor(size), spots = [], round = dots ? size * 0.45 : 0;
+      const pw = cols * S, ph = rows * S, k = edge / Math.max(pw, ph), size = S * k, line = lineFor(size), spots = [], round = dots ? size * 0.45 : 0;
       const labels = new Uint8Array(pw * ph);
       for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
         const inside = !dots || ((x % S) + 0.5 - S / 2) ** 2 + ((y % S) + 0.5 - S / 2) ** 2 <= (S * 0.45) ** 2;
         labels[y * pw + x] = inside ? grid[((y / S) | 0) * cols + ((x / S) | 0)] : 255; // (paper between the dots)
       }
       grid.forEach((i, at) => { if (i !== 255) spots.push({ x: ((at % cols) + 0.5) * size, y: (((at / cols) | 0) + 0.5) * size, r: size * (dots ? 0.36 : 0.4), i }); });
-      const trace = { v: 0, W: Math.round(pw * k), H: Math.round(ph * k), width: line, ...(dots ? rings(spots, round) : gridLines(grid, cols, rows, size, line)), keep: new Uint32Array(0), stats: {} };
+      const trace = { v: 0, tiny: size * size * 0.15, W: Math.round(pw * k), H: Math.round(ph * k), width: line, ...(dots ? rings(spots, round) : gridLines(grid, cols, rows, size, line)), keep: new Uint32Array(0), stats: {} };
       return { w: pw, h: ph, scale: k, labels, palette: used.map((u) => u.hex), lost, trace, spots, tile: dots ? { kind: 'dot', r: round } : null, shapes: spots.length };
     }
     const labels = L.map((v) => map[v]);
-    const width = detail === 'high' ? 3.4 : 4;
+    const width = max ? 2.6 : detail === 'high' ? 3.4 : 4;
     const trace = { v: 0, W: Math.round(w * scale), H: Math.round(h * scale), width, ...outlines(labels, w, h, scale, width / 2), keep: new Uint32Array(0), stats: {} };
     const { list, d } = shapesOf(labels, w, h);
-    const spots = numberSpots(labels, w, h, d, 9 / scale, Math.min(D.r, 18) / scale, list)
+    const spots = numberSpots(labels, w, h, d, Math.min(9, D.r) / scale, Math.min(D.r, 18) / scale, list)
       .map((s) => ({ x: ((s.at % w) + 0.5) * scale, y: (((s.at / w) | 0) + 0.5) * scale, r: s.r * scale, i: s.c }));
     return { w, h, scale, labels, palette: used.map((u) => u.hex), lost, trace, spots, shapes: list.filter((s) => s.c !== 255).length };
   };
 }
 
+/**
+ * What is printed for color i: 1 to 9, then letters, so a mark is always one
+ * character and stays big in a small shape. (No I or O: they look like 1 and 0.)
+ */
+const MARKS = '123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+export const MOST_MARKS = MARKS.length;
+export const markFor = (i) => MARKS[i] ?? String(i + 1);
+
 /** How tall a number with this many digits can be in a spot with room r. */
-export const numberHeight = (r, digits) => Math.max(9, Math.min(34, r * (digits > 1 ? 1.1 : 1.35)));
+export const numberHeight = (r, digits) => Math.max(Math.min(9, r * 1.25), Math.min(34, r * (digits > 1 ? 1.1 : 1.35)));

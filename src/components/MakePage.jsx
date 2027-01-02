@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fileToCanvas } from '../lib/imageproc.js';
-import { SQUARES, WORK_EDGE } from '../lib/makepage.js';
+import { FINE_EDGE, MOST_MARKS, SQUARES, WORK_EDGE, markFor } from '../lib/makepage.js';
 import { brighter, drawColored, drawPage, saveMade } from '../lib/made.js';
 import { trackSave } from '../lib/saves.js';
 import { Icon } from './Icons.jsx';
@@ -8,7 +8,7 @@ import { go } from '../lib/router.js';
 
 const SHAPES = [['own', 'Whole'], ['square', 'Square'], ['tall', 'Tall'], ['wide', 'Wide']];
 const RATIO = { square: 1, tall: 3 / 4, wide: 4 / 3 };
-const MIN_COLORS = 6, MAX_COLORS = 24;
+const MIN_COLORS = 6, MAX_COLORS = 24, MAX_GRID = MOST_MARKS; // (shading needs more colors on squares)
 
 /** The part of the picture inside the frame: { x, y, w, h } in picture pixels. */
 function cutOf(src, shape, view) {
@@ -67,6 +67,7 @@ export default function MakePage({ bookId }) {
   const [detail, setDetail] = useState('medium');
   const [cells, setCells] = useState(0);      // squares along the long side of a pixel page (0: shapes)
   const [kind, setKind] = useState('square'); // what those squares are: 'square', 'dot' or 'hex'
+  const picked = useRef(false);               // the number of colors was chosen by hand
   const lastCells = useRef(__OLD__ ? 30 : 70); // Micro (an old iPad starts at Medium: fewer squares to keep up with)
   const [vivid, setVivid] = useState(false);
   const [page, setPage] = useState(null);     // what the maker gave
@@ -80,6 +81,7 @@ export default function MakePage({ bookId }) {
   const libRef = useRef(null), camRef = useRef(null), shown = useRef(null), piece = useRef(null);
   const worker = useRef(null), asked = useRef(0), timer = useRef(0);
 
+  const most = cells || detail === 'max' ? MAX_GRID : MAX_COLORS;
   const style = cells ? kind : 'shapes';
   const colors = page ? page.palette.map((c) => mine[c] || (vivid ? brighter(c) : c)) : [];
 
@@ -143,20 +145,38 @@ export default function MakePage({ bookId }) {
     setEdited(false);
     setLook('page');
     setStep('colors');
-    make({ n, detail, cells, kind }, { data: x.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height });
+    const f = framedAt(FINE_EDGE, true), fine = { data: f.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, f.width, f.height).data, w: f.width, h: f.height };
+    f.width = f.height = 0;
+    make({ n, detail, cells, kind }, { data: x.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height, fine });
   };
 
   const again = (options, wait = 0) => { clearTimeout(timer.current); timer.current = setTimeout(() => make(options), wait); };
-  const changeN = (v) => { setN(v); setEdited(false); again({ n: v, detail, cells, kind }, 300); };
+  const changeN = (v) => { picked.current = true; setN(v); setEdited(false); again({ n: v, detail, cells, kind }, 300); };
   const kept = () => ({ ...(edited && page ? { colors: page.palette } : { n }), detail, cells, kind });
-  const changeDetail = (d) => { setDetail(d); again({ ...kept(), detail: d }); };
-  const changeCells = (v, d = kind) => { if (v) lastCells.current = v; setCells(v); setKind(d); again({ ...kept(), cells: v, kind: d }); };
+  const changeDetail = (d) => {
+    let m = Math.min(n, d === 'max' ? MAX_GRID : MAX_COLORS);
+    if (!picked.current) m = d === 'max' ? 28 : 16;
+    const list = edited && page && page.palette.length <= (d === 'max' ? MAX_GRID : MAX_COLORS);
+    if (edited && !list) setEdited(false);
+    setN(m); setDetail(d); again({ ...kept(), ...(list ? {} : { colors: null, n: m }), detail: d });
+  };
+  const changeCells = (v, d = kind) => {
+    if (v) lastCells.current = v;
+    // squares start with more colors, shapes with fewer, until a number is picked by hand
+    let m = Math.min(n, v || detail === 'max' ? MAX_GRID : MAX_COLORS);
+    if (!picked.current && !!v !== !!cells) m = v || detail === 'max' ? 28 : 16;
+    setN(m);
+    setCells(v); setKind(d);
+    const list = edited && page && page.palette.length <= (v || detail === 'max' ? MAX_GRID : MAX_COLORS);
+    if (edited && !list) setEdited(false);
+    again({ ...(list ? { colors: page.palette } : { n: m }), detail, cells: v, kind: d });
+  };
   const withColors = (list) => { setEdited(true); make({ colors: list, detail, cells, kind }); };
 
   const leaveOut = () => withColors(page.palette.filter((_, i) => i !== chosen));
   const addFrom = (e) => {
     if (look !== 'picture' || !page || busy) return;
-    if (page.palette.length >= MAX_COLORS) { setNote(`${MAX_COLORS} colors is the most. Leave one out first.`); return; }
+    if (page.palette.length >= most) { setNote(`${most} colors is the most. Leave one out first.`); return; }
     const r = shown.current.getBoundingClientRect(), c = piece.current;
     const x = Math.round(((e.clientX - r.left) / r.width) * c.width), y = Math.round(((e.clientY - r.top) / r.height) * c.height);
     const d = c.getContext('2d', { willReadFrequently: true }).getImageData(Math.max(0, x - 3), Math.max(0, y - 3), 7, 7).data;
@@ -245,29 +265,29 @@ export default function MakePage({ bookId }) {
           <div className="make-side">
             <div className="seg">{[['page', 'Page'], ['colored', 'Colored in'], ['picture', 'Picture']].map(([k, l]) => <button key={k} className={look === k ? 'on' : ''} aria-pressed={look === k} onClick={() => setLook(k)}>{l}</button>)}</div>
             <label className="make-range"><b>Colors: {edited && page ? page.palette.length : n}</b>
-              <input type="range" min={MIN_COLORS} max={MAX_COLORS} step="1" value={edited && page ? page.palette.length : n} onChange={(e) => changeN(+e.target.value)} />
+              <input type="range" min={MIN_COLORS} max={most} step="1" value={edited && page ? page.palette.length : n} onChange={(e) => changeN(+e.target.value)} />
               {page && !busy && !edited && page.palette.length < n && <small>This picture has {page.palette.length} colors that look clearly different.</small>}
             </label>
             <div className="settings-pick"><b>Style</b>
               <div className="seg make-styles">{[['shapes', 'Shapes'], ['square', 'Pixels'], ['dot', 'Dots'], ['hex', 'Honeycomb']].map(([k, l]) => <button key={k} className={style === k ? 'on' : ''} aria-pressed={style === k} onClick={() => { if (style !== k) changeCells(k === 'shapes' ? 0 : lastCells.current, k === 'shapes' ? kind : k); }}>{l}</button>)}</div>
             </div>
             {cells > 0 && <div className="settings-pick"><b>Size</b>
-              <div className="seg make-sizes">{['Big', 'Medium', 'Small', 'Tiny', 'Micro', ...(__OLD__ ? [] : ['Nano'])].map((l, i) => <button key={l} className={cells === SQUARES[i] ? 'on' : ''} aria-pressed={cells === SQUARES[i]} onClick={() => changeCells(SQUARES[i])}>{l}</button>)}</div>
+              <div className="seg make-sizes">{['Big', 'Medium', 'Small', 'Tiny', 'Micro', ...(__OLD__ ? [] : ['Nano', 'Ultra', 'Max'])].map((l, i) => <button key={l} className={cells === SQUARES[i] ? 'on' : ''} aria-pressed={cells === SQUARES[i]} onClick={() => changeCells(SQUARES[i])}>{l}</button>)}</div>
               {page && <small>{page.shapes.toLocaleString()} {{ square: 'squares', dot: 'dots', hex: 'cells' }[kind]} to tap</small>}
             </div>}
             {!cells && <div className="settings-pick"><b>Detail</b>
-              <div className="seg">{[['low', 'Big shapes'], ['medium', 'Medium'], ['high', 'Lots']].map(([k, l]) => <button key={k} className={detail === k ? 'on' : ''} aria-pressed={detail === k} onClick={() => changeDetail(k)}>{l}</button>)}</div>
+              <div className="seg">{[['low', 'Big shapes'], ['medium', 'Medium'], ['high', 'Lots'], ...(__OLD__ ? [] : [['max', 'Max']])].map(([k, l]) => <button key={k} className={detail === k ? 'on' : ''} aria-pressed={detail === k} onClick={() => changeDetail(k)}>{l}</button>)}</div>
               {page && <small>{page.shapes} shapes to color</small>}
             </div>}
             <label className="check"><input type="checkbox" checked={vivid} onChange={(e) => setVivid(e.target.checked)} /> Brighter colors</label>
             {page && (
               <div className="settings-pick"><b>Your colors</b>
                 <div className="make-swatches">
-                  {colors.map((c, i) => <button key={page.palette[i]} className={chosen === i ? 'on' : ''} style={{ background: c, color: textOn(c) }} onClick={() => setChosen(chosen === i ? -1 : i)} aria-label={`Color ${i + 1}`} aria-pressed={chosen === i}>{i + 1}</button>)}
+                  {colors.map((c, i) => <button key={page.palette[i]} className={chosen === i ? 'on' : ''} style={{ background: c, color: textOn(c) }} onClick={() => setChosen(chosen === i ? -1 : i)} aria-label={`Color ${markFor(i)}`} aria-pressed={chosen === i}>{markFor(i)}</button>)}
                 </div>
                 {chosen >= 0 && chosen < colors.length ? (
                   <div className="make-edit">
-                    <label className="pill file-pill">Change color {chosen + 1}<input type="color" value={colors[chosen]} onChange={(e) => { const v = e.target.value, k = page.palette[chosen]; setMine((m) => ({ ...m, [k]: v })); }} /></label>
+                    <label className="pill file-pill">Change color {markFor(chosen)}<input type="color" value={colors[chosen]} onChange={(e) => { const v = e.target.value, k = page.palette[chosen]; setMine((m) => ({ ...m, [k]: v })); }} /></label>
                     <button className="pill" onClick={leaveOut} disabled={colors.length <= 2 || !!busy}>Leave it out</button>
                   </div>
                 ) : <small>{look === 'picture' ? 'Tap the picture to add a color from that spot.' : 'Tap a color to change it or leave it out. To add one, open Picture and tap the color you want.'}</small>}

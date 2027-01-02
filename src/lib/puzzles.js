@@ -14,6 +14,7 @@ import { listBooks, splitKey } from './pages.js';
 import { canvasToBlob, fileToCanvas } from './imageproc.js';
 import { gridFor, pickCount, random } from './jigsaw.js';
 import { removeLines } from './unline.js';
+import { isMade, loadMade } from './made.js';
 
 const STATE = 'puzzle:', ART = 'puzzle-art:';
 
@@ -27,6 +28,7 @@ export async function finishedPictures() {
     const book = books.get(g.bookId);
     if (g.framed) hung.add(`${g.bookId}:${g.page}|${g.artist || ''}`);
     out.push({
+      bookId: g.bookId, page: g.page,
       key: `kept:${keptIds[i]}`, name: `${book?.name || g.bookName || 'A book'}, page ${g.page}`, pic: g.art, when: g.when || 0, artist: g.artist || null,
       framed: !!g.framed, lines: !g.framed && book?.style !== 'free',
     });
@@ -36,7 +38,7 @@ export async function finishedPictures() {
     const { bookId, page, kid } = splitKey(keys[i]), book = books.get(bookId), pic = r.art || r.thumb, artist = kid || r.artist || null;
     // (a page framed with "I'm done!" is there already)
     if (!book || !pic || hung.has(`${bookId}:${page}|${artist || ''}`)) return;
-    out.push({ key: String(keys[i]), name: `${book.name}, page ${page}`, pic, when: r.updatedAt || 0, artist, framed: false, lines: book.style !== 'free' && !r.finished });
+    out.push({ bookId, page, key: String(keys[i]), name: `${book.name}, page ${page}`, pic, when: r.updatedAt || 0, artist, framed: false, lines: book.style !== 'free' && !r.finished });
   });
   return out.sort((a, b) => b.when - a.when);
 }
@@ -61,6 +63,47 @@ async function put(key, value) {
 }
 export const savePuzzle = (p) => put(STATE + p.id, { ...p, updatedAt: Date.now() });
 
+/**
+ * A page of little squares, dots or honeycomb cells, drawn again cell by cell
+ * in the colors it was colored with: the cells can be too small to take the
+ * lines out from between them without smearing the picture.
+ */
+function redrawCells(ctx, W, H, made) {
+  const { trace, spots, tile } = made, k = W / trace.W;
+  if (!trace.tiny || Math.abs(W / H - trace.W / trace.H) > 0.01) return null;
+  const d = ctx.getImageData(0, 0, W, H).data, a = Math.sqrt(trace.tiny / 0.15) * k, hex = tile?.kind === 'hex', s = a / Math.sqrt(3);
+  const off = a < 10 ? 0 : a * 0.22;
+  const cells = spots.map((q) => {
+    const x = q.x * k, y = q.y * k, seen = [];
+    // (beside the middle, where a number would be; in tiny ones only the middle is clear of the lines)
+    for (const [u, v] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const i = (Math.min(H - 1, Math.max(0, Math.floor(y + v * off))) * W + Math.min(W - 1, Math.max(0, Math.floor(x + u * off)))) * 4;
+      seen.push([d[i], d[i + 1], d[i + 2]]);
+    }
+    seen.sort((p, q) => p[0] + p[1] + p[2] - q[0] - q[1] - q[2]);
+    const [p, r] = [seen[1], seen[2]];
+    return { x, y, color: `rgb(${[0, 1, 2].map((c) => Math.round((p[c] + r[c]) / 2)).join()})` };
+  });
+  return () => {
+    const box = (x0, y0, x1, y1) => ctx.fillRect(Math.round(x0), Math.round(y0), Math.round(x1) - Math.round(x0), Math.round(y1) - Math.round(y0));
+    for (const { x, y, color } of cells) {
+      // (a honeycomb's outer cells reach the sides of the page)
+      const outer = hex && (x < a * 1.2 || x > W - a * 1.2 || y < s * 1.2 || y > H - s * 1.2);
+      ctx.fillStyle = color;
+      if (!hex) box(x - a / 2, y - a / 2, x + a / 2, y + a / 2);
+      else if (outer) box(x - a, y - s, x + a, y + s);
+    }
+    if (!hex) return;
+    ctx.lineWidth = 0.8; ctx.lineJoin = 'round';
+    for (const { x, y, color } of cells) {
+      ctx.fillStyle = ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) { const t = ((i + 0.5) * Math.PI) / 3; ctx.lineTo(x + s * Math.cos(t), y + s * Math.sin(t)); }
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  };
+}
+
 /** The picture alone: without its frame, and without outlines on color by number pages. */
 async function pictureOf(pic) {
   const img = await createImageBitmap(pic.pic);
@@ -77,9 +120,12 @@ async function pictureOf(pic) {
   ctx.drawImage(img, -x, -y);
   img.close?.();
   if (pic.lines) {
+    const made = pic.bookId && isMade(await dbGet('books', pic.bookId), pic.page) ? await loadMade(pic.bookId, pic.page).catch(() => null) : null;
+    const cells = made && redrawCells(ctx, c.width, c.height, made);
     const data = ctx.getImageData(0, 0, c.width, c.height);
     removeLines(data.data, c.width, c.height);
     ctx.putImageData(data, 0, 0);
+    cells?.();
   }
   return c;
 }

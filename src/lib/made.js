@@ -6,7 +6,7 @@ import { dbGet, dbPut } from './db.js';
 import { pack, unpack } from './pack.js';
 import { createPhotoBook, addPhotoPage, listBooks } from './pages.js';
 import { saveAnswer, saveColored } from './answers.js';
-import { numberHeight, toLab } from './makepage.js';
+import { markFor, numberHeight, toLab } from './makepage.js';
 
 const madeKey = (bookId, n) => `${bookId}:made:${n}`;
 export const isMade = (book, n) => !!book?.photoInfo?.[n]?.made;
@@ -27,8 +27,9 @@ export function drawColored(page, colors, lines = true, k = 2) {
   small.width = page.w; small.height = page.h;
   const sx = small.getContext('2d'), img = sx.createImageData(page.w, page.h), px = new Uint32Array(img.data.buffer);
   const pal = colors.map((c) => (0xff000000 | (parseInt(c.slice(5, 7), 16) << 16) | (parseInt(c.slice(3, 5), 16) << 8) | parseInt(c.slice(1, 3), 16)) >>> 0);
-  // (dots and honeycomb cells are drawn in their true shape below)
-  for (let i = 0; i < px.length; i++) px[i] = page.tile || page.labels[i] === 255 ? 0xffffffff : pal[page.labels[i]];
+  // (dots and honeycomb cells are drawn in their true shape below; only a
+  // honeycomb's edges show what is drawn here)
+  for (let i = 0; i < px.length; i++) px[i] = page.tile?.kind === 'dot' || page.labels[i] === 255 ? 0xffffffff : pal[page.labels[i]];
   sx.putImageData(img, 0, 0);
   const c = document.createElement('canvas');
   c.width = page.w * k; c.height = page.h * k;
@@ -74,7 +75,7 @@ export function drawPage(page, long = 0) {
   strokeLines(x, page.trace, k, '#222');
   x.fillStyle = '#444'; x.textAlign = 'center'; x.textBaseline = 'middle';
   for (const s of page.spots) {
-    const t = String(s.i + 1);
+    const t = markFor(s.i);
     x.font = `bold ${(numberHeight(s.r, t.length) / 0.72) * k}px Arial, sans-serif`;
     x.fillText(t, s.x * k, s.y * k);
   }
@@ -104,7 +105,7 @@ export async function saveMade(page, colors, bookId, photo) {
     taken.add(v);
     return '#' + v.toString(16).padStart(6, '0');
   });
-  const palette = colors.map((color, i) => ({ code: String(i + 1), color }));
+  const palette = colors.map((color, i) => ({ code: markFor(i), color }));
   const { labels, w, h, scale, trace, spots, tile = null } = page;
   // what the page is made of first: a page without it would open as a plain photo
   const n = (await dbGet('books', id)).pageCount + 1;

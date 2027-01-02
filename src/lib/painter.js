@@ -1141,7 +1141,7 @@ export class Painter {
    * can keep their own identity. This rebuilds the shapes at that finer level.
    */
   refinePartition() {
-    this.part = buildPartition(this.barrier, this.W, this.H, Math.round(this.pageArea() * 0.000008), this.lineCore());
+    this.part = buildPartition(this.barrier, this.W, this.H, this.trace?.tiny ? this.coarseTiny() : Math.round(this.pageArea() * 0.000008), this.lineCore());
   }
 
   /**
@@ -1168,6 +1168,8 @@ export class Painter {
   }
 
   coarseTiny() {
+    // (a page of little squares, dots or cells says how small its pockets can be)
+    if (this.trace?.tiny) return Math.round(this.trace.tiny * (this.W / this.trace.W) ** 2);
     return this.photo ? Math.round(this.pageArea() * 0.000008) : Math.round(this.pageArea() * 0.00003);
   }
 

@@ -12,6 +12,7 @@ import { findNumbersFirst, cleanStep, keyPalette, readNumbers } from '../lib/pag
 import { markReady } from '../lib/ready.js';
 import { blankOf } from '../lib/drawings.js';
 import { isMade, loadMade, madeAnalysis } from '../lib/made.js';
+import { markFor } from '../lib/makepage.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes, keyLabelGlyphs } from '../lib/key.js';
@@ -101,6 +102,7 @@ export default function Editor({ bookId, page }) {
   const saveTimer = useRef(0);
   const progressTimer = useRef(0);
   const pctRef = useRef(0);
+  const pctOld = useRef(false); // colored since the last count
   const paletteRef = useRef([]);
   const settingsRef = useRef(null);
   const colorInputRef = useRef(null);
@@ -177,6 +179,7 @@ export default function Editor({ bookId, page }) {
     const v = p.progress(data);
     const was = pctRef.current;
     pctRef.current = v;
+    pctOld.current = false;
     setPct(v);
 
     if (p.analysis) {
@@ -235,14 +238,16 @@ export default function Editor({ bookId, page }) {
     let shot;
     try {
       // Paint is always saved at the full page's size (a clean page is a crop of it).
-      const record = { w: p.fullW || p.W, h: p.fullH || p.H, hand: p.handData(), palette: paletteRef.current, progress: pctRef.current, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
+      // (a save can come before the count after the last tap)
+      const progress = pctOld.current ? p.progress() : pctRef.current;
+      const record = { w: p.fullW || p.W, h: p.fullH || p.H, hand: p.handData(), palette: paletteRef.current, progress, finished: p.locked, artist: artistRef.current, updatedAt: Date.now() };
       p.kept();
       const none = (e) => { console.warn('No small picture this time', e); return null; };
       shot = Promise.all([record,
         p.paintBlob(), // toBlob snapshots the canvas immediately, so switching pages right after is safe
         p.thumbBlob().catch(none),
         // a finished page also keeps a bigger picture, for the gallery
-        pctRef.current >= DONE_AT || p.locked ? p.artBlob().catch(none) : null]);
+        progress >= DONE_AT || p.locked ? p.artBlob().catch(none) : null]);
     } catch (e) { shot = Promise.reject(e); }
     const done = (async () => {
       try {
@@ -276,6 +281,7 @@ export default function Editor({ bookId, page }) {
 
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
+    pctOld.current = true;
     setSaveState('unsaved');
     // Counting and saving go over the whole page, so they wait for a pause
     // (never in the middle of a stroke). Saved after 4 quiet seconds, or
@@ -1106,7 +1112,7 @@ export default function Editor({ bookId, page }) {
     if (i >= 0 && i < palette.length) {
       setPal(palette.map((s, j) => (j === i ? { ...s, color: hex } : s)));
     } else if (i === -2) {
-      setPal([...palette, { code: CODES[palette.length] ?? String(palette.length + 1), color: hex }]);
+      setPal([...palette, { code: nextCode(), color: hex }]);
     }
     setColor(hex);
   };
@@ -1123,7 +1129,14 @@ export default function Editor({ bookId, page }) {
     colorInputRef.current.click();
   };
 
+  // (a page made from a picture is printed with its own numbers and letters: they stay put)
+  const nextCode = () => {
+    if (!madeRef.current) return CODES[palette.length] ?? String(palette.length + 1);
+    for (let i = 0; ; i++) if (!palette.some((s) => s.code === markFor(i))) return markFor(i);
+  };
+
   const removeSwatch = (i) => {
+    if (madeRef.current) { setPal(palette.filter((_, j) => j !== i)); return; }
     setPal(palette.filter((_, j) => j !== i).map((s, j) => ({ ...s, code: CODES[j] ?? String(j + 1) })));
   };
 
