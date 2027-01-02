@@ -473,6 +473,20 @@ export default function Editor({ bookId, page }) {
           const using = (painterRef.current?.color || colorRef2.current || '').toLowerCase();
           const cur = pal.findIndex((x) => x.color.toLowerCase() === using);
           if (want < 0 || want >= pal.length || cur < 0 || cur === want || pal[want].color.toLowerCase() === using) return true;
+          if (madeRef.current) {
+            // a page made from a picture: the tap picks the shape's own color,
+            // the next one fills it (a shape already in its color stays as it is)
+            const p = painterRef.current, own = pal[want], g = p.analysis?.regions[region]?.glyphs[0];
+            const d = g && p.cctx.getImageData(Math.round(g.x + g.w / 2), Math.round(g.y + g.h / 2), 1, 1).data;
+            if (d && d[3] === 255 && ((d[0] << 16) | (d[1] << 8) | d[2]) === parseInt(own.color.slice(1), 16)) {
+              showToast('Already colored! Tap Undo to take a color back.', 1800);
+              return false;
+            }
+            p.color = own.color; // (right away: the next tap may come fast)
+            setColor(own.color);
+            showToast(`Switched to ${own.code}. Tap again to fill.`, 1600);
+            return false;
+          }
           // only once the reading has learned this number from shapes already
           // colored with it (a first read can mix up look-alikes like 5 and 6)
           if (!madeRef.current && (st.learned?.get(want) || 0) < 3) return true;
@@ -649,7 +663,7 @@ export default function Editor({ bookId, page }) {
         if (asIs) return; // nothing to read on an extra page
         runAnalysis();
         if (!seenHint()) {
-          showToast(made?.stitch ? 'Tap a square to pick its color, tap again to sew it. Switch to Drag to sew a whole row. Pinch to zoom, two-finger tap = undo.' : 'Tap a shape to fill it, or switch to Pen to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
+          showToast(made?.stitch ? 'Tap a square to pick its color, tap again to sew it. Switch to Drag to sew a whole row. Pinch to zoom, two-finger tap = undo.' : made ? 'Tap a shape to pick its color, tap again to fill it. Pinch to zoom, two-finger tap = undo.' : 'Tap a shape to fill it, or switch to Pen to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
           markHintSeen();
         } else if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
         else if (source === 'upgraded') showToast(`Updated the colors: this page's key has ${pal.length}.`);
