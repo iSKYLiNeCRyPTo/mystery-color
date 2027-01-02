@@ -3361,7 +3361,9 @@ export class Painter {
     this.clearHint();
     if (this.paper) return this.pourPaint(Math.round(x), Math.round(y));
     const tap = { x, y };
-    [x, y] = this.pickTapPoint(x, y);
+    const tile = this.tileAt(x, y);
+    if (tile === null) return false; // the paper around dots or a honeycomb
+    [x, y] = tile || this.pickTapPoint(x, y);
     const W = this.W, xi = Math.round(x), yi = Math.round(y);
     if (xi < 0 || yi < 0 || xi >= W || yi >= this.H) return false;
     const id = this.part.label[yi * W + xi];
@@ -3633,6 +3635,15 @@ export class Painter {
       return R.seed != null ? [R.seed % this.W, Math.floor(R.seed / this.W)] : null;
     }
     return null;
+  }
+
+  /** On a page of dots or honeycomb cells: a point in the one meant by a tap at (x, y), or null on bare paper. (Other pages: undefined.) */
+  tileAt(x, y) {
+    if (!this.tiles) return undefined;
+    let best = null, bd = (this.tiles.r * 1.6) ** 2;
+    for (const s of this.tiles.spots) { const d = (s.x - x) ** 2 + (s.y - y) ** 2; if (d < bd) { bd = d; best = s; } }
+    if (!best) return null;
+    return [best.x, best.y - this.tiles.r * 0.8]; // above the number, inside the ring
   }
 
   pickTapPoint(x, y) {

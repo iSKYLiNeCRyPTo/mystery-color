@@ -646,3 +646,5 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .pz-dots { display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 2px; width: 60px; height: 60px; }
 .pz-dots i { border-radius: 2px; background: var(--kid); }
 @media (max-width: 560px) { .pz-ask .kid-ask-row, .pz-sizes { gap: 12px; } .pz-size { min-width: 92px; padding: 16px 12px; } .pz-ask { padding: 0 12px; text-align: center; } }
+.seg.make-sizes { display: grid; grid-template-columns: repeat(3, 1fr); }
+.seg.make-styles { display: grid; grid-template-columns: repeat(2, 1fr); }

@@ -27,13 +27,24 @@ export function drawColored(page, colors, lines = true, k = 2) {
   small.width = page.w; small.height = page.h;
   const sx = small.getContext('2d'), img = sx.createImageData(page.w, page.h), px = new Uint32Array(img.data.buffer);
   const pal = colors.map((c) => (0xff000000 | (parseInt(c.slice(5, 7), 16) << 16) | (parseInt(c.slice(3, 5), 16) << 8) | parseInt(c.slice(1, 3), 16)) >>> 0);
-  for (let i = 0; i < px.length; i++) px[i] = page.labels[i] === 255 ? 0xffffffff : pal[page.labels[i]];
+  // (dots and honeycomb cells are drawn in their true shape below)
+  for (let i = 0; i < px.length; i++) px[i] = page.tile || page.labels[i] === 255 ? 0xffffffff : pal[page.labels[i]];
   sx.putImageData(img, 0, 0);
   const c = document.createElement('canvas');
   c.width = page.w * k; c.height = page.h * k;
   const x = c.getContext('2d');
   x.imageSmoothingEnabled = false;
   x.drawImage(small, 0, 0, c.width, c.height);
+  if (page.tile) {
+    const s = c.width / page.trace.W, r = page.tile.r * s, far = (r * 2) / Math.sqrt(3);
+    for (const q of page.spots) {
+      x.fillStyle = x.strokeStyle = colors[q.i];
+      x.beginPath();
+      if (page.tile.kind === 'dot') x.arc(q.x * s, q.y * s, r, 0, 2 * Math.PI);
+      else for (let k = 0; k < 6; k++) { const a = ((k + 0.5) * Math.PI) / 3; x.lineTo(q.x * s + far * Math.cos(a), q.y * s + far * Math.sin(a)); }
+      x.fill();
+    }
+  }
   if (lines) strokeLines(x, page.trace, c.width / page.trace.W, 'rgba(40,40,40,.75)');
   small.width = 0;
   return c;
@@ -94,10 +105,10 @@ export async function saveMade(page, colors, bookId, photo) {
     return '#' + v.toString(16).padStart(6, '0');
   });
   const palette = colors.map((color, i) => ({ code: String(i + 1), color }));
-  const { labels, w, h, scale, trace, spots } = page;
+  const { labels, w, h, scale, trace, spots, tile = null } = page;
   // what the page is made of first: a page without it would open as a plain photo
   const n = (await dbGet('books', id)).pageCount + 1;
-  await dbPut('files', madeKey(id, n), await pack({ w, h, scale, labels, spots, palette, trace }));
+  await dbPut('files', madeKey(id, n), await pack({ w, h, scale, labels, spots, tile, palette, trace }));
   const sheet = drawPage(page);
   const got = await addPhotoPage(id, sheet, palette, { digital: true, made: true });
   sheet.width = sheet.height = 0;
@@ -136,6 +147,12 @@ export function madeAnalysis(p, made) {
     for (let c = 0; c < C; c++) if (votes[r * (C + 1) + c] > votes[r * (C + 1) + b]) b = c;
     return b;
   });
+  // dots and honeycomb cells: surely the color of their spot (a bit of the
+  // paper around one may have joined it and outvoted it)
+  if (made.tile) for (const s of made.spots) {
+    const r = L[Math.max(0, Math.round(s.y - made.tile.r * 0.8)) * W + Math.min(W - 1, Math.round(s.x))];
+    if (regions[r]) color[r] = s.i;
+  }
   const put = (r, x, y, room) => {
     const h = numberHeight(room, made.palette[color[r]].code.length), w = h * 0.7 * made.palette[color[r]].code.length;
     const g = { id: -1, x: Math.round(x - w / 2), y: Math.round(y - h / 2), w: Math.round(w), h: Math.round(h), region: r, tpl: color[r], byAnswer: true, synthetic: true, scores: null };

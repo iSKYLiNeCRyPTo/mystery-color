@@ -899,6 +899,7 @@ export default function Editor({ bookId, page }) {
     if (!p?.W || !b || isFreeBook(b)) return; // a coloring book has no numbers to read
     const token = ++analysisToken.current;
     p.analysis = null;
+    p.tiles = null;
     statusRef.current = null;
     setCodeInfo(null);
     setReading(true);
@@ -908,7 +909,8 @@ export default function Editor({ bookId, page }) {
       mark('analysis');
       if (madeRef.current) {
         // nothing to read: the app drew this page itself
-        const known = madeAnalysis(p, madeRef.current);
+        const known = madeAnalysis(p, madeRef.current), m = madeRef.current, k = p.W / m.trace.W;
+        p.tiles = m.tile ? { r: m.tile.r * k, spots: m.spots.map((s) => ({ x: s.x * k, y: s.y * k })) } : null;
         p.batchLines(true);
         p.useAnalysis(known);
         if (p.sealSeams()) p.updateLines();
