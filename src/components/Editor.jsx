@@ -454,11 +454,18 @@ export default function Editor({ bookId, page }) {
           // away fills it anyway (the reader can be wrong).
           const s = settingsRef.current, st = statusRef.current, pal = paletteRef.current;
           if (painterRef.current?.stitch) {
-            // cross stitch: only the color of the square's own number goes in
-            const own = pal[st?.regionCode[region] ?? -1];
+            // cross stitch: only the color of the square's own number goes in.
+            // A tap on another number picks its color, the next one sews it.
+            const p = painterRef.current, own = pal[st?.regionCode[region] ?? -1];
             if (!own) return false;
-            if (own.color.toLowerCase() === (painterRef.current.color || '').toLowerCase()) return true;
-            showToast(`That one is ${own.code}. Pick ${own.code} to sew it.`, 2200);
+            if (own.color.toLowerCase() === (p.color || '').toLowerCase()) return true;
+            if (p.stitch.sewn[p.stitch.at(tap.x, tap.y)] === (0xff000000 | parseInt(own.color.slice(1), 16)) >>> 0) {
+              showToast('Already sewn! Use Unpick to take a stitch out.', 1800);
+              return false;
+            }
+            p.color = own.color; // (right away: the next tap may come fast)
+            setColor(own.color);
+            showToast(`Switched to ${own.code}. Tap again to sew.`, 1600);
             return false;
           }
           if (!s || s.rightColorOnly === false || isFreeBook(bookRef.current) || !st || !st.sure?.[region]) return true;
@@ -642,7 +649,7 @@ export default function Editor({ bookId, page }) {
         if (asIs) return; // nothing to read on an extra page
         runAnalysis();
         if (!seenHint()) {
-          showToast(made?.stitch ? 'Tap a square to sew it, or switch to Drag to sew a whole row. Pinch to zoom, two-finger tap = undo.' : 'Tap a shape to fill it, or switch to Pen to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
+          showToast(made?.stitch ? 'Tap a square to pick its color, tap again to sew it. Switch to Drag to sew a whole row. Pinch to zoom, two-finger tap = undo.' : 'Tap a shape to fill it, or switch to Pen to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
           markHintSeen();
         } else if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
         else if (source === 'upgraded') showToast(`Updated the colors: this page's key has ${pal.length}.`);
@@ -1092,6 +1099,15 @@ export default function Editor({ bookId, page }) {
     if (codesChanged) runAnalysis();
     else setTimeout(() => measure(false), 0);
   };
+
+  // The color in use stays in sight on the bar, also when the app picked it.
+  useEffect(() => {
+    const on = document.querySelector('.swatches .swatch.on'), bar = on?.closest('.swatches');
+    if (!bar) return;
+    const a = on.getBoundingClientRect(), b = bar.getBoundingClientRect(), room = a.width * 1.2;
+    if (a.left < b.left + room) bar.scrollLeft -= b.left + room - a.left;
+    else if (a.right > b.right - room) bar.scrollLeft += a.right - b.right + room;
+  }, [color, loading]);
 
   const pickSwatch = (i) => {
     if (editPalette) {

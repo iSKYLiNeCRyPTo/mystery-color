@@ -2422,7 +2422,7 @@ export class Painter {
   beginSewing(e, ix, iy) {
     this.settle();
     this.clearHint();
-    this.action = { type: 'sew', id: e.pointerId, x: ix, y: iy, cells: new Set(), rub: this.erasing, rgb: hexToRgb(this.color) };
+    this.action = { type: 'sew', id: e.pointerId, x: ix, y: iy, cells: new Set(), first: this.stitch.at(ix, iy), rub: this.erasing, rgb: hexToRgb(this.color) };
     this.sewTo(ix, iy);
   }
 
@@ -2447,7 +2447,15 @@ export class Painter {
 
   /** The finger is up: what was sewn goes on the page as one step to undo. */
   endSewing(a, cancelled) {
-    if (!a.cells.size) return;
+    if (!a.cells.size) {
+      // nothing of this color there: a tap picks the color of the square, as in tap mode
+      const c = this.stitch.at(a.x, a.y);
+      if (!cancelled && !a.rub && c >= 0 && c === a.first) {
+        const [x, y] = this.stitch.middle(c);
+        this.cb.allowFill?.(this.part.label[Math.round(y) * this.W + Math.round(x)], { x, y });
+      }
+      return;
+    }
     const s = this.stitch;
     const masks = cancelled ? [] : [...a.cells].map((c) => { const [x, y] = s.middle(c); return this.part.label[Math.round(y) * this.W + Math.round(x)]; })
       .filter(Boolean).map((id) => shapeMask(this.part, this.W, id)).filter(Boolean);
