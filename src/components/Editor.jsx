@@ -13,6 +13,7 @@ import { markReady } from '../lib/ready.js';
 import { blankOf } from '../lib/drawings.js';
 import { isMade, loadMade, madeAnalysis } from '../lib/made.js';
 import { markFor } from '../lib/makepage.js';
+import { stitchesOf } from '../lib/stitch.js';
 import { answerUrl, answerChoices, saveAnswer, removeAnswer, answerCanvas, answerIndex, setAnswerIndex, answerCount, matchAnswer } from '../lib/answers.js';
 import { readAnswer, settleWithAnswer, fitAnswer } from '../lib/answercodes.js';
 import { detectKeyPalette, legendPalette, findKeyPalette, keyInBox, keyBoxes, keyLabelGlyphs } from '../lib/key.js';
@@ -137,6 +138,7 @@ export default function Editor({ bookId, page }) {
   const [saveAlert, setSaveAlert] = useState(''); // coloring that can't be saved: said loud and clear
   const [zoom, setZoom] = useState(1);
   const zoomTimer = useRef(0);
+  const [sewing, setSewing] = useState(false); // a cross stitch page
   const madeRef = useRef(null); // a page made from a picture: all that's known about it
   const pickRef = useRef(null); // latest useFreeColor, for the painter
   const [toast, setToast] = useState(null);
@@ -294,7 +296,7 @@ export default function Editor({ bookId, page }) {
     };
     whenIdle(saveTimer, saveNow, Math.max(300, Math.min(4000, 15000 - (now - dirtyAt.current))));
     // brush strokes come in runs: counted once, when the run pauses
-    whenIdle(progressTimer, () => measure(true), painterRef.current?.mode === 'brush' ? 2500 : 500);
+    whenIdle(progressTimer, () => measure(true), painterRef.current?.mode === 'brush' && !painterRef.current.stitch ? 2500 : 500);
   }, [saveNow, measure]);
 
   /** Ask who's coloring this page; resolves with the name picked. */
@@ -536,6 +538,7 @@ export default function Editor({ bookId, page }) {
         mark('render');
         const made = madeRef.current = isMade(b, page) ? await loadMade(b.id, page) : null;
         if (cancelled) return;
+        setSewing(!!made?.stitch);
         let canvas;
         if (blank) {
           canvas = document.createElement('canvas');
@@ -628,7 +631,7 @@ export default function Editor({ bookId, page }) {
         if (asIs) return; // nothing to read on an extra page
         runAnalysis();
         if (!seenHint()) {
-          showToast('Tap a shape to fill it, or switch to Pen to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
+          showToast(made?.stitch ? 'Tap a square to sew it, or switch to Drag to sew a whole row. Pinch to zoom, two-finger tap = undo.' : 'Tap a shape to fill it, or switch to Pen to color by dragging. Pinch to zoom, two-finger tap = undo.', 6500);
           markHintSeen();
         } else if (source === 'detected') showToast(`Found ${pal.length} colors in this page's key.`);
         else if (source === 'upgraded') showToast(`Updated the colors: this page's key has ${pal.length}.`);
@@ -923,6 +926,7 @@ export default function Editor({ bookId, page }) {
         const sure = confidentGlyphs(known, paletteRef.current);
         p.retype(sure, sure.rest);
         p.batchLines(false);
+        if (m.stitch) p.setStitches(stitchesOf(m, m.palette.map((q) => q.code), p.W));
         measure(false);
         if (p.locked) p.setSmooth(true);
         return;
@@ -1271,6 +1275,7 @@ export default function Editor({ bookId, page }) {
       <div className="canvas-area" ref={viewportRef} role="application" aria-label="Coloring page">
         <div className="stage" ref={stageRef}>
           <canvas ref={colorRef} className="layer paint" />
+          <canvas className="layer cloth-layer" width="1" height="1" />
           <canvas className="layer focus-layer" width="1" height="1" />
           <canvas ref={lineRef} className="layer lines" />
           <canvas className="layer outline-layer" width="1" height="1" />
@@ -1344,7 +1349,7 @@ export default function Editor({ bookId, page }) {
         </div>
       )}
 
-      {!free && penMode(settings) && !loading && !smooth && (() => {
+      {!free && !sewing && penMode(settings) && !loading && !smooth && (() => {
         const key = settings.mode === 'erase' ? 'eraserSize' : 'penSize';
         return (
           <div className="brush-dials">
@@ -1385,12 +1390,13 @@ export default function Editor({ bookId, page }) {
         {settings && !free && (
           <div className="mode-box">
             <div className="mode-toggle" role="radiogroup" aria-label="Coloring mode">
-              {[['fill', 'Fill', 'fill', 'Tap a shape to fill it'], ['brush', 'Pen', 'pen', 'Color by dragging'], ['erase', 'Eraser', 'eraser', 'Rub out color']].map(([id, label, icon, tip]) => {
+              {(sewing ? [['fill', 'Stitch', 'fill', 'Tap a square to sew it'], ['brush', 'Drag', 'pen', 'Sew by dragging'], ['erase', 'Unpick', 'eraser', 'Pull stitches out']]
+                : [['fill', 'Fill', 'fill', 'Tap a shape to fill it'], ['brush', 'Pen', 'pen', 'Color by dragging'], ['erase', 'Eraser', 'eraser', 'Rub out color']]).map(([id, label, icon, tip]) => {
                 const I = Icon[icon], on = (penMode(settings) ? settings.mode : 'fill') === id;
                 return <button key={id} className={on ? 'on' : ''} onClick={() => updateSettings({ mode: id })} title={tip} aria-label={label} aria-pressed={on}><I width={20} height={20} /><span>{label}</span></button>;
               })}
             </div>
-            {settings.mode === 'brush' && (
+            {settings.mode === 'brush' && !sewing && (
               <div className="pen-lines" role="group" aria-label="Where the pen colors">
                 {[[true, 'Free', 'Colors anywhere, over any lines'], [false, 'In lines', 'Stays inside the shape you start in']].map(([v, label, tip]) => {
                   const on = (settings.brushLayer !== false) === v;

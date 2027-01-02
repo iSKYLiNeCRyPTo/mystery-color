@@ -575,7 +575,8 @@ function labOf(data) {
  *   detail: 'low' | 'medium' | 'high' | 'max'
  *   cells: a pixel page instead, with this many squares along its long side
  *   kind: what the squares are instead: 'dot' or 'hex' (a honeycomb). The page's
- *     tile: { kind, r } says so, r being half a dot's or cell's width
+ *     tile: { kind, r } says so, r being half a dot's or cell's width. Or
+ *     'stitch': squares shown as cross stitch (stitch: true, see stitch.js)
  * Returns { w, h, scale, labels (per working pixel: palette index, 255 = stays
  * white), palette: ['#..'], lost (asked-for colors that ended up unused),
  * trace, spots: [{ x, y, r, i }] (page pixels), shapes }.
@@ -631,7 +632,7 @@ export function pageMaker({ data, w, h, fine }) {
       }
       grid.forEach((i, at) => { if (i !== 255) spots.push({ x: ((at % cols) + 0.5) * size, y: (((at / cols) | 0) + 0.5) * size, r: size * (dots ? 0.36 : 0.4), i }); });
       const trace = { v: 0, tiny: size * size * 0.15, W: Math.round(pw * k), H: Math.round(ph * k), width: line, ...(dots ? rings(spots, round) : gridLines(grid, cols, rows, size, line)), keep: new Uint32Array(0), stats: {} };
-      return { w: pw, h: ph, scale: k, labels, palette: used.map((u) => u.hex), lost, trace, spots, tile: dots ? { kind: 'dot', r: round } : null, shapes: spots.length };
+      return { w: pw, h: ph, scale: k, labels, palette: used.map((u) => u.hex), lost, trace, spots, tile: dots ? { kind: 'dot', r: round } : null, stitch: kind === 'stitch', shapes: spots.length };
     }
     const labels = L.map((v) => map[v]);
     const width = max ? 2.6 : detail === 'high' ? 3.4 : 4;

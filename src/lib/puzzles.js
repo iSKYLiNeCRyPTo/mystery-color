@@ -121,6 +121,7 @@ async function pictureOf(pic) {
   img.close?.();
   if (pic.lines) {
     const made = pic.bookId && isMade(await dbGet('books', pic.bookId), pic.page) ? await loadMade(pic.bookId, pic.page).catch(() => null) : null;
+    if (made?.stitch) return c; // (the thread is the picture)
     const cells = made && redrawCells(ctx, c.width, c.height, made);
     const data = ctx.getImageData(0, 0, c.width, c.height);
     removeLines(data.data, c.width, c.height);

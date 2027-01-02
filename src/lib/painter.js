@@ -199,6 +199,8 @@ export class Painter {
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.inkRaf);
     cancelAnimationFrame(this.outlineRaf);
+    cancelAnimationFrame(this.liveRaf);
+    this.setStitches(null);
     clearTimeout(this.inkTimer);
     this.inkGeo = null;
     this.ring?.remove();
@@ -320,6 +322,7 @@ export class Painter {
     this.basePaint = null;
 
     for (const cv of [this.colorCanvas, this.lineCanvas]) { cv.width = W; cv.height = H; }
+    this.setStitches(null);
     this.smoothCanvas.width = 1;
     this.smoothCanvas.height = 1;
     this.setFinishInk(null);
@@ -785,6 +788,7 @@ export class Painter {
     this.markStale(rect);
     this.coverDirty = true;
     this.paintVer++;
+    if (this.stitch) { this.stitched(rect); return; }
     this.scheduleGrainMask();
     if (!this.coverOn()) return;
     // (with every line kept, the lines don't depend on the paint)
@@ -2040,6 +2044,15 @@ export class Painter {
   /** Show the finished look: dividers between colored shapes hidden (or go back). */
   setSmooth(on) {
     this.settle();
+    if (this.stitch) {
+      // a finished cross stitch is the cloth without the pattern on it
+      this.smoothCanvas.width = this.smoothCanvas.height = 1;
+      this.setFinishInk(null);
+      this.setDisplaySize(this.W, this.H);
+      this.setLocked(on);
+      this.drawCloth();
+      return;
+    }
     if (on) {
       const paint = this.bridgeOutlines();
       // Sharp: the lines and print go over it as screen-resolution ink, so
@@ -2140,6 +2153,7 @@ export class Painter {
 
   /** Whether the lines are drawn as sharp ink over the page right now. */
   inkActive() {
+    if (this.stitch) return !!(this.inkCanvas && this.W);
     return !!(this.inkCanvas && this.trace && this.W && !this.asIs && (!this.locked || this.fin)
       && !this.showOriginal() && this.settings.sharpInk !== false);
   }
@@ -2168,7 +2182,7 @@ export class Painter {
     clearTimeout(this.inkTimer);
     const on = this.viewport.classList.contains('inked'), glide = this.stage.classList.contains('glide');
     const active = this.inkActive();
-    const ready = this.inkGeo?.trace === this.trace; // (the first drawing of a page takes its time)
+    const ready = this.stitch || this.inkGeo?.trace === this.trace; // (the first drawing of a page takes its time)
     if (ready && active && !glide && this.view.s >= (this.liveFrom?.trace === this.trace ? this.liveFrom.s : 0)) {
       this.live = true;
       if (!this.liveRaf) this.liveRaf = requestAnimationFrame(() => this.drawLiveInk());
@@ -2258,13 +2272,15 @@ export class Painter {
     const cw = Math.round(r.width * dpr), ch = Math.round(r.height * dpr);
     const { x, y, s } = this.view;
     let part = this.inkRect && this.inkRect !== 'all' && this.settings.keepLines !== false ? this.inkRect : null;
+    const area = this.inkRect !== 'all' ? this.inkRect : null;
     this.inkRect = null;
     const xf = this.inkXf;
     if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; part = null; }
     if (this.locked || !this.coverOn() || !xf || xf.dpr !== dpr || xf.x !== x || xf.y !== y || xf.s !== s || !this.viewport.classList.contains('inked')) part = null;
-    const g = this.inkShapes();
     const ctx = cv.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (this.stitch) { this.drawStitches(ctx, cw, ch, dpr, area); return; }
+    const g = this.inkShapes();
     if (part) {
       const px0 = Math.max(0, Math.floor(dpr * (x + part.x0 * s)) - 2), py0 = Math.max(0, Math.floor(dpr * (y + part.y0 * s)) - 2);
       const px1 = Math.min(cw, Math.ceil(dpr * (x + part.x1 * s)) + 2), py1 = Math.min(ch, Math.ceil(dpr * (y + part.y1 * s)) + 2);
@@ -2331,6 +2347,110 @@ export class Painter {
       drawInk(ctx, vis, { scale: dpr * s, trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
         markTone: tone(245), lineTone: tone(235) });
     }
+  }
+
+  // ---------------------------------------------------------------- cross stitch
+
+  /** Show this page as cross stitch (a Stitches, see stitch.js), or as usual (null). */
+  setStitches(s) {
+    if (this.stitch && this.stitch !== s) this.stitch.forget();
+    cancelAnimationFrame(this.sewRaf);
+    this.sewRaf = 0;
+    this.sewFrom = null;
+    this.stitch = s;
+    this.viewport.classList.toggle('stitching', !!s);
+    if (!s) { const c = this.stage.querySelector('.cloth-layer'); if (c) c.width = c.height = 1; return; }
+    s.read(this.cctx);
+    this.drawCloth();
+    this.requestInk();
+  }
+
+  /**
+   * The cloth as a page-size picture: what shows while the view moves too
+   * fast to draw it sharp. rect: only there (page coordinates).
+   */
+  drawCloth(rect = null) {
+    const s = this.stitch, c = this.stage.querySelector('.cloth-layer');
+    if (!s || !c) return;
+    const k = Math.min(1, 1600 / Math.max(this.W, this.H)), w = Math.round(this.W * k), h = Math.round(this.H * k);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; rect = null; }
+    s.draw(c.getContext('2d'), { k, todo: !this.locked, tint: this.stitchTint, span: rect && s.span({ x0: rect.x, y0: rect.y, x1: rect.x + rect.w, y1: rect.y + rect.h }) });
+  }
+
+  /** The paint changed: new color is sewn in, from where it was tapped. */
+  stitched(rect) {
+    const s = this.stitch, from = this.sewFrom;
+    this.sewFrom = null;
+    s.read(this.cctx, rect, from);
+    this.drawCloth(rect);
+    this.requestInk(rect);
+    this.keepSewing();
+  }
+
+  keepSewing() {
+    if (this.sewRaf || !this.stitch?.going.size) return;
+    const step = () => {
+      this.sewRaf = 0;
+      if (!this.stitch) return;
+      const r = this.stitch.busyRect(performance.now());
+      if (r && this.viewport.classList.contains('inked')) this.requestInk(r);
+      if (this.stitch.going.size) this.sewRaf = requestAnimationFrame(step);
+    };
+    this.sewRaf = requestAnimationFrame(step);
+  }
+
+  /** The cloth at the screen's own resolution. area: only there, when the view is still the same. */
+  drawStitches(ctx, cw, ch, dpr, area) {
+    const { x, y, s } = this.view, k = s * dpr, ox = x * dpr, oy = y * dpr, xf = this.inkXf, st = this.stitch;
+    const same = xf && xf.dpr === dpr && xf.x === x && xf.y === y && xf.s === s && this.viewport.classList.contains('inked');
+    const seen = st.span({ x0: -ox / k, y0: -oy / k, x1: (cw - ox) / k, y1: (ch - oy) / k });
+    let span = seen;
+    if (area && same && !st.hint) {
+      // (a needle reaches over the squares around it)
+      const a = st.span(area, 1);
+      span = { c0: Math.max(a.c0, seen.c0), r0: Math.max(a.r0, seen.r0), c1: Math.min(a.c1, seen.c1), r1: Math.min(a.r1, seen.r1) };
+      if (span.c1 <= span.c0 || span.r1 <= span.r0) return;
+    } else ctx.clearRect(0, 0, cw, ch);
+    st.draw(ctx, { ox, oy, k, span, todo: !this.locked, tint: this.stitchTint, now: performance.now() });
+    this.inkXf = { dpr, x, y, s };
+    this.viewport.classList.add('inked');
+  }
+
+  /** Drag over the cloth: every square of the color in use is sewn on the way (or picked out, with the eraser). */
+  beginSewing(e, ix, iy) {
+    this.settle();
+    this.clearHint();
+    this.action = { type: 'sew', id: e.pointerId, x: ix, y: iy, cells: new Set(), rub: this.erasing, rgb: hexToRgb(this.color) };
+    this.sewTo(ix, iy);
+  }
+
+  sewTo(x, y) {
+    const a = this.action, s = this.stitch;
+    const n = Math.max(1, Math.ceil(Math.hypot(x - a.x, y - a.y) / (s.size * 0.4)));
+    const color = (0xff000000 | (a.rgb[0] << 16) | (a.rgb[1] << 8) | a.rgb[2]) >>> 0;
+    let any = false;
+    for (let i = 1; i <= n; i++) {
+      const c = s.at(a.x + ((x - a.x) * i) / n, a.y + ((y - a.y) * i) / n);
+      if (c < 0 || a.cells.has(c) || s.code[c] < 0) continue;
+      if (a.rub ? !s.sewn[c] : s.sewn[c] === color || (s.want >= 0 && s.code[c] !== s.want)) continue;
+      a.cells.add(c);
+      s.sew(c, a.rub ? null : a.rgb);
+      any = true;
+    }
+    a.x = x; a.y = y;
+    if (!any) return;
+    this.requestInk();
+    this.keepSewing();
+  }
+
+  /** The finger is up: what was sewn goes on the page as one step to undo. */
+  endSewing(a, cancelled) {
+    if (!a.cells.size) return;
+    const s = this.stitch;
+    const masks = cancelled ? [] : [...a.cells].map((c) => { const [x, y] = s.middle(c); return this.part.label[Math.round(y) * this.W + Math.round(x)]; })
+      .filter(Boolean).map((id) => shapeMask(this.part, this.W, id)).filter(Boolean);
+    if (masks.length) this.paintShapes(masks, a.rub ? null : a.rgb);
+    else { s.read(this.cctx); this.requestInk(); }
   }
 
   // ---------------------------------------------------------------- view
@@ -2522,7 +2642,7 @@ export class Painter {
       this.penSeen = true;
       this.penDown = e.pointerId;
       this.penAt = performance.now();
-      if (this.action?.type === 'stroke' && this.pointers.get(this.action.id)?.type === 'touch') this.cancelStroke();
+      if ((this.action?.type === 'stroke' || this.action?.type === 'sew') && this.pointers.get(this.action.id)?.type === 'touch') this.cancelStroke();
       if (this.action && this.pointers.get(this.action.id)?.type === 'touch') this.action = null;
       this.gesture = null;
       for (const [id, q] of this.touches) { q.hand = true; this.pointers.delete(id); }
@@ -2537,7 +2657,7 @@ export class Painter {
       return;
     }
     const [ix, iy] = this.toImage(e.clientX, e.clientY);
-    if (this.mode === 'brush' && !this.locked) { this.beginStroke(e, ix, iy); return; }
+    if (this.mode === 'brush' && !this.locked) { if (this.stitch) this.beginSewing(e, ix, iy); else this.beginStroke(e, ix, iy); return; }
     this.action = { id: e.pointerId, cx: e.clientX, cy: e.clientY, ix, iy, v: { ...this.view }, t0: performance.now(), slop: e.pointerType === 'pen' ? PEN_SLOP : TAP_SLOP, touch: e.pointerType === 'touch' };
     if (this.free && !this.locked) this.holdToPick(e, ix, iy);
   }
@@ -2555,7 +2675,7 @@ export class Painter {
     }
     // nothing may be held by a touch that isn't there
     const a = this.action, g = this.gesture;
-    if (a && !this.pointers.has(a.id)) { if (a.type === 'stroke') this.cancelStroke(); this.action = null; }
+    if (a && !this.pointers.has(a.id)) { if (a.type === 'stroke' || a.type === 'sew') this.cancelStroke(); this.action = null; }
     if (g && !(g.type === 'pinch' ? g.ids.every((id) => this.pointers.has(id)) : this.pointers.has(g.id))) this.gesture = null;
   }
 
@@ -2609,6 +2729,10 @@ export class Painter {
     }
     const a = this.action;
     if (!a || a.id !== e.pointerId) return;
+    if (a.type === 'sew') {
+      for (const ev of (e.getCoalescedEvents?.() || [e]).concat(e)) this.sewTo(...this.toImage(ev.clientX, ev.clientY));
+      return;
+    }
     if (a.type === 'stroke') {
       const list = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
       for (const ev of (list.length ? list : [e])) {
@@ -2655,6 +2779,7 @@ export class Painter {
     }
     const a = this.action;
     if (!a || a.id !== e.pointerId) return;
+    if (a.type === 'sew') { this.action = null; this.endSewing(a, cancelled); return; }
     if (a.type === 'stroke') {
       if (cancelled) { this.cancelStroke(); return; }
       this.endStroke();
@@ -2929,7 +3054,7 @@ export class Painter {
 
   /** Where the brush would land and how big it is, under a hovering pencil or mouse. */
   showRing(e) {
-    if (this.mode !== 'brush' || this.locked || !this.W) { this.hideRing(); return; }
+    if (this.mode !== 'brush' || this.locked || !this.W || this.stitch) { this.hideRing(); return; }
     let el = this.ring;
     if (!el) {
       el = this.ring = document.createElement('div');
@@ -3321,6 +3446,7 @@ export class Painter {
 
   cancelStroke() {
     const a = this.action;
+    if (a?.type === 'sew') { this.action = null; this.endSewing(a, true); return; }
     if (!a || a.type !== 'stroke') return;
     this.action = null;
     cancelAnimationFrame(this.raf);
@@ -3565,7 +3691,8 @@ export class Painter {
     this.pushUndo({ x: x0, y: y0, w: bw, h: bh, before }, after);
     for (const gi of unmark) hand[gi] = 0;
     const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (rgb && from && bw * bh <= FILL_ANIM_MAX && !still) {
+    if (this.stitch) this.sewFrom = rgb && !still ? from : null;
+    else if (rgb && from && bw * bh <= FILL_ANIM_MAX && !still) {
       this.spreadFill(after, masks, x0, y0, from);
       this.cb.onChange?.(); // anything that reads the paint finishes the fill first (settle)
       return;
@@ -3668,6 +3795,10 @@ export class Painter {
 
   /** On a page of dots or honeycomb cells: a point in the one meant by a tap at (x, y), or null on bare paper. (Other pages: undefined.) */
   tileAt(x, y) {
+    if (this.stitch) {
+      const c = this.stitch.at(x, y);
+      return c < 0 || this.stitch.code[c] < 0 ? null : this.stitch.middle(c); // (bare cloth stays bare)
+    }
     if (!this.tiles) return undefined;
     let best = null, bd = (this.tiles.r * 1.6) ** 2;
     for (const s of this.tiles.spots) { const d = (s.x - x) ** 2 + (s.y - y) ** 2; if (d < bd) { bd = d; best = s; } }
@@ -3770,6 +3901,16 @@ export class Painter {
     const an = this.analysis;
     const ci = code == null ? -1 : pal.findIndex((s) => s.code === code);
     const on = !!(an && status && ci >= 0 && this.settings.focus !== false && status.regionCode.length === an.regions.length);
+    if (this.stitch) {
+      // the squares of this color stand out on the cloth
+      const s = this.stitch, glow = this.settings.focus !== false, want = code == null ? -1 : s.marks.indexOf(code);
+      if (s.want === want && s.glow === glow && this.stitchTint === color) return;
+      if (s.glow !== glow) s.forget();
+      s.want = want; s.glow = glow; this.stitchTint = color;
+      this.drawCloth();
+      this.requestInk();
+      return;
+    }
     const c = this.focusCanvas || (this.focusCanvas = this.stage.querySelector('.focus-layer'));
     const W = this.W, H = this.H;
     if (!on) {
@@ -3841,6 +3982,13 @@ export class Painter {
   showHint(ids, color) {
     const an = this.analysis;
     if (!an) return;
+    if (this.stitch) {
+      this.stitch.hint = ids.map((id) => this.stitch.at((an.regions[id].x0 + an.regions[id].x1) / 2, (an.regions[id].y0 + an.regions[id].y1) / 2));
+      this.requestInk();
+      clearTimeout(this.hintTimer);
+      this.hintTimer = setTimeout(() => this.clearHint(), 7000);
+      return;
+    }
     const W = this.W;
     const c = this.hintCanvas || (this.hintCanvas = this.stage.querySelector('.hint-layer'));
     if (!c) return;
@@ -3879,6 +4027,7 @@ export class Painter {
 
   clearHint() {
     clearTimeout(this.hintTimer);
+    if (this.stitch?.hint) { this.stitch.hint = null; this.requestInk(); }
     this.stage.classList.remove('hinting');
     const c = this.hintCanvas;
     if (c) { c.width = 1; c.height = 1; }
@@ -4046,6 +4195,7 @@ export class Painter {
   /** Full-size image: smooth finish if it's showing, otherwise paint + lines. */
   composite(width, allNumbers = false) {
     this.settle();
+    if (this.stitch) return this.stitch.picture(width || this.W, !this.locked);
     if (allNumbers && this.focusHideRegion) return this.withNumbers('all', () => this.composite(width));
     const finished = this.locked && this.smoothCanvas.width > 1;
     const srcW = finished ? this.smoothCanvas.width : this.W, srcH = finished ? this.smoothCanvas.height : this.H;

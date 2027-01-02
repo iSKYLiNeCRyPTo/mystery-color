@@ -307,6 +307,11 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 .ink-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; mix-blend-mode: multiply; display: none; }
 .wet-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .canvas-area.inked .ink-layer { display: block; }
+/* Cross stitch: the cloth instead of paint and lines */
+.layer.cloth-layer { display: none; pointer-events: none; }
+.canvas-area.stitching .stage .layer { visibility: hidden; }
+.canvas-area.stitching .stage .layer.cloth-layer { display: block; visibility: visible; }
+.canvas-area.stitching.inked .stage .layer.cloth-layer { visibility: hidden; }
 .canvas-area.inked .stage .layer.lines { visibility: hidden; }
 
 /* White: always offered beside the key, for spots the key leaves out. */
@@ -648,3 +653,4 @@ select { background: var(--panel); border: 1px solid var(--line); border-radius:
 @media (max-width: 560px) { .pz-ask .kid-ask-row, .pz-sizes { gap: 12px; } .pz-size { min-width: 92px; padding: 16px 12px; } .pz-ask { padding: 0 12px; text-align: center; } }
 .seg.make-sizes { display: grid; grid-template-columns: repeat(4, 1fr); }
 .seg.make-styles { display: grid; grid-template-columns: repeat(2, 1fr); }
+.seg.make-styles button:last-child:nth-child(odd) { grid-column: span 2; }

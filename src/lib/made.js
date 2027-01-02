@@ -6,7 +6,8 @@ import { dbGet, dbPut } from './db.js';
 import { pack, unpack } from './pack.js';
 import { createPhotoBook, addPhotoPage, listBooks } from './pages.js';
 import { saveAnswer, saveColored } from './answers.js';
-import { markFor, numberHeight, toLab } from './makepage.js';
+import { MOST_MARKS, markFor, numberHeight, toLab } from './makepage.js';
+import { stitchesOf } from './stitch.js';
 
 const madeKey = (bookId, n) => `${bookId}:made:${n}`;
 export const isMade = (book, n) => !!book?.photoInfo?.[n]?.made;
@@ -23,6 +24,13 @@ export function brighter(hex) {
 
 /** The finished picture (every shape in its color), w x h of the working size. */
 export function drawColored(page, colors, lines = true, k = 2) {
+  if (page.stitch) {
+    const s = pattern(page);
+    for (let c = 0; c < s.code.length; c++) if (s.code[c] >= 0) s.sewn[c] = (0xff000000 | parseInt(colors[s.code[c]].slice(1), 16)) >>> 0;
+    const made = s.picture(1600 * Math.min(1, page.trace.W / page.trace.H), false);
+    s.forget();
+    return made;
+  }
   const small = document.createElement('canvas');
   small.width = page.w; small.height = page.h;
   const sx = small.getContext('2d'), img = sx.createImageData(page.w, page.h), px = new Uint32Array(img.data.buffer);
@@ -62,6 +70,17 @@ function strokeLines(x, { coords: p, starts, width }, k, style) {
   }
   x.stroke();
   x.restore();
+}
+
+const pattern = (page) => stitchesOf(page, Array.from({ length: MOST_MARKS }, (_, i) => markFor(i)));
+
+/** A cross stitch page before its first stitch: the cloth with the pattern on it. */
+export function drawPattern(page, long) {
+  const s = pattern(page);
+  s.glow = false;
+  const c = s.picture(long * Math.min(1, page.trace.W / page.trace.H));
+  s.forget();
+  return c;
 }
 
 /** The page to color: lines and numbers on white. long: its long edge (default: full size). */
@@ -106,10 +125,10 @@ export async function saveMade(page, colors, bookId, photo) {
     return '#' + v.toString(16).padStart(6, '0');
   });
   const palette = colors.map((color, i) => ({ code: markFor(i), color }));
-  const { labels, w, h, scale, trace, spots, tile = null } = page;
+  const { labels, w, h, scale, trace, spots, tile = null, stitch = false } = page;
   // what the page is made of first: a page without it would open as a plain photo
   const n = (await dbGet('books', id)).pageCount + 1;
-  await dbPut('files', madeKey(id, n), await pack({ w, h, scale, labels, spots, tile, palette, trace }));
+  await dbPut('files', madeKey(id, n), await pack({ w, h, scale, labels, spots, tile, stitch, palette, trace }));
   const sheet = drawPage(page);
   const got = await addPhotoPage(id, sheet, palette, { digital: true, made: true });
   sheet.width = sheet.height = 0;

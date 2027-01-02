@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fileToCanvas } from '../lib/imageproc.js';
 import { FINE_EDGE, MOST_MARKS, SQUARES, WORK_EDGE, markFor } from '../lib/makepage.js';
-import { brighter, drawColored, drawPage, saveMade } from '../lib/made.js';
+import { brighter, drawColored, drawPage, drawPattern, saveMade } from '../lib/made.js';
 import { trackSave } from '../lib/saves.js';
 import { Icon } from './Icons.jsx';
 import { go } from '../lib/router.js';
@@ -192,7 +192,7 @@ export default function MakePage({ bookId }) {
   useEffect(() => {
     const c = shown.current;
     if (!c || step !== 'colors') return;
-    const from = look === 'picture' || !page ? piece.current : look === 'colored' ? drawColored(page, colors) : drawPage(page, 1400);
+    const from = look === 'picture' || !page ? piece.current : look === 'colored' ? drawColored(page, colors) : page.stitch ? drawPattern(page, 1400) : drawPage(page, 1400);
     if (!from) return;
     c.width = from.width; c.height = from.height;
     c.getContext('2d').drawImage(from, 0, 0);
@@ -229,7 +229,7 @@ export default function MakePage({ bookId }) {
 
       {step === 'pick' && (
         <div className="make-pick">
-          <p>Choose any photo or drawing. It turns into a color by number page, with shapes, pixel art squares, dots or a honeycomb.</p>
+          <p>Choose any photo or drawing. It turns into a color by number page, with shapes, pixel art squares, dots, a honeycomb or cross stitch.</p>
           <div className="lib-actions">
             <button className="big-btn" onClick={() => libRef.current.click()} disabled={!!busy}><Icon.image /><span><b>Choose a picture</b><small>From your photos or files</small></span></button>
             <button className="big-btn" onClick={() => camRef.current.click()} disabled={!!busy}><Icon.camera /><span><b>Take a photo</b><small>A pet, a toy, a drawing…</small></span></button>
@@ -269,11 +269,11 @@ export default function MakePage({ bookId }) {
               {page && !busy && !edited && page.palette.length < n && <small>This picture has {page.palette.length} colors that look clearly different.</small>}
             </label>
             <div className="settings-pick"><b>Style</b>
-              <div className="seg make-styles">{[['shapes', 'Shapes'], ['square', 'Pixels'], ['dot', 'Dots'], ['hex', 'Honeycomb']].map(([k, l]) => <button key={k} className={style === k ? 'on' : ''} aria-pressed={style === k} onClick={() => { if (style !== k) changeCells(k === 'shapes' ? 0 : lastCells.current, k === 'shapes' ? kind : k); }}>{l}</button>)}</div>
+              <div className="seg make-styles">{[['shapes', 'Shapes'], ['square', 'Pixels'], ['dot', 'Dots'], ['hex', 'Honeycomb'], ['stitch', 'Cross stitch']].map(([k, l]) => <button key={k} className={style === k ? 'on' : ''} aria-pressed={style === k} onClick={() => { if (style !== k) changeCells(k === 'shapes' ? 0 : lastCells.current, k === 'shapes' ? kind : k); }}>{l}</button>)}</div>
             </div>
             {cells > 0 && <div className="settings-pick"><b>Size</b>
               <div className="seg make-sizes">{['Big', 'Medium', 'Small', 'Tiny', 'Micro', ...(__OLD__ ? [] : ['Nano', 'Ultra', 'Max'])].map((l, i) => <button key={l} className={cells === SQUARES[i] ? 'on' : ''} aria-pressed={cells === SQUARES[i]} onClick={() => changeCells(SQUARES[i])}>{l}</button>)}</div>
-              {page && <small>{page.shapes.toLocaleString()} {{ square: 'squares', dot: 'dots', hex: 'cells' }[kind]} to tap</small>}
+              {page && <small>{page.shapes.toLocaleString()} {{ square: 'squares', dot: 'dots', hex: 'cells', stitch: 'stitches' }[kind]} to {kind === 'stitch' ? 'sew' : 'tap'}</small>}
             </div>}
             {!cells && <div className="settings-pick"><b>Detail</b>
               <div className="seg">{[['low', 'Big shapes'], ['medium', 'Medium'], ['high', 'Lots'], ...(__OLD__ ? [] : [['max', 'Max']])].map(([k, l]) => <button key={k} className={detail === k ? 'on' : ''} aria-pressed={detail === k} onClick={() => changeDetail(k)}>{l}</button>)}</div>
