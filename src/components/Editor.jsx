@@ -1552,8 +1552,8 @@ export default function Editor({ bookId, page }) {
           {!free && <label className="check"><input type="checkbox" checked={settings.focus !== false} onChange={(e) => updateSettings({ focus: e.target.checked })} /> Highlight the spots left for the picked color</label>}
           {!free && <label className="check"><input type="checkbox" checked={settings.showKey !== false} onChange={(e) => updateSettings({ showKey: e.target.checked })} /> Show the printed color key under the page</label>}
           <label className="check"><input type="checkbox" checked={settings.redraw !== false} onChange={(e) => updateSettings({ redraw: e.target.checked })} /> Clean page: crop to the picture, redraw the lines and retype clear numbers</label>
-          {settings.redraw !== false && (
-            {!madeRef.current && <label className="check"><input type="checkbox" checked={free ? settings.showOriginalFree !== false : !!settings.showOriginal} onChange={(e) => updateSettings(free ? { showOriginalFree: e.target.checked } : { showOriginal: e.target.checked })} /> {free ? 'Show the book\'s own lines (fills still follow the clean lines)' : 'Show the original lines and numbers (fills still follow the clean lines)'}</label>}
+          {settings.redraw !== false && !madeRef.current && (
+            <label className="check"><input type="checkbox" checked={free ? settings.showOriginalFree !== false : !!settings.showOriginal} onChange={(e) => updateSettings(free ? { showOriginalFree: e.target.checked } : { showOriginal: e.target.checked })} /> {free ? 'Show the book\'s own lines (fills still follow the clean lines)' : 'Show the original lines and numbers (fills still follow the clean lines)'}</label>
           )}
           {settings.redraw !== false && (
             <label className="check"><input type="checkbox" checked={settings.sharpInk !== false} onChange={(e) => updateSettings({ sharpInk: e.target.checked })} /> Sharp lines: redraw the lines and numbers crisp at any zoom</label>
