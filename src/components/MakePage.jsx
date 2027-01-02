@@ -66,7 +66,7 @@ export default function MakePage({ bookId }) {
   const [n, setN] = useState(16);
   const [detail, setDetail] = useState('medium');
   const [cells, setCells] = useState(0);      // squares along the long side of a pixel page (0: shapes)
-  const lastCells = useRef(30);
+  const lastCells = useRef(__OLD__ ? 30 : 70); // Micro (an old iPad starts at Medium: fewer squares to keep up with)
   const [vivid, setVivid] = useState(false);
   const [page, setPage] = useState(null);     // what the maker gave
   const [mine, setMine] = useState({});       // picture color -> the color picked instead of it
