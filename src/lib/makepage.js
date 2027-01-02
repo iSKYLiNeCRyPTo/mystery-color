@@ -10,6 +10,7 @@ export const DETAIL = {
   medium: { r: 22, soft: 11, rounds: 3, vote: 3 },
   high: { r: 14, soft: 8, rounds: 2, vote: 2 },
 };
+export const SQUARES = [20, 30, 40, 50, 70]; // pixel pages: squares along the long side
 const LOOK_ALIKE = 9; // colors closer than this can't be told apart on the bar
 
 // ---------------------------------------------------------------- color
@@ -312,12 +313,55 @@ function thin(p, tol) {
   return p.filter((_, i) => keep[i]);
 }
 
+// ---------------------------------------------------------------- pixels
+
+/** L (w x h) as squares, `cells` along the long side: each takes the color most of it has. */
+function squares(L, w, h, k, cells) {
+  const long = Math.max(w, h), cols = Math.max(1, Math.round((w / long) * cells)), rows = Math.max(1, Math.round((h / long) * cells));
+  const grid = new Uint8Array(cols * rows), n = new Float64Array(k);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    n.fill(0);
+    const x0 = (c * w) / cols, x1 = ((c + 1) * w) / cols, y0 = (r * h) / rows, y1 = ((r + 1) * h) / rows;
+    for (let y = Math.floor(y0); y < y1; y++) for (let x = Math.floor(x0); x < x1; x++) {
+      // the middle of the square counts for more: thin things stay in one row
+      const far = Math.max(Math.abs((x + 0.5 - x0) / (x1 - x0) - 0.5), Math.abs((y + 0.5 - y0) / (y1 - y0) - 0.5));
+      n[L[y * w + x]] += 1.6 - far;
+    }
+    let b = 0;
+    for (let c2 = 1; c2 < k; c2++) if (n[c2] > n[b]) b = c2;
+    grid[r * cols + c] = b;
+  }
+  return { grid, cols, rows };
+}
+
+/** The lines between squares, and around them: none inside white parts. size: a square in page pixels. */
+function gridLines(grid, cols, rows, size, width) {
+  const coords = [], starts = [0], W = cols * size, H = rows * size, half = width / 2;
+  const white = (c, r) => c < 0 || r < 0 || c >= cols || r >= rows || grid[r * cols + c] === 255;
+  const line = (x0, y0, x1, y1) => {
+    for (const [x, y] of [[x0, y0], [x1, y1]]) coords.push(Math.min(W - half, Math.max(half, x)), Math.min(H - half, Math.max(half, y)));
+    starts.push(coords.length / 2);
+  };
+  for (let r = 0; r <= rows; r++) for (let c = 0, from = -1; c <= cols; c++) {
+    const on = c < cols && (r === 0 || r === rows || !white(c, r - 1) || !white(c, r));
+    if (on && from < 0) from = c;
+    if (!on && from >= 0) { line(from * size, r * size, c * size, r * size); from = -1; }
+  }
+  for (let c = 0; c <= cols; c++) for (let r = 0, from = -1; r <= rows; r++) {
+    const on = r < rows && (c === 0 || c === cols || !white(c - 1, r) || !white(c, r));
+    if (on && from < 0) from = r;
+    if (!on && from >= 0) { line(c * size, from * size, c * size, r * size); from = -1; }
+  }
+  return { coords: Float32Array.from(coords), starts: Uint32Array.from(starts) };
+}
+
 // ---------------------------------------------------------------- all together
 
 /**
  * A maker for one picture (rgba: its pixels at working size). make(options):
  *   n: how many colors, or colors: ['#rrggbb', ...] to use exactly those
  *   detail: 'low' | 'medium' | 'high'
+ *   cells: a pixel page instead, with this many squares along its long side
  * Returns { w, h, scale, labels (per working pixel: palette index, 255 = stays
  * white), palette: ['#..'], lost (asked-for colors that ended up unused),
  * trace, spots: [{ x, y, r, i }] (page pixels), shapes }.
@@ -331,17 +375,25 @@ export function pageMaker({ data, w, h }) {
   }
   const softened = {};
   const scale = PAGE_EDGE / Math.max(w, h);
-  return ({ n = 16, detail = 'medium', colors = null }) => {
+  return ({ n = 16, detail = 'medium', colors = null, cells = 0 }) => {
     const D = DETAIL[detail] || DETAIL.medium;
     const flat = softened[detail] || (softened[detail] = soften(lab, w, h, D.soft, D.rounds));
     const cs = colors ? colors.map((c) => toLab(...rgbOf(c))) : pickColors(flat, n);
     let L = nearestColors(flat, cs);
-    for (let k = 0; k < 2; k++) L = vote(L, w, h, D.vote, cs.length);
-    joinSmall(L, w, h, cs, D.r / scale);
+    const px = cells ? squares(L, w, h, cs.length, cells) : null;
+    const own = px ? L.slice() : null; // what each pixel is by itself
+    if (px) {
+      // (back onto the picture, so the colors are averaged from it below)
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) L[y * w + x] = px.grid[Math.min(px.rows - 1, ((y * px.rows) / h) | 0) * px.cols + Math.min(px.cols - 1, ((x * px.cols) / w) | 0)];
+    } else {
+      for (let k = 0; k < 2; k++) L = vote(L, w, h, D.vote, cs.length);
+      joinSmall(L, w, h, cs, D.r / scale);
+    }
 
     // each color as it really is in the picture (the average of its pixels)
     const sum = cs.map(() => [0, 0, 0, 0]);
-    for (let i = 0, p = 0; i < L.length; i++, p += 4) { const s = sum[L[i]]; s[0] += data[p]; s[1] += data[p + 1]; s[2] += data[p + 2]; s[3]++; }
+    for (let i = 0, p = 0; i < L.length; i++, p += 4) { if (own && own[i] !== L[i]) continue; const s = sum[L[i]]; // (a square's odd pixels would muddy its color
+      s[0] += data[p]; s[1] += data[p + 1]; s[2] += data[p + 2]; s[3]++; }
     let used = cs.map((c, i) => ({ i, lab: c, n: sum[i][3], hex: colors ? colors[i] : hexOf(sum[i][0] / (sum[i][3] || 1), sum[i][1] / (sum[i][3] || 1), sum[i][2] / (sum[i][3] || 1)) }));
     const lost = colors ? used.filter((u) => !u.n).map((u) => u.hex) : [];
     // paper-white shapes stay white: nothing to color, no number
@@ -350,6 +402,16 @@ export function pageMaker({ data, w, h }) {
     used = used.filter((u) => u.n && !white(u));
     if (!colors) used.sort((a, b) => b.lab[0] - a.lab[0]); // light to dark
     used.forEach((u, k) => { map[u.i] = k; });
+    if (px) {
+      // whole pixels per square, so every square is the same size
+      const { cols, rows } = px, grid = px.grid.map((v) => map[v]), S = Math.max(1, Math.floor(WORK_EDGE / Math.max(cols, rows)));
+      const pw = cols * S, ph = rows * S, k = PAGE_EDGE / Math.max(pw, ph), size = S * k, line = 3, spots = [];
+      const labels = new Uint8Array(pw * ph);
+      for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) labels[y * pw + x] = grid[((y / S) | 0) * cols + ((x / S) | 0)];
+      grid.forEach((i, at) => { if (i !== 255) spots.push({ x: ((at % cols) + 0.5) * size, y: (((at / cols) | 0) + 0.5) * size, r: size * 0.4, i }); });
+      const trace = { v: 0, W: Math.round(pw * k), H: Math.round(ph * k), width: line, ...gridLines(grid, cols, rows, size, line), keep: new Uint32Array(0), stats: {} };
+      return { w: pw, h: ph, scale: k, labels, palette: used.map((u) => u.hex), lost, trace, spots, shapes: spots.length };
+    }
     const labels = L.map((v) => map[v]);
     const width = detail === 'high' ? 3.4 : 4;
     const trace = { v: 0, W: Math.round(w * scale), H: Math.round(h * scale), width, ...outlines(labels, w, h, scale, width / 2), keep: new Uint32Array(0), stats: {} };
