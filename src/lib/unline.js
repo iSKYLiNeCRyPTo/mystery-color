@@ -30,7 +30,10 @@ export function removeLines(d, w, h) {
   const core = new Uint8Array(n);
   for (let i = 0, o = 0; i < n; i++, o += 4) {
     const hi = Math.max(d[o], d[o + 1], d[o + 2]), lo = Math.min(d[o], d[o + 1], d[o + 2]);
-    if (without[i] - light[i] > 22 && hi < 135 && hi - lo < 60) core[i] = 1;
+    // (the saved picture gives a thin line the tint of what's beside it: one
+    // that's much darker than its surroundings is a line whatever its tint)
+    const gap = without[i] - light[i];
+    if ((gap > 22 && hi < 135 && hi - lo < 60) || (gap > 50 && hi < 150)) core[i] = 1;
   }
   const near = spread(core, w, h, 1, true), wide = spread(core, w, h, 3, true);
   const line = new Uint8Array(n);
