@@ -567,6 +567,7 @@ export class Painter {
    */
   /** Show the printed lines? Coloring books keep their own thick lines unless turned off. */
   showOriginal() {
+    if (this.made) return false; // drawn by the app: there is no print to show
     return this.free ? this.settings.showOriginalFree !== false : !!this.settings.showOriginal;
   }
 
@@ -2059,7 +2060,7 @@ export class Painter {
       // the picture is crisp at any zoom (the page-size picture with its own
       // lines still shows while the view moves).
       const sharp = !!(this.inkCanvas && this.bareCanvas && this.trace && !this.asIs
-        && !this.showOriginal() && this.settings.sharpInk !== false);
+        && !this.showOriginal() && (this.made || this.settings.sharpInk !== false));
       // A clean page's finished look is the picture alone: no numbers.
       const c = this.withNumbers('none', () => finishedLook(paint, this.lineCanvas, this.barrier, this.gap() + 10, this.whiteMask(), { bare: sharp }));
       if (paint !== this.colorCanvas) { paint.width = paint.height = 0; }
@@ -2155,7 +2156,7 @@ export class Painter {
   inkActive() {
     if (this.stitch) return !!(this.inkCanvas && this.W);
     return !!(this.inkCanvas && this.trace && this.W && !this.asIs && (!this.locked || this.fin)
-      && !this.showOriginal() && this.settings.sharpInk !== false);
+      && !this.showOriginal() && (this.made || this.settings.sharpInk !== false));
   }
 
   /** Redraw the ink soon, for the same view (something on the page changed). */
