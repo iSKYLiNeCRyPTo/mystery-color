@@ -2158,19 +2158,46 @@ export class Painter {
   }
 
   /**
-   * The view is moving: show the page's own lines while it moves (they move
-   * with it), and draw the sharp ink once it has settled.
+   * The view is moving: the sharp ink is drawn again for every frame, so the
+   * page stays crisp under the fingers. Where that's too slow (a busy page
+   * seen whole), the page's own lines show while it moves (they move with
+   * it), and the sharp ink is drawn once it has settled.
    */
   viewMoved() {
     if (!this.inkCanvas) return;
-    if (this.viewport.classList.contains('inked')) this.viewport.classList.remove('inked');
     clearTimeout(this.inkTimer);
-    if (!this.inkActive()) return;
-    const glide = this.stage.classList.contains('glide');
+    const on = this.viewport.classList.contains('inked'), glide = this.stage.classList.contains('glide');
+    const active = this.inkActive();
+    const ready = this.inkGeo?.trace === this.trace; // (the first drawing of a page takes its time)
+    if (ready && active && !glide && this.view.s >= (this.liveFrom?.trace === this.trace ? this.liveFrom.s : 0)) {
+      this.live = true;
+      if (!this.liveRaf) this.liveRaf = requestAnimationFrame(() => this.drawLiveInk());
+      return;
+    }
+    this.live = false;
+    if (on) this.viewport.classList.remove('inked');
+    if (!active) return;
     this.inkTimer = setTimeout(() => {
-      if (this.busy()) { this.viewMoved(); return; } // still being touched
+      // still coloring (fingers resting in the middle of a zoom are fine)
+      if (this.busy() && !this.gesture) { this.viewMoved(); return; }
+      if (this.liveFrom) this.liveFrom.s *= 0.9; // it may have been a passing hiccup
       this.drawInkNow();
     }, glide ? 480 : 140);
+  }
+
+  /** One frame of sharp ink in a moving view, keeping an eye on how long it takes. */
+  drawLiveInk() {
+    this.liveRaf = 0;
+    if (!this.live) return; // dropped since: drawn when it settles
+    const t = performance.now(), s = this.view.s, trace = this.trace;
+    this.drawInkNow();
+    requestAnimationFrame(() => {
+      this.liveSlow = performance.now() - t > 50 ? (this.liveSlow || 0) + 1 : 0;
+      if (this.liveSlow < 3 || trace !== this.trace) return;
+      // too much to draw this far out: live again from a bit closer in
+      this.liveSlow = 0;
+      this.liveFrom = { trace, s: s * 1.3 };
+    });
   }
 
   /** Shapes of the ink, worked out once per page (and when the numbers change). */
@@ -2261,13 +2288,13 @@ export class Painter {
       ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (x - s * f.x), dpr * (y - s * f.y));
       const vis = { x0: -x / s + f.x, y0: -y / s + f.y, x1: (r.width - x) / s + f.x, y1: (r.height - y) / s + f.y };
       const marks = g.marks.filter((m) => m.region < 0 && !fin.hide[m.pixel]);
-      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp: null, retyped: null, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
+      drawInk(ctx, vis, { scale: dpr * s, trace: null, tiles: null, marks, sharp: null, retyped: null, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
       ctx.globalCompositeOperation = 'destination-in';
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(fin.print, 0, 0);
       ctx.globalCompositeOperation = 'source-over';
-      drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
+      drawInk(ctx, vis, { scale: dpr * s, trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
         markTone: tone(245), lineTone: tone(235), segVis: fin.segVis });
       this.inkXf = null;
       this.viewport.classList.add('inked');
@@ -2292,16 +2319,16 @@ export class Painter {
     const retyped = hideRegion ? (this.retyped || []).filter((t) => !hideRegion[t.region]) : this.retyped;
     if (this.coverOn()) {
       // colored shapes cover their numbers; the lines stay
-      drawInk(ctx, vis, { trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
+      drawInk(ctx, vis, { scale: dpr * s, trace: null, tiles: null, marks, sharp, retyped, font: RETYPE_FONT, markTone: tone(245), lineTone: tone(235) });
       ctx.globalCompositeOperation = 'destination-out';
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(this.coverMask(), 0, 0);
       ctx.globalCompositeOperation = 'source-over';
-      drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
+      drawInk(ctx, vis, { scale: dpr * s, trace: this.trace, tiles: g.tiles, marks: [], sharp: null, retyped: null, font: RETYPE_FONT,
         markTone: tone(245), lineTone: tone(235), segVis: this.lineVis() });
     } else {
-      drawInk(ctx, vis, { trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
+      drawInk(ctx, vis, { scale: dpr * s, trace: this.trace, tiles: g.tiles, marks, sharp, retyped, font: RETYPE_FONT,
         markTone: tone(245), lineTone: tone(235) });
     }
   }

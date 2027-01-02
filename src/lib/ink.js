@@ -170,7 +170,7 @@ export function canvasOutlines(canvas, x, y, w, h) {
  * The redrawn lines grouped by area, so only the groups in view are stroked.
  * Returns [{ box, polys: [[start, end], ...] }].
  */
-export function lineTiles(trace, hidden, tile = 400) {
+export function lineTiles(trace, hidden, tile = 200) {
   const { coords: p, starts } = trace;
   const groups = new Map();
   for (let k = 0; k < starts.length - 1; k++) {
@@ -199,7 +199,7 @@ const meets = (b, v, pad) => b.x1 >= v.x0 - pad && b.x0 <= v.x1 + pad && b.y1 >=
  * the screen. vis = visible page rectangle { x0, y0, x1, y1 }.
  *   marks: outlines to fill (already filtered for hiding), tone: CSS color
  */
-export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, markTone, lineTone, segVis = null }) {
+export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, markTone, lineTone, segVis = null, scale = 1 }) {
   const pad = (trace?.width || 2) * 2;
   // kept print
   ctx.fillStyle = markTone;
@@ -216,12 +216,14 @@ export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, m
   if (trace && tiles) {
     const p = trace.coords;
     ctx.lineWidth = trace.width;
-    ctx.lineCap = 'round';
+    // (round ends don't show on hair-thin lines, and they're slow to draw)
+    ctx.lineCap = trace.width * scale < 2 ? 'butt' : 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = lineTone;
-    ctx.beginPath();
     for (const g of tiles) {
       if (!meets(g.box, vis, pad)) continue;
+      // (area by area: one huge path takes far longer)
+      ctx.beginPath();
       const q = g.polys;
       // a smooth curve through the midpoints, bending at each traced point
       const run = (a, b) => {
@@ -246,8 +248,8 @@ export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, m
           j = e;
         }
       }
+      ctx.stroke();
     }
-    ctx.stroke();
   }
   // unsure numbers, from their sharp print
   if (sharp?.length) {
@@ -268,9 +270,11 @@ export function drawInk(ctx, vis, { trace, tiles, marks, sharp, retyped, font, m
     ctx.fillStyle = markTone;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
+    let size = 0;
     for (const t of retyped) {
+      if (t.size * scale < 5) continue; // a speck on the screen: nothing to read
       if (t.x > vis.x1 + pad || t.y < vis.y0 - pad || t.x + t.size * 2 < vis.x0 - pad || t.y - t.size > vis.y1 + pad) continue;
-      ctx.font = `bold ${t.size}px ${font}`;
+      if (t.size !== size) { size = t.size; ctx.font = `bold ${size}px ${font}`; }
       ctx.fillText(t.code, t.x, t.y);
     }
   }
