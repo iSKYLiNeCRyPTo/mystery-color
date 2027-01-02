@@ -153,7 +153,7 @@ export const DEFAULT_SETTINGS = {
   mode: 'fill',        // 'fill' = tap a shape, 'brush' = the pen: drag to color, 'erase' = the pen rubs out
   penSize: 11,         // color by number: the pen's and eraser's width (screen points)
   eraserSize: 28,
-  quality: 2800,       // working resolution (long edge in px)
+  quality: __OLD__ ? 2000 : 2800, // working resolution (long edge in px; an old iPad has little memory)
   redraw: true,        // clean page: crop to the picture, redraw lines, retype clear numbers
   brushClip: true,     // the brush only colors inside the shape a stroke starts in
   brushLayer: true,    // color by number: the brush colors freely over lines, as a layer on top

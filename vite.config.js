@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import oldSafari from './src/old/postcss.js';
 
 // A fingerprint of the code that reads the numbers: readings kept on the
 // device are used until this changes (not on every new version of the app).
@@ -19,11 +21,49 @@ const versionFile = {
   },
 };
 
-export default defineConfig({
+// `--mode old` builds the version for old iPads (iOS 12) into dist/old: see
+// src/old. The normal page sends browsers there that can't run the normal one.
+const SEND_OLD = `<script>
+      // An old iPad (iOS 12) can't run this version: it has one of its own.
+      (function () {
+        var old = !window.PointerEvent || !window.ResizeObserver;
+        try { new Function('return window?.x ?? 1'); } catch (e) { old = true; }
+        if (old && location.protocol !== 'file:') { window.__leaving = true; location.replace('./old/' + location.hash); }
+      })();
+    </script>`;
+const pageFor = (old) => ({
+  name: 'page-for',
+  transformIndexHtml: {
+    order: 'pre',
+    handler: (html) => (old ? html.replace('/src/main.jsx', '/src/old/main.js') : html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    ${SEND_OLD}`)),
+  },
+});
+const OLD_PARTS = [
+  { find: 'pdfjs-dist/legacy/build/pdf.mjs', replacement: fileURLToPath(new URL('./src/old/pdfjs.js', import.meta.url)) },
+  { find: /^pdfjs-dist\/legacy\/build\/pdf\.worker\.min\.mjs/, replacement: 'pdfjs-old/legacy/build/pdf.worker.min.js' },
+];
+// (background workers need the missing parts as well)
+const oldWorkers = { name: 'old-workers', enforce: 'pre', transform: (code, id) => (/src\/lib\/\w+\.worker\.js/.test(id) ? `import '../old/worker-polyfills.js';\n${code}` : null) };
+
+// Photos come out sideways there without this. (Put in by the build: changing
+// imageproc.js itself would make every iPad read all its pages again, see READER)
+const UPRIGHT = 'ctx.drawImage(img, 0, 0, c.width, c.height);\n    return c;\n  } finally {';
+const oldPhotos = {
+  name: 'old-photos', enforce: 'pre',
+  transform(code, id) {
+    if (!id.endsWith('/src/lib/imageproc.js')) return null;
+    if (code.split(UPRIGHT).length !== 2) this.error('fileToCanvas changed: old iPads would get sideways photos');
+    return code.replace(UPRIGHT, UPRIGHT.replace('return c;', 'return window.__upright ? await window.__upright(file, c) : c;'));
+  },
+};
+
+export default defineConfig(({ mode }) => { const old = mode === 'old'; return {
   // Relative paths: works at a domain root or in a subfolder (e.g. GitHub Pages).
   base: './',
   plugins: [
     react(),
+    pageFor(old),
+    old && oldPhotos,
     versionFile,
     VitePWA({
       // A new version downloads in the background and waits; main.jsx starts it
@@ -55,7 +95,8 @@ export default defineConfig({
         // (index.html too: the offline copy of the page, always the one
         // that goes with these files, so it can't point at files that are gone)
         globPatterns: ['**/*.{js,mjs,css,svg,png,woff2,wasm,html}'],
-        globIgnores: ['_pages/**', '_pdf/**', '_*.pdf'],
+        ...(old ? { babelPresetEnvTargets: ['safari >= 12'] } : {}),
+        globIgnores: ['old/**', ...(old ? ['pdfjs/wasm/**'] : []), '_pages/**', '_pdf/**', '_*.pdf'],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallback: null,
         runtimeCaching: [
@@ -81,9 +122,16 @@ export default defineConfig({
     // Short id of the build, shown in Settings (Cloudflare Pages sets the commit).
     __BUILD__: JSON.stringify(BUILD),
     __READER__: JSON.stringify(READER),
+    __OLD__: JSON.stringify(old),
   },
   build: {
-    target: 'es2020',
+    target: old ? 'safari12' : 'es2020',
     chunkSizeWarningLimit: 1500,
+    ...(old ? { outDir: 'dist/old', cssTarget: 'safari12' } : {}),
   },
-});
+  ...(old ? {
+    resolve: { alias: OLD_PARTS },
+    css: { postcss: { plugins: [oldSafari()] } },
+    worker: { format: 'iife', plugins: () => [oldWorkers] },
+  } : {}),
+}; });

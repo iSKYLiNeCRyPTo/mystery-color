@@ -15,13 +15,13 @@
   </head>
   <body>
     <div id="root"></div>
-    <div id="boot-error" style="display:none;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#f2f2f7;background:#1c1c1e;position:fixed;inset:0;padding:24px;overflow:auto"></div>
+    <div id="boot-error" style="display:none;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#f2f2f7;background:#1c1c1e;position:fixed;top:0;right:0;bottom:0;left:0;padding:24px;overflow:auto"></div>
     <script>
       // Shows a readable message instead of a blank white page if the app can't start.
       (function () {
         var box = document.getElementById('boot-error');
         function show(title, detail) {
-          if (document.getElementById('root').childElementCount) return; // app is running
+          if (window.__leaving || document.getElementById('root').childElementCount) return; // app is running
           box.style.display = 'block';
           box.innerHTML = '<h2 style="margin-top:0">' + title + '</h2>' + (detail ? '<pre style="white-space:pre-wrap;color:#ffb4ae;background:#2c2c2e;padding:12px;border-radius:10px">' + String(detail).replace(/[<&]/g, function (c) { return c === '<' ? '&lt;' : '&amp;'; }) + '</pre>' : '');
         }
@@ -53,7 +53,7 @@
         }
         window.addEventListener('error', function (e) {
           var t = e.target;
-          if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK') && !document.getElementById('root').childElementCount) {
+          if (!window.__leaving && t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK') && !document.getElementById('root').childElementCount) {
             if (recover()) return;
           }
           show('Mystery Color could not start', (e.message || 'Script failed to load') + (e.filename ? '\n' + e.filename : ''));
